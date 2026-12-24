@@ -1,0 +1,23 @@
+{
+  "_doc": "sre-core's test pack: Deftfolk's SRE agent. Containers and protected targets are Deftfolk's real ones (deploy/sre/bridge/sre_actions.py); ports and paths are illustrative.",
+  "schema": "sre-pack/v1",
+  "id": "deftfolk-sre",
+  "namespace": {"label_prefix": "com.deftfolk.", "state_root": "~/.deftfolk"},
+  "github": {"incident_repo": "Deftfolk/deftfolk", "incident_app": "deftfolk-sre"},
+  "mattermost": {
+    "team": "deftfolk",
+    "channels": {"critical": "sre-critical", "decisions": "decisions", "engineering": "engineering",
+                 "conversations": ["sre"]}
+  },
+  "routing": {
+    "severities": ["critical", "warning"],
+    "delegated_teams": ["crew"],
+    "never_investigate": ["Watchdog"],
+    "default_owner": "deftfolk",
+    "default_team": "sre"
+  },
+  "schedule": {"timezone": "UTC", "health_slots": {"daily": [9, 0]}},
+  "paging": {"ack_prop": "deftfolk_page"},
+  "observer": {"pods": ["deftfolk", "deftfolk-sre"]},
+  "integrations": {"prometheus": "http://127.0.0.1:19090"}
+}
