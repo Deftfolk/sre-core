@@ -1,0 +1,255 @@
+"""The product-agnostic actuator (docs/PLAN.md A3): pack + catalog + secrets -> one cycle.
+
+Composes the engine (actuator.py), the guards (guards.py), the cards (cards.py) and the executors (executors.py):
+
+    approval (signed card, chat-server reaction) -> catalog: action, target, level -> loop breaker -> rate limits
+    -> alert triggers: loop check + Alertmanager confirmation -> the action's product gates -> its executor
+
+Every refusal and wait is recorded by the engine; postconditions are checked every cycle. Run it as
+`python -m sre_core.actuator --pack PACK.json --secrets DIR --state DIR [--mode execute] [--once]`.
+
+Secrets directory (0600 files, never in a repo): `actions_hmac_key` (the proposal signing key), `chat_token` (the
+actuator's own chat bot token) and `ids.json` ({"approver_ids": [...], "decisions_channel_id": "..."} resolved at
+install). Standard library only.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import subprocess
+import time
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from . import actuator as engine
+from . import cards, guards
+from . import executors as ex
+from . import pack as packs
+
+TTL_MINUTES = 30
+
+
+class IO:
+    """The real world: subprocesses (no shell), JSON over HTTP, the clock."""
+
+    def run(self, argv: list[str], timeout: float = 60, env: dict[str, str] | None = None, cwd: Path | None = None,
+            input: str | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, cwd=cwd, input=input,
+                              env={**os.environ, **(env or {})}, check=False)
+
+    def http(self, method: str, url: str, token: str | None = None, body: Any = None,
+             headers: dict[str, str] | None = None, timeout: float = 15) -> Any:
+        h = {"Accept": "application/json", **(headers or {})}
+        if token:
+            h["Authorization"] = f"Bearer {token}"
+        data = json.dumps(body).encode() if body is not None else None
+        if data is not None:
+            h["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, method=method, headers=h)
+        with urllib.request.urlopen(req, timeout=timeout) as r:     # noqa: S310 — product-configured URL
+            raw = r.read()
+        return json.loads(raw) if raw else None
+
+    def now(self) -> dt.datetime:
+        return dt.datetime.now(dt.UTC)
+
+    def sleep(self, s: float) -> None:
+        time.sleep(s)
+
+
+def card_catalog(cat: guards.Catalog) -> cards.Catalog:
+    """The cards view of a catalog file: each action takes exactly one param, `target`, which must be one of its
+    named targets (a `*` target needs a product plugin validator)."""
+    specs = {}
+    for name, a in cat.actions.items():
+        named = frozenset(t for t in a["targets"] if t != "*")
+
+        def validate(action, params, conf, has_policy, named=named):
+            if set(params) != {"target"} or not isinstance(params.get("target"), str):
+                raise cards.PolicyError(f"{action} takes exactly one param: target")
+            if params["target"] not in named:
+                raise cards.PolicyError(f"{params['target']} is not a target of {action}")
+            return {"target": params["target"]}
+
+        summary = str(a.get("summary") or name.replace("_", " "))
+        specs[name] = cards.ActionSpec(validate, lambda p, s=summary: f"{s}: `{(p.get('params') or {}).get('target')}`",
+                                       a.get("emoji") or cards.DEFAULT_APPROVE_EMOJI)
+    return cards.Catalog(specs, policy_source="catalog.json")
+
+
+def cards_view(signer: cards.Signer, cc: cards.Catalog) -> SimpleNamespace:
+    """The catalog module shape the engine takes (`cards`)."""
+    return SimpleNamespace(ID_RE=cards.ID_RE, parse_ts=cards.parse_ts, stamp=cards.stamp, PROPOSAL_TTL_MINUTES=TTL_MINUTES,
+                           DENY_EMOJI=cards.DENY_EMOJI, describe=cc.describe, approve_emoji=cc.approve_emoji,
+                           verify_proposal=signer.verify_proposal, ACTIONS=cc.names)
+
+
+@dataclass
+class Runner:
+    io: Any
+    pack: Any
+    pack_dir: Path
+    state_dir: Path
+    catalog: guards.Catalog
+    registry: ex.Registry
+    key: bytes
+    ids: dict[str, Any]
+    mode: str = "dry-run"
+    limits: guards.Limits = guards.Limits()
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.signer = cards.Signer(self.pack["id"])
+        self.cc = card_catalog(self.catalog)
+        self.cards = cards_view(self.signer, self.cc)
+        self.texts = engine.Texts(channel="#" + self.pack["mattermost"]["channels"]["decisions"],
+                                  proposal_prop=self.pack["chat"]["proposal_prop"])
+        self.cfg = {"approver_ids": list(self.ids.get("approver_ids") or []),
+                    "decisions_channel_id": str(self.ids.get("decisions_channel_id") or ""), "mode": self.mode,
+                    "actions": {}}
+
+    # state the guards keep next to the engine's ledger
+    @property
+    def guard_path(self) -> Path:
+        return self.state_dir / "guards.json"
+
+    def guard_state(self) -> dict[str, Any]:
+        try:
+            st = json.loads(self.guard_path.read_text())
+        except FileNotFoundError:
+            st = {}
+        except ValueError as exc:
+            raise engine.LedgerUnreadable(f"{self.guard_path}: not JSON") from exc
+        st.setdefault("breakers", {})
+        st.setdefault("watch", {})
+        return st
+
+    def save_guard_state(self, st: dict[str, Any]) -> None:
+        save(self.guard_path, st)
+
+    def records(self) -> list[dict[str, Any]]:
+        try:
+            lines = (self.state_dir / "audit.jsonl").read_text().splitlines()
+        except OSError:
+            return []
+        out = []
+        for line in lines:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+        return out
+
+    def firing(self) -> list[dict[str, Any]]:
+        return guards.alertmanager_firing(self.io.http, self.pack["integrations"]["alertmanager"]["url"],
+                                          self.extra.get("alertmanager_headers"))
+
+    def ctx(self) -> ex.Context:
+        return ex.Context(self.io, self.pack, self.catalog, self.pack_dir, self.state_dir, self.mode, self.extra)
+
+    # the product-agnostic check
+    def check(self, pair, cfg, key, now, gates, mm):
+        verdict, why, d = engine.approval(pair, cfg, key, now, mm, self.cards, self.texts)
+        if verdict != "approved":
+            return verdict, why, d
+        p = pair["proposal"]
+        try:
+            params = self.cc.validate(str(p.get("action")), p.get("params"))
+        except cards.PolicyError as exc:
+            return "refuse", str(exc), d
+        action, target = p["action"], params["target"]
+        level = self.catalog.level(action, target)
+        if level not in guards.CEILING_LEVELS:
+            return "refuse", f"{action} on {target} is {level or 'not in the catalog'}, not an approvable level", d
+        if p.get("level") not in (None, level):
+            return "refuse", f"the card says level {p.get('level')}, the catalog says {level}", d
+        st = self.guard_state()
+        why = guards.breaker(st, action, target) or guards.rate_limited(self.records(), action, target, now, self.limits)
+        if why:
+            return "refuse", why, d
+        trig = p.get("trigger") or {}
+        if trig.get("kind") == "alert":
+            why = guards.loop_check(st, self.records(), action, target, trig.get("alertname", ""), now, self.limits)
+            if why:
+                self.save_guard_state(st)
+                return "refuse", f"loop breaker: {why}", d
+            try:
+                why = guards.confirm(self.catalog, self.firing(), action, target, trig, now, self.limits)
+            except RuntimeError as exc:
+                return "wait", str(exc), d
+            if why:
+                return "refuse", why, d
+        for name in self.catalog.actions[action].get("gates", []):
+            gate = self.registry.gates.get(name)
+            if gate is None:
+                return "refuse", f"gate {name} is not registered (product plugin missing)", d
+            ok, why = gate(self.ctx(), p)
+            if not ok:
+                return "wait", f"{name}: {why}", d
+        return "execute", "gates open", d
+
+    def execute(self, io, gates, cfg, state_dir, p, decided):
+        kind = self.catalog.actions[p["action"]]["kind"]
+        status, detail = self.registry.executors[kind](self.ctx(), p)
+        if status == "executed" and (p.get("trigger") or {}).get("kind") == "alert":
+            st = self.guard_state()
+            st["watch"][p["id"]] = {"proposal": p, "at": cards.stamp(self.io.now())}
+            self.save_guard_state(st)
+        return status, detail
+
+    def postconditions(self, now: dt.datetime) -> list[str]:
+        st = self.guard_state()
+        if not st["watch"]:
+            return []
+        try:
+            firing = self.firing()
+        except RuntimeError:
+            return []
+        report = []
+        for pid, ok, w in guards.postconditions(st["watch"], firing, now, self.limits):
+            event = "postcondition-ok" if ok else "postcondition-failed"
+            engine.audit(self.state_dir, event, w.get("proposal") or {"id": pid},
+                         "the alert resolved" if ok else "the triggering alert is still firing; nothing is retried", at=now)
+            report.append(f"{pid}: {event}")
+        self.save_guard_state(st)
+        return report
+
+    def cycle(self, bridge, mm) -> list[str]:
+        report = engine.cycle(self.io, bridge=bridge, gates=None, cfg=self.cfg, key=self.key, state_dir=self.state_dir,
+                              mm=mm, check=self.check, executor=self.execute, describe=self.cc.describe,
+                              policy_source="catalog.json", save=save)
+        return report + self.postconditions(self.io.now())
+
+
+def save(path: Path, data: dict[str, Any]) -> None:
+    """Atomic, private JSON write."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump(data, fh, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def from_files(pack_file: Path, secrets: Path, state: Path, mode: str, io=None, extra: dict | None = None) -> Runner:
+    """A Runner from the pack, its catalog and plugins, and the secrets directory."""
+    p = packs.load(pack_file)
+    if p["schema"] != packs.SCHEMA_V2:
+        raise packs.PackError("the actuator needs an sre-pack/v2 pack")
+    pack_dir = Path(pack_file).parent
+    registry = ex.builtin_registry()
+    if "plugins" in p["actions"]:
+        ex.load_plugins(pack_dir, p["actions"]["plugins"], registry)
+    catalog = guards.load_catalog(pack_dir / p["actions"]["catalog"], frozenset(registry.executors))
+    for name, a in catalog.actions.items():
+        for g in a.get("gates", []):
+            if g not in registry.gates:
+                raise guards.CatalogError(f"actions.{name}.gates: {g} is not registered by the pack's plugins")
+    key = (secrets / "actions_hmac_key").read_bytes().strip()
+    ids = json.loads((secrets / "ids.json").read_text())
+    return Runner(io or IO(), p, pack_dir, state, catalog, registry, key, ids, mode, extra=extra or {})

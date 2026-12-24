@@ -1,0 +1,39 @@
+"""`python -m sre_core actuator ...`: the product-agnostic actuator (one cycle, or a loop)."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m sre_core")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("actuator", help="execute approved, signed actions (one cycle)")
+    a.add_argument("--pack", type=Path, required=True)
+    a.add_argument("--secrets", type=Path, required=True)
+    a.add_argument("--state", type=Path, required=True)
+    a.add_argument("--mode", choices=("dry-run", "execute"), default="dry-run")
+    a.add_argument("--bridge-container", required=True, help="the container the chat bridge runs in")
+    a.add_argument("--bridge-script", required=True, help="the bridge entry point inside it")
+    a.add_argument("--chat-url", required=True, help="the chat server as this host reaches it")
+    args = ap.parse_args(argv)
+
+    from . import actuator as engine
+    from . import runner
+    r = runner.from_files(args.pack, args.secrets, args.state, args.mode)
+    with engine.run_lock(args.state) as got:
+        if not got:
+            print("another cycle is running", file=sys.stderr)
+            return 0
+        token = (args.secrets / "chat_token").read_text().strip()
+        mm = engine.Mattermost(r.io, token, args.chat_url)
+        bridge = engine.Bridge(r.io, args.bridge_container, args.bridge_script)
+        for line in r.cycle(bridge, mm):
+            print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -77,12 +77,15 @@ def load_state(path: Path) -> dict[str, Any]:
     return st
 
 
-def audit(state_dir: Path, event: str, p: dict[str, Any], detail: str = "", **extra: Any) -> None:
+def audit(state_dir: Path, event: str, p: dict[str, Any], detail: str = "", at: dt.datetime | None = None,
+          **extra: Any) -> None:
     """Append-only JSON lines: every decision the actuator takes, with the signed ids."""
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    rec = {"at": stamp(dt.datetime.now(dt.UTC)), "event": event, "id": p.get("id"),
+    rec = {"at": stamp(at or dt.datetime.now(dt.UTC)), "event": event, "id": p.get("id"),
            "action": p.get("action"), "params": p.get("params"), "issue": p.get("issue"),
-           "requested_by": p.get("requested_by"), "detail": detail[:MAX_OUTPUT], **extra}
+           "requested_by": p.get("requested_by"), "detail": detail[:MAX_OUTPUT],
+           **{k: p[k] for k in ("level", "trigger") if k in p},       # the guards read them (loop breaker)
+           **extra}
     fd = os.open(state_dir / "audit.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a") as fh:
         fh.write(json.dumps(rec, sort_keys=True) + "\n")
@@ -455,7 +458,7 @@ def cycle(io, *, bridge: Bridge, gates, cfg: dict[str, Any], key: bytes, state_d
             continue
         if verdict == "wait":
             if st["waiting"].get(pid) != why:
-                audit(state_dir, "waiting", p, why)
+                audit(state_dir, "waiting", p, why, at=now)
                 st["waiting"][pid] = why
                 save(state_path, st)
             report.append(f"{pid}: waiting — {why}")
@@ -469,7 +472,7 @@ def cycle(io, *, bridge: Bridge, gates, cfg: dict[str, Any], key: bytes, state_d
         else:
             st["done"][pid] = {"status": "started", "at": stamp(now), "approved_by": decided["decided_by"]}
             save(state_path, st)            # before acting: never twice, even after a crash
-            audit(state_dir, "started", p, why, **decided)
+            audit(state_dir, "started", p, why, at=now, **decided)
             try:
                 status, detail = executor(io, gates, cfg, state_dir, p, decided)
             except Exception as exc:  # noqa: BLE001 — record, never retry
@@ -477,7 +480,7 @@ def cycle(io, *, bridge: Bridge, gates, cfg: dict[str, Any], key: bytes, state_d
         st["done"][pid] = {"status": status, "at": stamp(io.now()), "detail": detail[:MAX_OUTPUT],
                            "approved_by": decided["decided_by"]}
         _outcome(st, pid, status, detail, decided["decided_by"], io.now())
-        audit(state_dir, status, p, detail, **decided)
+        audit(state_dir, status, p, detail, at=io.now(), **decided)
         report.append(f"{pid}: {status} — {detail.splitlines()[0] if detail else ''}")
         save(state_path, st)
     if not dry_run:

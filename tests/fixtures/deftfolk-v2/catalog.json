@@ -1,10 +1,14 @@
 {
   "actions": {
     "restart_container": {
-      "kind": "restart_container",
+      "kind": "ansible_playbook",
+      "summary": "restart container of pod deftfolk",
       "targets": {
         "searxng": {
-          "level": "APPROVE"
+          "level": "APPROVE",
+          "alerts": {
+            "SearxngDown": {}
+          }
         }
       }
     }

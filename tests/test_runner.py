@@ -1,0 +1,232 @@
+"""Executors, plugins and the product-agnostic actuator (docs/PLAN.md A3). Fakes only."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from sre_core import actuator as engine  # noqa: E402
+from sre_core import cards, executors as ex, guards, runner  # noqa: E402
+
+V2 = ROOT / "tests" / "fixtures" / "deftfolk-v2"
+NOW = dt.datetime(2026, 12, 26, 15, 0, tzinfo=dt.UTC)
+KEY = b"k" * 32
+OWNER, BOT, POST, CHANNEL = "o" * 26, "b" * 26, "p" * 26, "c" * 26
+
+
+class FakeIO:
+    def __init__(self, answers=None, firing=None):
+        self.answers, self.cmds, self.firing_alerts = answers or {}, [], firing or []
+        self.t = NOW + dt.timedelta(minutes=5)
+
+    def run(self, argv, timeout=60, env=None, cwd=None, input=None):
+        cmd = " ".join(map(str, argv))
+        self.cmds.append(cmd)
+        for key, (rc, out) in self.answers.items():
+            if key in cmd:
+                return subprocess.CompletedProcess(argv, rc, out, "")
+        return subprocess.CompletedProcess(argv, 0, "ok", "")
+
+    def http(self, method, url, token=None, body=None, headers=None, timeout=15):
+        assert "/api/v2/alerts" in url
+        return self.firing_alerts
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        pass
+
+
+# ── executors ───────────────────────────────────────────────────────────────────────────────────────────────
+
+def _ctx(tmp_path, io, mode="execute"):
+    from sre_core import pack
+    return ex.Context(io, pack.load(V2 / "pack.json"), None, V2, tmp_path, mode)
+
+
+def _p(action="restart_container", target="searxng", **extra):
+    return {"id": "act-0123456789abcdef", "action": action, "params": {"target": target}, **extra}
+
+
+def test_ansible_playbook_checks_first_and_dry_run_stops_after_the_check(tmp_path):
+    io = FakeIO()
+    assert ex.ansible_playbook(_ctx(tmp_path, io), _p())[0] == "executed"
+    assert io.cmds[0].endswith("--check") and not io.cmds[1].endswith("--check") and "action_target" in io.cmds[1]
+    io = FakeIO()
+    assert ex.ansible_playbook(_ctx(tmp_path, io, "dry-run"), _p())[0] == "dry-run" and len(io.cmds) == 1
+    io = FakeIO({"--check": (2, "precondition failed")})
+    status, detail = ex.ansible_playbook(_ctx(tmp_path, io), _p())
+    assert status == "failed" and "nothing was changed" in detail and len(io.cmds) == 1
+    assert ex.ansible_playbook(_ctx(tmp_path, FakeIO()), _p(action="no_such"))[0] == "refused"
+
+
+def test_container_exec_json_reports_the_last_json_line_and_maps_exit_codes(tmp_path):
+    run = ex.container_exec_json("app-worker", ["python", "-m", "app.control", "pause"], {0: "executed", 3: "refused"})
+    io = FakeIO({"app.control": (3, 'log line\n{"outcome": "refused", "refusal": "positions open"}')})
+    status, detail = run(_ctx(tmp_path, io), _p())
+    assert status == "refused" and '"refusal": "positions open"' in detail and io.cmds[0].startswith("podman exec app-worker")
+
+
+def test_repin_changes_only_when_the_current_pin_is_from():
+    text = "agi_image: r@sha256:aaa\nui_image: r@sha256:bbb\n"
+    assert ex.repin(text, {"agi_image": {"from": "r@sha256:aaa", "to": "r@sha256:ccc"}}) == \
+        "agi_image: r@sha256:ccc\nui_image: r@sha256:bbb\n"
+    with pytest.raises(ValueError, match="pinned"):
+        ex.repin(text, {"agi_image": {"from": "r@sha256:zzz", "to": "r@sha256:ccc"}})
+    with pytest.raises(ValueError, match="not pinned"):
+        ex.repin(text, {"db_image": {"from": "x", "to": "y"}})
+
+
+def test_plugins_load_only_from_inside_the_pack_and_must_register(tmp_path):
+    pack_dir = tmp_path / "pack"
+    pack_dir.mkdir()
+    (pack_dir / "plugins.py").write_text("def register(r):\n    r.gate('market_closed', lambda ctx, p: (True, 'closed'))\n")
+    (tmp_path / "outside.py").write_text("def register(r):\n    pass\n")
+    (pack_dir / "empty.py").write_text("x = 1\n")
+    reg = ex.Registry()
+    ex.load_plugins(pack_dir, "plugins.py", reg)
+    assert "market_closed" in reg.gates
+    with pytest.raises(ex.PluginError, match="inside the pack"):
+        ex.load_plugins(pack_dir, "../outside.py", ex.Registry())
+    with pytest.raises(ex.PluginError, match="no register"):
+        ex.load_plugins(pack_dir, "empty.py", ex.Registry())
+    with pytest.raises(ValueError, match="already registered"):
+        ex.load_plugins(pack_dir, "plugins.py", reg)
+
+
+# ── the runner ──────────────────────────────────────────────────────────────────────────────────────────────
+
+def _runner(tmp_path, io, catalog_actions=None, gates=None, mode="execute"):
+    from sre_core import pack
+    p = pack.load(V2 / "pack.json")
+    f = tmp_path / "catalog.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"actions": catalog_actions or {"restart_container": {
+        "kind": "fake", "summary": "restart container", "targets": {"searxng": {"level": "APPROVE", "alerts": {"SearxngDown": {}}}},
+        **({"gates": list(gates)} if gates else {})}}}))
+    reg = ex.Registry()
+    ran = []
+    reg.executor("fake", lambda ctx, prop: (ran.append(prop["id"]) or ("executed", "restarted")))
+    for name, fn in (gates or {}).items():
+        reg.gate(name, fn)
+    cat = guards.load_catalog(f, frozenset(reg.executors))
+    state = tmp_path / "state"
+    r = runner.Runner(io, p, V2, state, cat, reg, KEY, {"approver_ids": [OWNER], "decisions_channel_id": CHANNEL}, mode)
+    return r, ran
+
+
+def _propose(r, trigger=None, level=None, target="searxng"):
+    return cards.new_proposal(KEY, r.signer, r.cc, "restart_container", {"target": target}, "down", None, "host-cli",
+                              NOW, 30, level=level, trigger=trigger)
+
+
+class FakeMM:
+    def __init__(self, r, p, emoji="white_check_mark"):
+        self.post = {"id": POST, "user_id": BOT, "channel_id": CHANNEL, "root_id": "", "edit_at": 0, "delete_at": 0,
+                     "create_at": int((NOW + dt.timedelta(seconds=2)).timestamp() * 1000),
+                     "message": f":warning: **Action proposed:** {r.cc.describe(p)}\n**Approvers:** react :{r.cc.approve_emoji(p['action'])}: to approve",
+                     "props": {r.pack["chat"]["proposal_prop"]: p["id"]}}
+        self.reactions = [{"post_id": POST, "user_id": OWNER, "emoji_name": emoji, "delete_at": 0,
+                           "create_at": int((NOW + dt.timedelta(minutes=3)).timestamp() * 1000)}]
+
+    def bot_id(self):
+        return BOT
+
+    def get(self, path):
+        return self.reactions if path.endswith("/reactions") else self.post
+
+
+class FakeBridge:
+    def __init__(self, pairs):
+        self.pairs, self.outcomes = pairs, []
+
+    def export(self):
+        return self.pairs
+
+    def outcome(self, o):
+        self.outcomes.append(o)
+        return True
+
+
+def test_an_approved_owner_card_runs_its_executor_once_then_the_rate_limit_holds(tmp_path):
+    io = FakeIO()
+    r, ran = _runner(tmp_path, io)
+    p = _propose(r, level="APPROVE")
+    report = r.cycle(FakeBridge([{"proposal": p, "post_id": POST}]), FakeMM(r, p))
+    assert ran == [p["id"]] and "executed" in report[0]
+    q = _propose(r)
+    report = r.cycle(FakeBridge([{"proposal": q, "post_id": POST}]), FakeMM(r, q))
+    assert ran == [p["id"]] and "rate limit" in report[0]
+
+
+def test_an_alert_trigger_needs_alertmanager_and_a_repeat_trips_the_breaker(tmp_path):
+    fp = "abcdef12"
+    firing = [{"fingerprint": fp, "labels": {"alertname": "SearxngDown"}, "status": {"state": "active"},
+               "startsAt": (NOW - dt.timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")}]
+    trig = {"kind": "alert", "alertname": "SearxngDown", "fingerprint": fp}
+    r, ran = _runner(tmp_path, FakeIO(firing=[]))
+    p = _propose(r, trigger=trig)
+    assert "no firing alert" in r.cycle(FakeBridge([{"proposal": p, "post_id": POST}]), FakeMM(r, p))[0] and not ran
+    r, ran = _runner(tmp_path / "2", FakeIO(firing=firing))
+    p = _propose(r, trigger=trig)
+    r.cycle(FakeBridge([{"proposal": p, "post_id": POST}]), FakeMM(r, p))
+    assert ran == [p["id"]] and p["id"] in r.guard_state()["watch"]
+    r.limits = guards.Limits(per_target_hours=0)                     # isolate the loop breaker from the rate limit
+    r.io.t += dt.timedelta(minutes=1)
+    q = _propose(r, trigger=trig)
+    report = r.cycle(FakeBridge([{"proposal": q, "post_id": POST}]), FakeMM(r, q))
+    assert "loop breaker" in report[0] and len(ran) == 1 and r.guard_state()["breakers"]
+
+
+def test_product_gates_hold_an_action_and_a_level_mismatch_is_refused(tmp_path):
+    shut = {"market_open": lambda ctx, p: (False, "the market is open")}
+    r, ran = _runner(tmp_path, FakeIO(), gates=shut)
+    p = _propose(r)
+    assert "waiting — market_open: the market is open" in r.cycle(FakeBridge([{"proposal": p, "post_id": POST}]), FakeMM(r, p))[0]
+    r, ran = _runner(tmp_path / "2", FakeIO())
+    p = _propose(r, level="NEVER-AUTO")
+    assert "the card says level NEVER-AUTO" in r.cycle(FakeBridge([{"proposal": p, "post_id": POST}]), FakeMM(r, p))[0]
+
+
+def test_postconditions_audit_an_alert_that_did_not_resolve(tmp_path):
+    fp = "abcdef12"
+    io = FakeIO(firing=[{"fingerprint": fp, "labels": {"alertname": "SearxngDown"}, "status": {"state": "active"},
+                         "startsAt": (NOW - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")}])
+    r, _ = _runner(tmp_path, io)
+    st = r.guard_state()
+    st["watch"]["act-x"] = {"proposal": {"id": "act-x", "action": "restart_container", "trigger": {"fingerprint": fp}},
+                            "at": (io.t - dt.timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    r.save_guard_state(st)
+    assert r.postconditions(io.t) == ["act-x: postcondition-failed"]
+    assert json.loads((r.state_dir / "audit.jsonl").read_text().splitlines()[-1])["event"] == "postcondition-failed"
+
+
+def test_from_files_builds_a_runner_from_the_pack_catalog_plugins_and_secrets(tmp_path):
+    pack_dir = tmp_path / "pack"
+    shutil.copytree(V2, pack_dir)
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "actions_hmac_key").write_bytes(KEY + b"\n")
+    (secrets / "ids.json").write_text(json.dumps({"approver_ids": [OWNER], "decisions_channel_id": CHANNEL}))
+    r = runner.from_files(pack_dir / "pack.json", secrets, tmp_path / "state", "dry-run", io=FakeIO())
+    assert r.key == KEY and r.cc.names == ("restart_container",) and r.texts.proposal_prop == "sre_proposal_id"
+    cat = json.loads((pack_dir / "catalog.json").read_text())
+    cat["actions"]["restart_container"]["gates"] = ["missing_gate"]
+    (pack_dir / "catalog.json").write_text(json.dumps(cat))
+    with pytest.raises(guards.CatalogError, match="not registered"):
+        runner.from_files(pack_dir / "pack.json", secrets, tmp_path / "state", "dry-run", io=FakeIO())
+
+
+def test_the_cli_parses_its_arguments():
+    from sre_core import __main__ as cli
+    with pytest.raises(SystemExit):
+        cli.main(["actuator", "--pack", "x"])

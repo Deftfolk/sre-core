@@ -209,11 +209,15 @@ def load_catalog(path: str | Path, kinds: set[str] | frozenset[str]) -> Catalog:
         if not isinstance(a, dict):
             p.append(f"{where}: an object")
             continue
-        extra = set(a) - {"kind", "targets", "summary", "undo", "emoji"}
+        extra = set(a) - {"kind", "targets", "summary", "undo", "emoji", "gates"}
         if extra:
             p.append(f"{where}: unknown {', '.join(sorted(extra))}")
         if a.get("kind") not in kinds:
             p.append(f"{where}.kind: {a.get('kind')!r} is not an executor this actuator has ({', '.join(sorted(kinds))})")
+        if not (isinstance(a.get("gates", []), list) and all(isinstance(g, str) and _ACTION.match(g) for g in a.get("gates", []))):
+            p.append(f"{where}.gates: a list of gate names")
+        if "emoji" in a and not (isinstance(a["emoji"], str) and re.fullmatch(r"[a-z0-9_+-]{1,40}", a["emoji"])):
+            p.append(f"{where}.emoji: a chat emoji name")
         targets = a.get("targets")
         if not isinstance(targets, dict) or not targets:
             p.append(f"{where}.targets: a non-empty object")
