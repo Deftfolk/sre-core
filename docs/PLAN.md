@@ -83,14 +83,24 @@ actuator for non-trading/low-risk actions (dry-run beside the old engine, then s
 high-risk product actions last, after a dry-run period and the owner's approval. Each step: deploy `--check`,
 re-run `changed=0`, the product's goldens and eval gate.
 
-## Decisions for the owner
+## Release F — Deftfolk maintains it
 
-1. **One image or two:** sre-core built on the pinned HolmesGPT digest (recommended: both products pin the same
-   one), or the core image beside an upstream HolmesGPT image.
-2. **Collection delivery:** extracted from the attested image (recommended) or a release tarball.
-3. **Platform scope for v1:** macOS (launchd, Podman) only, or Linux (systemd) too.
-4. **OpenShell:** the core sandboxes HolmesGPT on a product's existing gateway only (recommended for v1), or also
-   manages a gateway for products without one.
-5. **Release ref:** publish from `main` (what product provenance checks accept today) or from tags.
-6. **Names:** keep each product's alert names, metric prefix and card prop through the pack (recommended: no live
-   renames), or converge on `Sre*`/`sre_` with a migration per product.
+| # | Task | Acceptance test |
+|---|---|---|
+| F1 | `AGENTS.md` for coding agents: the boundary (no product facts in the core), the invariants in README, how to change the contract (major version), the test and eval gates | an agent-authored PR that adds a product name fails the purity check |
+| F2 | Protected `main` (ruleset: pull request, required checks, no force-push or deletion), `CODEOWNERS` | direct push refused |
+| F3 | Required checks: unit tests, lint, purity, template goldens, the eval harness on stored answers; a contract-conformance suite each product also runs on its own pack | a red check blocks merge |
+| F4 | Automated releases from `main` (image + attestation + collection sha256) and dependency updates (Renovate) pinned by digest | a merged change yields an attested image; a pin PR opens in each product |
+| F5 | Deftfolk's agents work sre-core issues through the same flow as Deftfolk itself; products report defects as issues here | an issue → agent PR → review → release → product pin PR, end to end |
+
+Once F is done, a new sre-core release reaches a product only as a pin PR that the product's own tests, eval gate and
+`changed=0` check must pass; each product keeps its own pack, actions and approvals.
+
+## Decisions (made 2026-12-24, by the owner's delegation)
+
+1. **One image** built on the pinned HolmesGPT digest both products already use.
+2. **The Ansible collection ships inside that attested image** and is extracted by digest (no separate fetch).
+3. **v1 targets macOS** (launchd, Podman), the platform both products run on; Linux (systemd) later behind the same roles.
+4. **OpenShell:** the core sandboxes HolmesGPT on a product's existing gateway; it does not run a gateway in v1.
+5. **Releases are published from `main`.**
+6. **No live renames:** alert names, metric prefix and card prop stay per product, set in its pack.
