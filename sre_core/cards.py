@@ -28,6 +28,10 @@ REF_RE = re.compile(r"^([a-z0-9.-]+(?::[0-9]+)?/[a-z0-9._/-]+)@sha256:[0-9a-f]{6
 HOST_REQUESTER = "host-cli"
 REQUESTERS = re.compile(rf"^(?:{HOST_REQUESTER}|[a-z0-9]{{26}})$")
 PROPOSAL_FIELDS = ("id", "action", "params", "reason", "issue", "created_at", "expires_at", "requested_by")
+# Record schema 1.1: signed only when present, so a 1.0 record (without them) keeps its exact signature, and a 1.1
+# record with a field removed no longer verifies.
+OPTIONAL_PROPOSAL_FIELDS = ("level", "trigger")
+TRIGGER_KINDS = ("alert", "owner")
 DECISION_FIELDS = ("id", "proposal_sig", "decision", "decided_by", "decided_by_id", "decided_at",
                    "post_id", "channel_id")
 
@@ -62,7 +66,8 @@ class Signer:
         return f"{self.product}-action-decision-v1\n".encode()
 
     def sign_proposal(self, key: bytes, p: dict[str, Any]) -> str:
-        return mac(key, self.proposal_domain, {k: p.get(k) for k in PROPOSAL_FIELDS})
+        fields = PROPOSAL_FIELDS + tuple(k for k in OPTIONAL_PROPOSAL_FIELDS if k in p)
+        return mac(key, self.proposal_domain, {k: p.get(k) for k in fields})
 
     def verify_proposal(self, key: bytes, p: dict[str, Any]) -> bool:
         sig = str(p.get("sig") or "")
@@ -156,8 +161,20 @@ class Catalog:
         return spec.describe(p) if spec else str(p.get("action"))
 
 
+def _trigger(trigger: dict[str, Any]) -> dict[str, str]:
+    if not isinstance(trigger, dict) or trigger.get("kind") not in TRIGGER_KINDS:
+        raise PolicyError(f"trigger.kind must be one of {', '.join(TRIGGER_KINDS)}")
+    if trigger["kind"] == "owner":
+        return {"kind": "owner"}
+    name, fp = str(trigger.get("alertname") or ""), str(trigger.get("fingerprint") or "")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", name) or not re.fullmatch(r"[0-9a-f]{8,32}", fp):
+        raise PolicyError("an alert trigger needs alertname and fingerprint")
+    return {"kind": "alert", "alertname": name, "fingerprint": fp}
+
+
 def new_proposal(key: bytes, signer: Signer, catalog: Catalog, action: str, params: dict[str, Any], reason: str,
-                 issue: int | None, requested_by: str, now: dt.datetime, ttl_minutes: int) -> dict[str, Any]:
+                 issue: int | None, requested_by: str, now: dt.datetime, ttl_minutes: int,
+                 level: str | None = None, trigger: dict[str, Any] | None = None) -> dict[str, Any]:
     if not key:
         raise PolicyError("actions are disabled (no HMAC key)")
     if not REQUESTERS.match(requested_by or ""):
@@ -168,6 +185,12 @@ def new_proposal(key: bytes, signer: Signer, catalog: Catalog, action: str, para
          "reason": re.sub(r"\s+", " ", str(reason or "")).strip()[:500] or "(no reason given)",
          "issue": issue, "created_at": stamp(now),
          "expires_at": stamp(now + dt.timedelta(minutes=ttl_minutes)), "requested_by": requested_by}
+    if level is not None:
+        if level not in ("OBSERVE", "AUTO-READ", "AUTO-NOTIFY", "APPROVE", "NEVER-AUTO"):
+            raise PolicyError(f"unknown level {level!r}")
+        p["level"] = level
+    if trigger is not None:
+        p["trigger"] = _trigger(trigger)
     p["sig"] = signer.sign_proposal(key, p)
     return p
 
