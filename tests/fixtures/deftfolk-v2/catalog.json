@@ -1,0 +1,12 @@
+{
+  "actions": {
+    "restart_container": {
+      "kind": "restart_container",
+      "targets": {
+        "searxng": {
+          "level": "APPROVE"
+        }
+      }
+    }
+  }
+}

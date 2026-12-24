@@ -18,6 +18,8 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SCHEMA = "sre-pack/v1"
+SCHEMA_V2 = "sre-pack/v2"
+SCHEMAS = (SCHEMA, SCHEMA_V2)
 ENV = "SRE_PACK_FILE"
 
 _ID = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
@@ -30,6 +32,13 @@ _STATE_ROOT = re.compile(r"^~/[A-Za-z0-9._-]+$")
 TOP = {"_doc", "schema", "id", "namespace", "github", "mattermost", "routing", "schedule", "paging", "observer",
        "integrations"}
 _LOOPBACK_URL = re.compile(r"^https?://(?:127\.0\.0\.1|localhost):[0-9]{1,5}$")
+_URL = re.compile(r"^https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)?$")
+_METRIC_PREFIX = re.compile(r"^[a-z][a-z0-9_]{0,20}$")
+_REL = re.compile(r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]{1,200}$")      # relative, no ..
+_USER = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_SKILL = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+TOP_V2 = TOP | {"install", "holmes", "budgets", "chat", "people", "actions", "eval", "sandbox", "paths"}
+OPTIONAL_V2 = frozenset({"_doc", "sandbox"})
 
 
 class PackError(ValueError):
@@ -66,13 +75,19 @@ def _keys(problems: list[str], where: str, value: Any, required: set[str], optio
 def validate(data: Any) -> list[str]:
     """Every problem with a pack document; [] = valid."""
     p: list[str] = []
-    d = _keys(p, "pack", data, TOP - {"_doc"}, frozenset({"_doc"}))
-    if d.get("schema") != SCHEMA:
-        p.append(f"schema: must be {SCHEMA}")
+    v2 = isinstance(data, dict) and data.get("schema") == SCHEMA_V2
+    if v2:
+        d = _keys(p, "pack", data, TOP_V2 - OPTIONAL_V2, OPTIONAL_V2)
+    else:
+        d = _keys(p, "pack", data, TOP - {"_doc"}, frozenset({"_doc"}))
+    if d.get("schema") not in SCHEMAS:
+        p.append(f"schema: must be one of {', '.join(SCHEMAS)}")
     if not isinstance(d.get("id"), str) or not _ID.match(d["id"]):
         p.append("id: lowercase letters, digits and dashes")
 
-    ns = _keys(p, "namespace", d.get("namespace"), {"label_prefix", "state_root"})
+    ns = _keys(p, "namespace", d.get("namespace"), {"label_prefix", "state_root"} | ({"metric_prefix"} if v2 else set()))
+    if v2 and ns and not (isinstance(ns.get("metric_prefix"), str) and _METRIC_PREFIX.match(ns["metric_prefix"])):
+        p.append("namespace.metric_prefix: lowercase letters, digits, underscores (the <prefix>_ of every metric)")
     if ns and not (isinstance(ns.get("label_prefix"), str) and _LABEL_PREFIX.match(ns["label_prefix"])):
         p.append("namespace.label_prefix: a reverse-DNS prefix ending in a dot (com.example.)")
     if ns and not (isinstance(ns.get("state_root"), str) and _STATE_ROOT.match(ns["state_root"])):
@@ -95,7 +110,8 @@ def validate(data: Any) -> list[str]:
         _names(p, "mattermost.channels.conversations", ch.get("conversations"), 0)
 
     rt = _keys(p, "routing", d.get("routing"), {"severities", "delegated_teams", "never_investigate",
-                                                "default_owner", "default_team"})
+                                                "default_owner", "default_team"},
+               frozenset({"skill_by_alert", "default_skill", "owners_file"}) if v2 else frozenset())
     if rt:
         if not isinstance(rt.get("severities"), list) or not rt["severities"] or \
                 not set(rt["severities"]) <= {"critical", "warning", "info"}:
@@ -125,14 +141,187 @@ def validate(data: Any) -> list[str]:
     if pg and not (isinstance(pg.get("ack_prop"), str) and _PROP.match(pg["ack_prop"])):
         p.append("paging.ack_prop: a Mattermost post prop name")
 
-    ob = _keys(p, "observer", d.get("observer"), {"pods"})
+    ob = _keys(p, "observer", d.get("observer"), {"pods"}, frozenset({"redact"}) if v2 else frozenset())
     if ob:
         _names(p, "observer.pods", ob.get("pods"))
 
-    it = _keys(p, "integrations", d.get("integrations"), {"prometheus"})
-    if it and not (isinstance(it.get("prometheus"), str) and _LOOPBACK_URL.match(it["prometheus"])):
-        p.append("integrations.prometheus: the host's loopback URL (http://127.0.0.1:<port>)")
+    if not v2:
+        it = _keys(p, "integrations", d.get("integrations"), {"prometheus"})
+        if it and not (isinstance(it.get("prometheus"), str) and _LOOPBACK_URL.match(it["prometheus"])):
+            p.append("integrations.prometheus: the host's loopback URL (http://127.0.0.1:<port>)")
+        return p
+    _validate_v2(p, d, rt, ob)
     return p
+
+
+def _port(p: list[str], where: str, v: Any) -> None:
+    if not (isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 65535):
+        p.append(f"{where}: a port 1-65535")
+
+
+def _rel(p: list[str], where: str, v: Any) -> None:
+    if not (isinstance(v, str) and _REL.match(v)):
+        p.append(f"{where}: a path relative to the pack directory (no /, no ..)")
+
+
+def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
+    """The sections a runnable product needs (sre-pack/v2): install, integrations, holmes, routing and observer
+    extras, budgets, chat, people, actions, eval, sandbox, paths."""
+    if rt:
+        table = rt.get("skill_by_alert", [])
+        if not isinstance(table, list) or not all(
+                isinstance(r, list) and len(r) == 2 and isinstance(r[0], str) and isinstance(r[1], str)
+                and _SKILL.match(r[1]) for r in table):
+            p.append("routing.skill_by_alert: [[alertname regex, skill], ...]")
+        else:
+            for regex, _ in table:
+                try:
+                    re.compile(regex)
+                except re.error:
+                    p.append(f"routing.skill_by_alert: bad regex {regex!r}")
+        if "default_skill" in rt and not (isinstance(rt["default_skill"], str) and _SKILL.match(rt["default_skill"])):
+            p.append("routing.default_skill: a skill name")
+        if "owners_file" in rt:
+            _rel(p, "routing.owners_file", rt["owners_file"])
+    if ob and "redact" in ob:
+        rx = ob["redact"]
+        if not isinstance(rx, list) or not all(isinstance(x, str) for x in rx):
+            p.append("observer.redact: a list of regexes")
+        else:
+            for x in rx:
+                try:
+                    re.compile(x)
+                except re.error:
+                    p.append(f"observer.redact: bad regex {x!r}")
+
+    ins = _keys(p, "install", d.get("install"), {"pod", "volume", "networks", "secret_prefix"})
+    for k in ("pod", "volume", "secret_prefix"):
+        if ins and not (isinstance(ins.get(k), str) and _NAME.match(ins[k])):
+            p.append(f"install.{k}: a name")
+    if ins:
+        _names(p, "install.networks", ins.get("networks"))
+
+    it = _keys(p, "integrations", d.get("integrations"), {"prometheus", "alertmanager", "observer", "bridge", "chat"},
+               frozenset({"github", "openshell"}))
+    for k in ("prometheus", "alertmanager"):
+        sec = _keys(p, f"integrations.{k}", it.get(k), {"mode", "url"}, frozenset({"intake"} if k == "alertmanager" else set())) if it else {}
+        if sec and sec.get("mode") not in ("bundled", "external"):
+            p.append(f"integrations.{k}.mode: bundled or external")
+        if sec and not (isinstance(sec.get("url"), str) and _URL.match(sec["url"])):
+            p.append(f"integrations.{k}.url: an http(s) URL as the agent reaches it")
+        if k == "alertmanager" and sec and sec.get("intake", "poll") not in ("poll", "webhook"):
+            p.append("integrations.alertmanager.intake: poll or webhook")
+    obs = _keys(p, "integrations.observer", it.get("observer"), {"port"}) if it else {}
+    if obs:
+        _port(p, "integrations.observer.port", obs.get("port"))
+    br = _keys(p, "integrations.bridge", it.get("bridge"), {"metrics_port", "slash_port"}) if it else {}
+    for k in ("metrics_port", "slash_port"):
+        if br:
+            _port(p, f"integrations.bridge.{k}", br.get(k))
+    chat = _keys(p, "integrations.chat", it.get("chat"), {"kind", "url"}) if it else {}
+    if chat and chat.get("kind") != "mattermost":
+        p.append("integrations.chat.kind: mattermost (the only chat integration in v2)")
+    if chat and not (isinstance(chat.get("url"), str) and _URL.match(chat["url"])):
+        p.append("integrations.chat.url: an http(s) URL as the bridge reaches it")
+    if it and "github" in it:
+        gh = _keys(p, "integrations.github", it["github"], {"enabled"})
+        if gh and not isinstance(gh.get("enabled"), bool):
+            p.append("integrations.github.enabled: true or false")
+    if it and "openshell" in it:
+        osh = _keys(p, "integrations.openshell", it["openshell"], {"mode"}, frozenset({"gateway_port"}))
+        if osh and osh.get("mode") not in ("off", "external"):
+            p.append("integrations.openshell.mode: off or external (v2 uses a product's existing gateway)")
+        if osh and osh.get("mode") == "external":
+            _port(p, "integrations.openshell.gateway_port", osh.get("gateway_port"))
+
+    hm = _keys(p, "holmes", d.get("holmes"), {"placement", "model", "toolsets", "model_list"})
+    if hm and hm.get("placement") not in ("pod", "sandbox"):
+        p.append("holmes.placement: pod or sandbox")
+    if hm and hm.get("placement") == "sandbox" and (it or {}).get("openshell", {}).get("mode") != "external":
+        p.append("holmes.placement: sandbox needs integrations.openshell.mode external")
+    if hm and not (isinstance(hm.get("model"), str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,100}", hm["model"])):
+        p.append("holmes.model: a model_list key")
+    if hm:
+        if not isinstance(hm.get("toolsets"), list):
+            p.append("holmes.toolsets: a list of files")
+        else:
+            for i, f in enumerate(hm["toolsets"]):
+                _rel(p, f"holmes.toolsets[{i}]", f)
+        _rel(p, "holmes.model_list", hm.get("model_list"))
+
+    bu = _keys(p, "budgets", d.get("budgets"), {"daily_cap", "chat_daily_cap"})
+    for k in ("daily_cap", "chat_daily_cap"):
+        if bu and not (isinstance(bu.get(k), int) and not isinstance(bu.get(k), bool) and 1 <= bu[k] <= 10000):
+            p.append(f"budgets.{k}: 1-10000 runs per day")
+
+    ch = _keys(p, "chat", d.get("chat"), {"bots", "slash_trigger", "proposal_prop"})
+    bots = _keys(p, "chat.bots", ch.get("bots"), {"sre", "actuator"}) if ch else {}
+    for k in ("sre", "actuator"):
+        if bots and not (isinstance(bots.get(k), str) and _USER.match(bots[k])):
+            p.append(f"chat.bots.{k}: a username")
+    if bots and bots.get("sre") == bots.get("actuator"):
+        p.append("chat.bots: the actuator needs its own identity (not the agent's bot)")
+    if ch and not (isinstance(ch.get("slash_trigger"), str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,20}", ch["slash_trigger"])):
+        p.append("chat.slash_trigger: a slash command name without /")
+    if ch and not (isinstance(ch.get("proposal_prop"), str) and _PROP.match(ch["proposal_prop"])):
+        p.append("chat.proposal_prop: a post prop name")
+
+    pe = _keys(p, "people", d.get("people"), {"owners", "operators", "viewers", "approvers"})
+    for k in ("owners", "operators", "viewers", "approvers"):
+        if pe and not (isinstance(pe.get(k), list) and all(isinstance(u, str) and _USER.match(u) for u in pe[k])):
+            p.append(f"people.{k}: a list of usernames")
+    if pe and isinstance(pe.get("approvers"), list) and not pe["approvers"]:
+        p.append("people.approvers: at least one (nobody could approve an action)")
+
+    ac = _keys(p, "actions", d.get("actions"), {"catalog", "signer"}, frozenset({"plugins"}))
+    if ac:
+        _rel(p, "actions.catalog", ac.get("catalog"))
+        if ac.get("signer") not in ("actuator", "bridge"):
+            p.append("actions.signer: actuator or bridge")
+        if "plugins" in ac:
+            _rel(p, "actions.plugins", ac["plugins"])
+
+    ev = _keys(p, "eval", d.get("eval"), {"min_pass_rate", "runs", "cases"})
+    if ev and not (isinstance(ev.get("min_pass_rate"), (int, float)) and not isinstance(ev.get("min_pass_rate"), bool)
+                   and 0.8 <= ev["min_pass_rate"] <= 1):
+        p.append("eval.min_pass_rate: 0.8-1 (a pack may raise the core's floor, never lower it)")
+    if ev and not (isinstance(ev.get("runs"), int) and not isinstance(ev.get("runs"), bool) and 1 <= ev["runs"] <= 9 and ev["runs"] % 2):
+        p.append("eval.runs: an odd number 1-9 (majority vote)")
+    if ev:
+        _rel(p, "eval.cases", ev.get("cases"))
+
+    if "sandbox" in d:
+        sb = _keys(p, "sandbox", d["sandbox"], {"extra_endpoints"})
+        eps = sb.get("extra_endpoints") if sb else []
+        if sb and (not isinstance(eps, list) or not all(
+                isinstance(e, dict) and set(e) == {"host", "port", "methods"}
+                and isinstance(e["host"], str) and re.fullmatch(r"[A-Za-z0-9.-]{1,253}", e["host"])
+                and isinstance(e["methods"], list) and set(e["methods"]) <= {"GET", "HEAD"} and e["methods"]
+                for e in eps)):
+            p.append("sandbox.extra_endpoints: [{host, port, methods: [GET|HEAD]}] (read-only only)")
+        for i, e in enumerate(eps if isinstance(eps, list) else []):
+            if isinstance(e, dict):
+                _port(p, f"sandbox.extra_endpoints[{i}].port", e.get("port"))
+
+    pa = _keys(p, "paths", d.get("paths"), {"skills", "rules", "playbooks"})
+    for k in ("skills", "rules", "playbooks"):
+        if pa:
+            _rel(p, f"paths.{k}", pa.get(k))
+
+
+def referenced_paths(data: Any) -> list[tuple[str, str, bool]]:
+    """(where, relative path, is_dir) for every file or directory a v2 pack names."""
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA_V2:
+        return []
+    out = [(f"holmes.toolsets[{i}]", f, False) for i, f in enumerate(data["holmes"]["toolsets"])]
+    out += [("holmes.model_list", data["holmes"]["model_list"], False), ("actions.catalog", data["actions"]["catalog"], False),
+            ("eval.cases", data["eval"]["cases"], True)]
+    out += [(f"paths.{k}", data["paths"][k], True) for k in ("skills", "rules", "playbooks")]
+    if "plugins" in data["actions"]:
+        out.append(("actions.plugins", data["actions"]["plugins"], False))
+    if "owners_file" in data["routing"]:
+        out.append(("routing.owners_file", data["routing"]["owners_file"], False))
+    return out
 
 
 def load(path: str | os.PathLike | None = None) -> MappingProxyType:
@@ -146,6 +335,11 @@ def load(path: str | os.PathLike | None = None) -> MappingProxyType:
     except (OSError, ValueError) as e:
         raise PackError(f"{where}: unreadable ({e.__class__.__name__})") from None
     problems = validate(data)
+    if not problems:
+        for name, rel, is_dir in referenced_paths(data):
+            target = where.parent / rel
+            if not (target.is_dir() if is_dir else target.is_file()):
+                problems.append(f"{name}: {rel} is not a {'directory' if is_dir else 'file'} next to the pack")
     if problems:
         raise PackError(f"{where}: invalid pack: " + "; ".join(problems))
     return _freeze(data)

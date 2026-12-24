@@ -1,0 +1,81 @@
+"""sre-pack/v2 (docs/PLAN.md A1): what a runnable product declares. v1 packs load exactly as before."""
+
+from __future__ import annotations
+
+import copy
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from sre_core import pack  # noqa: E402
+
+V1 = ROOT / "tests" / "fixtures" / "deftfolk-pack.json"
+V2 = ROOT / "tests" / "fixtures" / "deftfolk-v2" / "pack.json"
+
+
+def test_a_v1_pack_still_loads_to_the_same_mapping():
+    data = json.loads(V1.read_text())
+    assert pack.validate(data) == []
+    loaded = pack.load(V1)
+    assert loaded["schema"] == pack.SCHEMA and loaded["integrations"]["prometheus"] == data["integrations"]["prometheus"]
+    assert pack.referenced_paths(data) == []
+
+
+def test_a_v2_pack_loads_with_every_section_and_its_files():
+    p = pack.load(V2)
+    assert p["schema"] == pack.SCHEMA_V2 and p["holmes"]["placement"] == "sandbox"
+    assert p["chat"]["bots"]["actuator"] == "sre-actuator" and p["namespace"]["metric_prefix"] == "deftfolk"
+    assert {n for n, _, _ in pack.referenced_paths(json.loads(V2.read_text()))} >= {"actions.catalog", "paths.skills"}
+
+
+def _v2():
+    return json.loads(V2.read_text())
+
+
+@pytest.mark.parametrize("mutate,problem", [
+    (lambda d: d.pop("install"), "missing install"),
+    (lambda d: d["namespace"].pop("metric_prefix"), "missing metric_prefix"),
+    (lambda d: d["integrations"].update(prometheus="http://127.0.0.1:1"), "integrations.prometheus: an object"),
+    (lambda d: d["integrations"]["prometheus"].update(mode="cloud"), "prometheus.mode"),
+    (lambda d: d["integrations"]["alertmanager"].update(intake="push"), "intake"),
+    (lambda d: d["integrations"]["chat"].update(kind="slack"), "chat.kind"),
+    (lambda d: d["integrations"]["openshell"].update(mode="managed"), "openshell.mode"),
+    (lambda d: d["integrations"].pop("openshell"), "needs integrations.openshell.mode external"),
+    (lambda d: d["holmes"].update(toolsets=["/etc/passwd"]), "relative to the pack"),
+    (lambda d: d["holmes"].update(model_list="../secrets.yaml"), "relative to the pack"),
+    (lambda d: d["routing"].update(skill_by_alert=[["(", "x"]]), "bad regex"),
+    (lambda d: d["observer"].update(redact=["["]), "bad regex"),
+    (lambda d: d["chat"]["bots"].update(actuator="sre"), "its own identity"),
+    (lambda d: d["people"].update(approvers=[]), "at least one"),
+    (lambda d: d["actions"].update(signer="anyone"), "actions.signer"),
+    (lambda d: d["eval"].update(min_pass_rate=0.5), "never lower it"),
+    (lambda d: d["eval"].update(runs=2), "odd number"),
+    (lambda d: d["sandbox"]["extra_endpoints"][0].update(methods=["POST"]), "read-only only"),
+    (lambda d: d["budgets"].update(daily_cap=0), "budgets.daily_cap"),
+    (lambda d: d.update(extra=1), "unknown extra"),
+])
+def test_an_invalid_v2_pack_is_refused_and_says_why(mutate, problem):
+    d = _v2()
+    mutate(d)
+    assert any(problem in x for x in pack.validate(d)), pack.validate(d)
+
+
+def test_a_v2_pack_whose_files_are_missing_is_refused(tmp_path):
+    shutil.copytree(V2.parent, tmp_path / "p")
+    (tmp_path / "p" / "catalog.json").unlink()
+    shutil.rmtree(tmp_path / "p" / "skills")
+    with pytest.raises(pack.PackError) as e:
+        pack.load(tmp_path / "p" / "pack.json")
+    assert "actions.catalog: catalog.json is not a file" in str(e.value) and "paths.skills" in str(e.value)
+
+
+def test_the_sandbox_section_is_optional():
+    d = _v2()
+    d.pop("sandbox")
+    assert pack.validate(d) == []
+    assert copy.deepcopy(d) == d
