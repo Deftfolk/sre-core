@@ -1,0 +1,12 @@
+# Research notes (2026-12-24)
+
+These are the research notes behind `docs/REMEDIATION-ROADMAP.md`. They are a snapshot of what was true on
+2026-12-24. Vendor figures are the vendors' own claims unless marked otherwise.
+
+| Note | What it covers |
+|---|---|
+| [01-code-audit.md](01-code-audit.md) | sre-core's remediation path step by step, `CONTRACT.md` against the code, platform lock-ins, enterprise gaps |
+| [02-holmesgpt.md](02-holmesgpt.md) | HolmesGPT releases, upstream remediation and approval, toolsets, architecture, weaknesses, what to rely on |
+| [03-holmesgpt-after-acquisition.md](03-holmesgpt-after-acquisition.md) | Project activity and governance since Freshworks acquired Robusta |
+| [04-neubird.md](04-neubird.md) | NeuBird: capabilities, remediation claims vs evidence, integrations, pricing, weaknesses, a feature checklist |
+| [05-market-and-enterprise-requirements.md](05-market-and-enterprise-requirements.md) | About 20 AI SRE vendors, a feature matrix, what an enterprise needs from an agent that remediates |
