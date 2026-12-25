@@ -23,6 +23,7 @@ SELF_LABEL = ""
 EXTRA_REDACTIONS: list[tuple[re.Pattern, str]] = []
 FIXTURES: Path | None = None
 COLLECTORS: dict = {}                  # product plugins' read-only views, served at /v1/<name>
+PRODUCT_METRICS: dict = {}             # product plugins' gauges, exported on /metrics
 
 
 def configure(pack: Any, *, token_file: Path | None = None, expected_jobs: tuple[str, ...] = (),
@@ -56,3 +57,5 @@ def configure(pack: Any, *, token_file: Path | None = None, expected_jobs: tuple
         reg = executors.Registry()
         executors.load_plugins(Path(pack_dir), plugins, reg)
         COLLECTORS = dict(reg.collectors)
+        global PRODUCT_METRICS
+        PRODUCT_METRICS = dict(reg.metrics)

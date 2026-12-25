@@ -190,7 +190,7 @@ def render(expected_jobs: tuple[str, ...] | None = None) -> str:
                 lines.append(_line(name, {"pod": r["pod"], "container": r["container"]}, mem[r["container"]][idx]))
     if podman_ok:
         head("__P__pod_running", "gauge", "1 if any container of the stack pod is running.")
-        for pod in sorted(podman_ro.STACK_PODS):
+        for pod in sorted(podman_ro.stack_pods()):
             up = any(r["running"] for r in rows if r["pod"] == pod)
             lines.append(_line("__P__pod_running", {"pod": pod}, 1 if up else 0))
 
@@ -232,6 +232,13 @@ def render(expected_jobs: tuple[str, ...] | None = None) -> str:
         head("__P__sandbox_denials_15m", "gauge", "Policy-denied requests in the sandbox, last 15 minutes.")
         head("__P__observer_openshell_up", "gauge", "1 if the OpenShell CLI answered on this scrape.")
         lines.extend(sandbox_lines)
+    for name, (fn, help_) in sorted(config.PRODUCT_METRICS.items()):
+        try:
+            value = float(fn())
+        except Exception:  # noqa: BLE001 — a product value that cannot be read is left out, never a failed scrape
+            continue
+        head(P + name, "gauge", help_)
+        lines.append(_line(P + name, {}, value))
     return _named("\n".join(regroup(lines)) + "\n")
 
 

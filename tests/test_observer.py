@@ -120,3 +120,15 @@ def test_a_products_collector_is_served_read_only_and_redacted(tmp_path):
     code, body = server.route("/v1/deftfolk", {})
     assert code == 200 and '"on": true' in body and "hunter2" not in body
     assert server.route("/v1/other", {})[0] == 404
+
+
+def test_a_products_gauges_are_exported_with_its_prefix(monkeypatch):
+    monkeypatch.setattr(config, "PRODUCT_METRICS", {"stop_switch_on": (lambda: 1, "1 while the owner's stop switch is on"),
+                                                     "broken": (lambda: 1 / 0, "x")})
+    monkeypatch.setattr(metrics, "container_rows", lambda: [])
+    monkeypatch.setattr(metrics, "memory_by_name", lambda names: {})
+    monkeypatch.setattr(metrics, "launchd_jobs", lambda: {})
+    monkeypatch.setattr(metrics, "power_source", lambda text=None: None)
+    monkeypatch.setattr(metrics.openshell_ro, "metrics_lines", lambda: [], raising=False)
+    text = metrics.render(())
+    assert "deftfolk_stop_switch_on 1" in text and "broken" not in text

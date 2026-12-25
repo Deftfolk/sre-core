@@ -47,6 +47,7 @@ class Registry:
     gates: dict[str, Gate] = field(default_factory=dict)
     collectors: dict[str, Callable[[], Any]] = field(default_factory=dict)   # observer: read-only /v1/<name>
     card_lines: dict[str, Callable[[dict], str]] = field(default_factory=dict)
+    metrics: dict[str, Any] = field(default_factory=dict)                      # observer: product gauges
 
     def collector(self, name: str, fn: Callable[[], Any]) -> None:
         """A read-only view of the product's own state, served by the observer at /v1/<name> (redacted)."""
@@ -57,6 +58,13 @@ class Registry:
 
     def card_line(self, action: str, fn: Callable[[dict], str]) -> None:
         self.card_lines[action] = fn
+
+    def metric(self, name: str, fn: Callable[[], float], help_: str) -> None:
+        """A product value the observer exports as <metric_prefix>_<name> (a gauge) on /metrics."""
+        import re as _re
+        if not _re.fullmatch(r"[a-z][a-z0-9_]{1,60}", name) or name in self.metrics:
+            raise ValueError(f"metric name {name!r} is invalid or already registered")
+        self.metrics[name] = (fn, help_)
 
     def executor(self, kind: str, fn: Executor) -> None:
         if kind in self.executors:
