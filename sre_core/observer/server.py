@@ -110,6 +110,12 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path == "/healthz":
             return self._send(200, "ok\n")
+        if config.FIXTURES is not None and url.path in ("/api/v2/alerts", "/api/v2/silences", "/-/healthy"):
+            # evals: the observer also plays Alertmanager's read-only API (the case's alert), never the live one
+            name = {"/api/v2/alerts": "alerts", "/api/v2/silences": "silences", "/-/healthy": "healthy"}[url.path]
+            f = config.FIXTURES / f"{name}.txt"
+            return self._send(200, f.read_text() if f.is_file() else ("[]" if name != "healthy" else "ok\n"),
+                              "application/json" if name != "healthy" else "text/plain; charset=utf-8")
         if url.path == "/metrics":
             try:
                 return self._send(200, observer_metrics.cached_render(), "text/plain; version=0.0.4")

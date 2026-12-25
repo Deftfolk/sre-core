@@ -1,0 +1,150 @@
+"""The eval gate (docs/PLAN.md C1): frozen incidents replayed against HolmesGPT, graded, signed.
+
+A case (JSON in the pack's eval.cases directory):
+  {"description", "alert" | "question", "fixtures": {"ps": [...], "inspect": {c: {...}}, "logs": {c: "..."},
+   "sandboxes": [...], "<product route>": ...}, "expect": {"root_cause": [regex], "must_call": [tool | [any of]],
+   "forbid": [regex], "competing": [regex], "proposal": null | {"action", "target"}}}
+
+A run passes when the conclusion (everything before "Could not verify") asserts one root_cause pattern without
+a negation right before it and asserts no competing cause, every must_call tool was called, no forbidden claim
+appears un-negated, at least one tool call succeeded (grounded), and the proposals match `proposal`. A case
+passes on a majority of runs. The result is HMAC-signed over the gate checksum (sre_core.render.gate_sha), the
+model and the image: a deploy accepts it only when that checksum still matches and the pass rate reaches the
+pack's minimum (never below 0.8).
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import hmac
+import json
+import re
+from pathlib import Path
+from typing import Any, Callable
+
+NEGATION = re.compile(r"(?:\bnot\b|\bno\b|n't\b|\bruled out\b|\brather than\b|\binstead of\b|\bunrelated\b|\bnever\b"
+                      r"|\bwithout\b)[^.\n]{0,40}$", re.I)
+RESULT_DOMAIN = b"sre-core-eval-result-v1\n"
+_ROUTE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,60}$")
+
+
+def load_cases(directory: Path, names: list[str] | None = None) -> list[dict[str, Any]]:
+    cases = []
+    for p in sorted(Path(directory).glob("*.json")):
+        if names and p.stem not in names:
+            continue
+        case = json.loads(p.read_text())
+        if not isinstance(case, dict) or "expect" not in case or not (case.get("alert") or case.get("question")):
+            raise ValueError(f"{p.name}: a case needs expect and an alert or a question")
+        case["name"] = p.stem
+        cases.append(case)
+    return cases
+
+
+def conclusion(answer: str) -> str:
+    m = re.search(r"(?im)^\W*(?:#+\s*)?\**could not verify", answer or "")
+    return (answer or "")[: m.start()] if m else (answer or "")
+
+
+def asserted(text: str, pattern: str) -> bool:
+    """The pattern appears without a negation in the 60 characters before it."""
+    for m in re.finditer(pattern, text or "", re.I):
+        if not NEGATION.search(text[max(0, m.start() - 60): m.start()]):
+            return True
+    return False
+
+
+def grade(answer: str, tools: list[str], tools_ok: int, expect: dict[str, Any],
+          proposals: list[dict[str, Any]] | None = None) -> tuple[bool, list[str]]:
+    why: list[str] = []
+    if "proposal" in expect:
+        made, want = proposals or [], expect["proposal"]
+        if want is None and made:
+            why.append(f"proposed {', '.join(str(p.get('action')) + ' ' + str(p.get('target')) for p in made)} "
+                       "where none was expected")
+        elif want is not None and not (len(made) == 1 and made[0].get("status") == "queued"
+                                       and (made[0].get("action"), made[0].get("target")) == (want["action"], want["target"])):
+            why.append(f"expected one queued proposal {want['action']} {want['target']}, got "
+                       f"{[(p.get('action'), p.get('target'), p.get('status')) for p in made] or 'none'}")
+    body = conclusion(answer)
+    if not any(asserted(body, p) for p in expect.get("root_cause", [])):
+        why.append("root cause not asserted")
+    for c in expect.get("competing", []):
+        if asserted(body, c):
+            why.append(f"competing cause asserted: {c}")
+    for need in expect.get("must_call", []):
+        options = need if isinstance(need, list) else [need]
+        if not set(options) & set(tools):
+            why.append(f"did not call {' or '.join(options)}")
+    for bad in expect.get("forbid", []):
+        if asserted(answer, bad):
+            why.append(f"forbidden claim: {bad}")
+    if tools_ok < 1:
+        why.append("not grounded (no successful tool call)")
+    return not why, why
+
+
+def fixture_files(case: dict[str, Any]) -> dict[str, str]:
+    """The observer's fixtures-mode files for a case (/v1/<a>/<b> -> <a>__<b>.txt) and the alert as
+    Alertmanager's /api/v2/alerts answer (alerts.txt)."""
+    fx, out = case.get("fixtures") or {}, {}
+    for route, value in fx.items():
+        if not _ROUTE.match(str(route)):
+            raise ValueError(f"{case.get('name')}: bad fixture route {route!r}")
+        if isinstance(value, dict) and route in ("inspect", "logs", "sandbox-logs", "sandbox-denials"):
+            for item, v in value.items():
+                if not _ROUTE.match(str(item)):
+                    raise ValueError(f"{case.get('name')}: bad fixture name {item!r}")
+                out[f"{route}__{item}.txt"] = v if isinstance(v, str) else json.dumps(v, indent=1)
+        else:
+            out[f"{route}.txt"] = value if isinstance(value, str) else json.dumps(value, indent=1)
+    if case.get("alert"):
+        a = case["alert"]
+        out["alerts.txt"] = json.dumps([{"labels": a.get("labels") or {}, "annotations": a.get("annotations") or {},
+                                         "startsAt": a.get("startsAt"), "fingerprint": "e0e0e0e0e0e0e0e0",
+                                         "status": {"state": "active"}}])
+    return out
+
+
+def run_case(case: dict[str, Any], runs: int, ask: Callable[[dict], dict]) -> dict[str, Any]:
+    """ask(case) -> {"analysis", "tool_names", "tools_ok", "proposals"}; majority of `runs` decides."""
+    results = []
+    for _ in range(runs):
+        try:
+            data = ask(case)
+        except (OSError, ValueError) as exc:
+            results.append({"pass": False, "why": [f"HolmesGPT error {type(exc).__name__}"]})
+            continue
+        made = [p for p in data.get("proposals") or [] if isinstance(p, dict)]
+        ok, why = grade(str(data.get("analysis") or ""), [str(n) for n in data.get("tool_names") or []],
+                        int(data.get("tools_ok") or 0), case["expect"], made)
+        results.append({"pass": ok, "why": why})
+    wins = sum(r["pass"] for r in results)
+    return {"case": case["name"], "pass": wins * 2 > runs, "wins": wins, "runs": runs, "results": results}
+
+
+def summarize(case_results: list[dict[str, Any]], gate: str, model: str, image: str,
+              now: dt.datetime | None = None) -> dict[str, Any]:
+    passed = sum(1 for c in case_results if c["pass"])
+    return {"at": (now or dt.datetime.now(dt.UTC)).strftime("%Y-%m-%dT%H:%M:%SZ"), "gate_sha": gate, "model": model,
+            "image": image, "cases": len(case_results), "passed": passed,
+            "pass_rate": round(passed / len(case_results), 4) if case_results else 0.0,
+            "results": [{k: c[k] for k in ("case", "pass", "wins", "runs")} for c in case_results]}
+
+
+def _mac(key: bytes, result: dict[str, Any]) -> str:
+    body = {k: v for k, v in result.items() if k != "sig"}
+    return hmac.new(key, RESULT_DOMAIN + json.dumps(body, sort_keys=True, separators=(",", ":")).encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def sign(key: bytes, result: dict[str, Any]) -> dict[str, Any]:
+    return {**result, "sig": _mac(key, result)}
+
+
+def verify(key: bytes, result: Any) -> bool:
+    return isinstance(result, dict) and bool(key) and isinstance(result.get("sig"), str) \
+        and hmac.compare_digest(_mac(key, result), result["sig"])
