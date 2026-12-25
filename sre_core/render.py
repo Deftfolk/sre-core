@@ -121,6 +121,8 @@ def gate_sha(pack: Any, pack_dir: Path) -> str:
     _tree(h, PROMPTS, "core-prompts")
     _tree(h, SKILLS, "core-skills")
     _tree(h, pack_dir / pack["paths"]["skills"], "pack-skills")
+    if "prompts" in pack["paths"]:
+        _tree(h, pack_dir / pack["paths"]["prompts"], "pack-prompts")
     _tree(h, pack_dir / pack["eval"]["cases"], "pack-cases")
     _tree(h, pack_dir / pack["actions"]["catalog"], "catalog")
     return h.hexdigest()

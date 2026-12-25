@@ -23,7 +23,7 @@ import os  # noqa: E402
 
 from . import config  # noqa: E402
 
-# The pack's observer.pods (releases/sre-pack/pack.json, ops/SRE-CORE.md).
+# The pack's observer.pods.
 def stack_pods() -> frozenset[str]:
     """The product's pods (pack observer.pods): other projects' containers on the same machine stay invisible."""
     return config.PODS

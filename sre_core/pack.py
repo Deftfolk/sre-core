@@ -270,7 +270,9 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         if bu and not (isinstance(bu.get(k), int) and not isinstance(bu.get(k), bool) and 1 <= bu[k] <= 10000):
             p.append(f"budgets.{k}: 1-10000 runs per day")
 
-    ch = _keys(p, "chat", d.get("chat"), {"bots", "slash_trigger", "proposal_prop"})
+    ch = _keys(p, "chat", d.get("chat"), {"bots", "slash_trigger", "proposal_prop"}, frozenset({"agent_label"}))
+    if ch and "agent_label" in ch and not (isinstance(ch["agent_label"], str) and re.fullmatch(r"[A-Za-z0-9 ._-]{1,60}", ch["agent_label"])):
+        p.append("chat.agent_label: plain text, how the agent signs its answers")
     bots = _keys(p, "chat.bots", ch.get("bots"), {"sre", "actuator"}) if ch else {}
     for k in ("sre", "actuator"):
         if bots and not (isinstance(bots.get(k), str) and _USER.match(bots[k])):
@@ -319,9 +321,9 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
             if isinstance(e, dict):
                 _port(p, f"sandbox.extra_endpoints[{i}].port", e.get("port"))
 
-    pa = _keys(p, "paths", d.get("paths"), {"skills", "rules", "playbooks"})
-    for k in ("skills", "rules", "playbooks"):
-        if pa:
+    pa = _keys(p, "paths", d.get("paths"), {"skills", "rules", "playbooks"}, frozenset({"prompts"}))
+    for k in ("skills", "rules", "playbooks", "prompts"):
+        if pa and (k in pa or k != "prompts"):
             _rel(p, f"paths.{k}", pa.get(k))
 
 
@@ -335,6 +337,8 @@ def referenced_paths(data: Any) -> list[tuple[str, str, bool]]:
     out += [(f"paths.{k}", data["paths"][k], True) for k in ("skills", "rules", "playbooks")]
     if "plugins" in data["actions"]:
         out.append(("actions.plugins", data["actions"]["plugins"], False))
+    if "prompts" in data["paths"]:
+        out.append(("paths.prompts", data["paths"]["prompts"], True))
     if "owners_file" in data["routing"]:
         out.append(("routing.owners_file", data["routing"]["owners_file"], False))
     return out

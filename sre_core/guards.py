@@ -192,8 +192,9 @@ class Catalog:
         return need is not None and all(str((labels or {}).get(k, "")) == str(v) for k, v in need.items())
 
 
-def load_catalog(path: str | Path, kinds: set[str] | frozenset[str]) -> Catalog:
-    """The validated catalog (every problem listed at once). `kinds`: executor kinds the actuator can run."""
+def load_catalog(path: str | Path, kinds: set[str] | frozenset[str] | None) -> Catalog:
+    """The validated catalog (every problem listed at once). `kinds`: executor kinds the actuator can run (None:
+    not checked here — the bridge only posts cards; the actuator refuses an unknown kind)."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -212,7 +213,7 @@ def load_catalog(path: str | Path, kinds: set[str] | frozenset[str]) -> Catalog:
         extra = set(a) - {"kind", "targets", "summary", "undo", "emoji", "gates"}
         if extra:
             p.append(f"{where}: unknown {', '.join(sorted(extra))}")
-        if a.get("kind") not in kinds:
+        if kinds is not None and a.get("kind") not in kinds:
             p.append(f"{where}.kind: {a.get('kind')!r} is not an executor this actuator has ({', '.join(sorted(kinds))})")
         if not (isinstance(a.get("gates", []), list) and all(isinstance(g, str) and _ACTION.match(g) for g in a.get("gates", []))):
             p.append(f"{where}.gates: a list of gate names")
