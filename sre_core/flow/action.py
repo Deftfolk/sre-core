@@ -61,10 +61,22 @@ class Action:
         deadline = workflow.now() + CARD_LIFETIME
 
         self._stage = "awaiting-approval"
+        res: dict[str, str] = {}
         while True:
             v = await workflow.execute_activity("check", pair, **READ)
             if v["verdict"] == "execute":
-                break
+                self._stage = "executing"
+                try:
+                    res = await workflow.execute_activity(
+                        "execute", {"proposal": p, "post_id": card}, start_to_close_timeout=timeout, retry_policy=ONCE)
+                except ActivityError:
+                    res = {"status": "interrupted", "detail": INTERRUPTED}
+                    await workflow.execute_activity("record", {"event": "interrupted", "proposal": p,
+                                                               "detail": INTERRUPTED}, **READ)
+                if res["status"] != "wait":         # the gates closed again between check and execute: keep waiting
+                    break
+                v = {"verdict": "wait", "why": res["detail"]}
+                self._stage = "awaiting-approval"
             if v["verdict"] == "refuse" or workflow.now() >= deadline:
                 why = v["why"] if v["verdict"] == "refuse" else "the card expired without an approval"
                 detail = f"refused at execution time: {why}"
@@ -79,15 +91,7 @@ class Action:
             except asyncio.TimeoutError:
                 pass
 
-        self._stage = "executing"
-        try:
-            res = await workflow.execute_activity(
-                "execute", {"proposal": p, "decided_by": v.get("by", ""), "decided_at": v.get("at", "")},
-                start_to_close_timeout=timeout, retry_policy=ONCE)
-            status, detail = res["status"], res["detail"]
-        except ActivityError:
-            status, detail = "interrupted", INTERRUPTED
-            await workflow.execute_activity("record", {"event": "interrupted", "proposal": p, "detail": detail}, **READ)
+        status, detail = res["status"], res["detail"]
         await workflow.execute_activity("outcome", {"id": p["id"], "post_id": card, "status": status, "detail": detail},
                                         **DELIVER)
         if status == "interrupted":

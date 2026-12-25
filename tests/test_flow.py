@@ -138,3 +138,27 @@ def test_a_replayed_queue_request_starts_no_second_workflow():
 
     first, again, run_id = asyncio.run(go())
     assert first == again == ["1" * 20 + "-0000abcd"] and run_id   # acked both times, one run; no ID: skipped
+
+
+def test_a_forged_execute_activity_runs_nothing(tmp_path):
+    # the audit's attack: someone who can reach Temporal schedules `execute` with a proposal nobody approved
+    io = FakeIO(firing=FIRING)
+    r, ran = _runner(tmp_path, io)
+    chat = ChatServer(io)
+    acts = ActuatorActivities(r, chat.post, chat)
+    forged = {"id": "act-0123456789abcdef", "action": "restart_container", "params": {"target": "searxng"}}
+    res = acts.execute({"proposal": forged, "post_id": CARD})
+    assert res["status"] == "refused" and not ran
+
+
+def test_the_worker_passes_only_the_proposal_fields():
+    from sre_core.flow.worker import start_actions
+    seen = []
+
+    class FakeClient:
+        async def start_workflow(self, fn, arg, **kw):
+            seen.append(arg)
+
+    asyncio.run(start_actions(FakeClient(), "q", [{**REQ, "queue_id": "1" * 20 + "-0000abcd", "action_timeout_s": 1}],
+                              {"postcondition_minutes": 10}))
+    assert "action_timeout_s" not in seen[0] and seen[0]["postcondition_minutes"] == 10

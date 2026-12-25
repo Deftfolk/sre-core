@@ -454,3 +454,40 @@ def test_intake_acks_only_what_it_recorded_and_a_replay_posts_no_second_card(tmp
     replay = [{"action": "restart_container", "target": "searxng", "queue_id": qid}]   # crash before the ack landed
     r.intake(replay, chat.post, acked.extend)
     assert len(chat.posts) == 1 and acked == [qid, qid]
+
+
+# ── the security audit's findings (2026-12-25) ───────────────────────────────────────────────────────────────
+
+def test_run_if_approved_never_trusts_its_input_and_runs_a_proposal_at_most_once(tmp_path):
+    r, ran = _runner(tmp_path, FakeIO())
+    p = _propose(r, level="APPROVE")
+    r._mm = FakeMM(r, p, emoji="thumbsup")                                   # a reaction that is not an approval
+    assert r.run_if_approved({"proposal": p, "post_id": POST})[0] == "wait" and not ran
+    forged = {**p, "params": {"target": "searxng"}, "reason": "forged"}       # signature no longer matches
+    r._mm = FakeMM(r, forged)
+    status, detail = r.run_if_approved({"proposal": forged, "post_id": POST})
+    assert status == "refused" and "signature" in detail and not ran
+    r._mm = FakeMM(r, p)                                                       # really approved
+    assert r.run_if_approved({"proposal": p, "post_id": POST})[0] == "executed" and ran == [p["id"]]
+    status, detail = r.run_if_approved({"proposal": p, "post_id": POST})        # a replay, or a reset workflow
+    assert status == "refused" and "already ran" in detail and ran == [p["id"]]
+
+
+def test_an_approval_does_not_outlive_its_card(tmp_path):
+    io = FakeIO()
+    r, ran = _runner(tmp_path, io)
+    p = _propose(r, level="APPROVE")
+    r._mm = FakeMM(r, p)
+    io.t = NOW + dt.timedelta(days=3)                                          # approved in time, a gate held it for days
+    status, detail = r.run_if_approved({"proposal": p, "post_id": POST})
+    assert status == "refused" and "lifetime ended" in detail and not ran
+
+
+@pytest.mark.skipif(not shutil.which("ansible-playbook"), reason="ansible not installed")
+def test_a_host_job_target_with_shell_syntax_is_refused_before_any_command(tmp_path):
+    import os
+    marker = tmp_path / "pwned"
+    pb = ROOT / "ansible_collections" / "deftfolk" / "sre_core" / "playbooks" / "actions" / "restart_host_job.yml"
+    out = subprocess.run([shutil.which("ansible-playbook"), str(pb), "--check", "-e", f"action_target=x$(touch {marker})"],
+                         env={**os.environ, "ANSIBLE_LOCALHOST_WARNING": "False"}, capture_output=True, text=True, timeout=120)
+    assert out.returncode != 0 and not marker.exists() and "launchd label" in out.stdout

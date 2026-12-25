@@ -24,6 +24,7 @@ from .. import runner as runner_mod
 class ActuatorActivities:
     def __init__(self, r: runner_mod.Runner, post: Callable[[str, str, dict], str], mm: Any) -> None:
         self.r, self.post, self.mm = r, post, mm
+        r._mm = mm
 
     def all(self) -> list:
         return [self.propose, self.check, self.execute, self.outcome, self.record, self.page, self.still_firing,
@@ -45,7 +46,9 @@ class ActuatorActivities:
 
     @activity.defn(name="execute")
     def execute(self, a: dict[str, Any]) -> dict[str, str]:
-        status, detail = self.r.run_approved(a["proposal"], a.get("decided_by", ""), a.get("decided_at", ""), watch=False)
+        """Runs only what the full check approves at this moment (Runner.run_if_approved): the workflow's input is
+        not trusted, so a forged, replayed or reset request cannot cause an action."""
+        status, detail = self.r.run_if_approved({"proposal": a["proposal"], "post_id": a.get("post_id", "")})
         return {"status": status, "detail": detail[:engine.MAX_OUTPUT]}
 
     @activity.defn(name="outcome")

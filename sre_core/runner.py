@@ -104,6 +104,7 @@ class Runner:
     extra: dict[str, Any] = field(default_factory=dict)
     kill_switches: tuple[Path, ...] = ()        # any of these files present: the agent is off and nothing runs
     page: Any = None                            # page(text, root_post_id) -> post id: a critical post to approvers
+    _mm: Any = None                             # the chat server's reader for run_if_approved (set by the flow worker)
 
     def __post_init__(self) -> None:
         self.signer = cards.Signer(self.pack["id"])
@@ -164,6 +165,8 @@ class Runner:
         verdict, why, d = engine.approval(pair, cfg, key, now, mm, self.cards, self.texts)
         if verdict != "approved":
             return verdict, why, d
+        if cards.expired(pair["proposal"], now):     # an approval is good only within its card's lifetime
+            return "refuse", "the card's lifetime ended before every gate opened: nothing runs (propose again)", d
         stop = self.killed()
         if stop:                                    # checked after the approval, right before any other gate
             return "refuse", f"kill switch present ({stop}): the agent is switched off, nothing runs", d
@@ -322,6 +325,33 @@ class Runner:
             return {"status": "unposted", "proposal": p}
         engine.audit(self.state_dir, "proposed", p, f"card {post_id}", at=now)
         return {"status": "posted", "proposal": p, "post_id": post_id}
+
+    def already_ran(self, pid: str) -> str:
+        """The audit event that shows this proposal already started or finished, or "" (at most once, whatever asks)."""
+        for rec in self.records():
+            if (rec.get("proposal") or {}).get("id") == pid and rec.get("event") in ("started", "executed", "failed",
+                                                                                     "interrupted", "dry-run"):
+                return str(rec.get("event"))
+        return ""
+
+    def run_if_approved(self, pair: dict[str, Any]) -> tuple[str, str]:
+        """Check and run in one step: the whole execution-time check (signature, the approval re-read from the chat
+        server, the card's lifetime, kill switch, catalog, breaker, rate limits, Alertmanager, gates) immediately
+        before acting, and never a proposal the audit log shows already ran. The Temporal worker runs activities one
+        at a time, so nothing interleaves between this check and the `started` record. What reaches it is never
+        trusted: a forged or replayed request, or a reset workflow, cannot make an action run without an approval."""
+        p = pair.get("proposal") or {}
+        ran = self.already_ran(str(p.get("id") or ""))
+        if ran:
+            return "refused", f"refused: this proposal already ran ({ran}); an action runs at most once"
+        verdict, why, d = self.check(pair, self.cfg, self.key, self.io.now(), None, self._mm)
+        if verdict in ("pending", "wait"):
+            return "wait", why
+        if verdict != "execute":
+            detail = f"refused at execution time: {why}"
+            engine.audit(self.state_dir, "refused", p, detail, at=self.io.now())
+            return "refused", detail
+        return self.run_approved(p, d.by if d else "", cards.stamp(d.at) if d and d.at else "", watch=False)
 
     def run_approved(self, p: dict[str, Any], decided_by: str, decided_at: str = "", watch: bool = True) -> tuple[str, str]:
         """Run one approved action once: the kill switch again, `started` audited before acting, the executor,

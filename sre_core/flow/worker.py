@@ -32,14 +32,16 @@ INTAKE_SECONDS = 30
 
 async def start_actions(client: Client, queue: str, requests: list[dict], settings: dict) -> list[str]:
     """Start one Action per request (workflow ID = its queue ID); returns the queue IDs to ack. A request without a
-    queue ID cannot be deduplicated and is skipped (the bridge always sets one)."""
+    queue ID cannot be deduplicated and is skipped (the bridge always sets one). Only the proposal fields pass:
+    the bridge cannot set workflow settings such as the action timeout."""
     done = []
     for req in requests:
         qid = str(req.get("queue_id") or "")
         if not qid:
             continue
         try:
-            await client.start_workflow(Action.run, {**req, **settings}, id=f"action-{qid}", task_queue=queue,
+            fields = {k: req[k] for k in ("action", "target", "reason", "alertname", "fingerprint", "queue_id") if k in req}
+            await client.start_workflow(Action.run, {**fields, **settings}, id=f"action-{qid}", task_queue=queue,
                                         id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE)
         except WorkflowAlreadyStartedError:
             pass                                    # a replay: that request already has its workflow

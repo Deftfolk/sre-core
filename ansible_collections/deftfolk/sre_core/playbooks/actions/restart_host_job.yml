@@ -7,13 +7,18 @@
     action_target: ""
     action_container: "{{ action_target }}"
   tasks:
+    - name: The label is a launchd label (no shell syntax can reach the commands below)
+      ansible.builtin.assert:
+        that: action_container is match('^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
+        quiet: true
+
     - name: The job is loaded
       ansible.builtin.shell:
-        cmd: launchctl print "gui/$(id -u)/{{ action_container | quote }}" >/dev/null
+        cmd: launchctl print "gui/$(id -u)/"{{ action_container | quote }} >/dev/null   # quoted outside the "...": $() inert
       changed_when: false
       check_mode: false
 
     - name: kickstart -k (stop and start it now)
       ansible.builtin.shell:
-        cmd: launchctl kickstart -k "gui/$(id -u)/{{ action_container | quote }}"
+        cmd: launchctl kickstart -k "gui/$(id -u)/"{{ action_container | quote }}
       when: not ansible_check_mode
