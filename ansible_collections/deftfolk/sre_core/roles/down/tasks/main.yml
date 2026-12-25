@@ -1,5 +1,6 @@
-# deftfolk.sre_core.down: stop the agent (pod and host jobs). Keeps the data volume, the secrets and the config, so
-# install brings it back unchanged. Nothing here removes a volume.
+# deftfolk.sre_core.down: stop the agent (its pod, its host jobs and its HolmesGPT sandbox). Keeps the data volume,
+# the secrets, the config and the gateway (the product's other agents may use it), so install brings it back unchanged.
+# Nothing here removes a volume, a sandbox or a provider.
 - name: The product pack
   ansible.builtin.set_fact:
     sre_p: "{{ sre_pack_file | deftfolk.sre_core.sre_pack }}"
@@ -9,7 +10,8 @@
   ansible.builtin.shell:
     cmd: |
       out=""
-      for label in "{{ sre_p.namespace.label_prefix }}sre-actuator" "{{ sre_p.namespace.label_prefix }}ops-observer"; do
+      for job in sre-actuator sre-flow-worker ops-observer; do        # the flow worker holds the signing key too
+        label="{{ sre_p.namespace.label_prefix }}$job"
         launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 && { launchctl bootout "gui/$(id -u)/$label"; out="$out $label"; }
       done
       echo "$out"
@@ -25,3 +27,18 @@
   register: sre_stop
   changed_when: "'STOPPED' in sre_stop.stdout"
   when: not ansible_check_mode
+
+- name: Stop the HolmesGPT sandbox in the gateway's sre workspace (kept, with its config)
+  vars:
+    osh: "{{ sre_p.integrations.openshell | default({}) }}"
+    root: "{{ sre_p.namespace.state_root | expanduser }}"
+    cli: "{{ root ~ '/sre/openshell/os' if osh.mode | default('') == 'bundled' else root ~ '/' ~ (osh.cli | default('')) }}"
+  ansible.builtin.shell:
+    cmd: |
+      [ -x "{{ cli }}" ] || exit 0
+      if OPENSHELL_WORKSPACE=sre "{{ cli }}" sandbox get holmesgpt 2>/dev/null | grep -Eq 'Phase:\s+(Ready|Starting|Provisioning)'; then
+        OPENSHELL_WORKSPACE=sre "{{ cli }}" sandbox stop holmesgpt >/dev/null && echo STOPPED
+      fi
+  register: sre_sandbox_stop
+  changed_when: "'STOPPED' in sre_sandbox_stop.stdout"
+  when: not ansible_check_mode and osh.mode | default('') in ['bundled', 'external']
