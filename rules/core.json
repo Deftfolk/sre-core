@@ -35,7 +35,7 @@
    "rules": [
     {
      "alert": "HostJobFailing",
-     "expr": "@@METRIC_PREFIX@@_host_job_last_exit_status != 0 or @@METRIC_PREFIX@@_host_job_loaded == 0",
+     "expr": "(@@METRIC_PREFIX@@_host_job_last_exit_status != 0 unless on(label) @@METRIC_PREFIX@@_host_job_running == 1) or @@METRIC_PREFIX@@_host_job_loaded == 0",
      "labels": {
       "severity": "warning",
       "team": "sre"
