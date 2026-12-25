@@ -15,3 +15,6 @@ These are the research notes behind `docs/REMEDIATION-ROADMAP.md`. They are a sn
 | [08-glue-and-guardrails.md](08-glue-and-guardrails.md) | Off-the-shelf tools for redaction, intake, chat, policy, secrets, memory, evals, telemetry, deploy |
 | [09-mattermost.md](09-mattermost.md) | Mattermost as the platform layer: editions in 2026, Playbooks, buttons as approvals, the Agents plugin as HolmesGPT front end |
 | [10-temporal-deep-read.md](10-temporal-deep-read.md) | Temporal read in depth: the durability machinery it replaces in sre-core, AI-agent patterns (approval, entity, Nexus agent gateway), footprint, costs — supersedes 06 |
+| [11-audit-architecture.md](11-audit-architecture.md) | Independent audit: components, multi-product readiness, Kubernetes path, operability, docs vs code |
+| [12-audit-functional.md](12-audit-functional.md) | Independent audit: the real investigation and remediation paths traced in code, failure modes, test reality |
+| [13-audit-security.md](13-audit-security.md) | Independent adversarial security audit: approval bypasses, credential exposure, injection |
