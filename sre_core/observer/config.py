@@ -1,0 +1,49 @@
+"""The observer's configuration, set once at start from the product pack (configure()) and read by every module
+at call time as `config.NAME`. Nothing product-specific is hard-coded in the observer."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+PODS: frozenset[str] = frozenset()
+LABEL_PREFIX = ""
+METRIC_PREFIX = "sre"
+STATE_ROOT = Path.home() / ".sre"
+TEXTFILE_DIR = STATE_ROOT / "observer" / "textfile"
+EXPECTED_JOBS: tuple[str, ...] = ()
+OPENSHELL_CLI: Path | None = None
+DEPLOY_HISTORY: Path | None = None
+TEST_REPORT: Path | None = None
+PORT = 0
+TOKEN_FILE = STATE_ROOT / "observer" / "token"
+SELF_LABEL = ""
+EXTRA_REDACTIONS: list[tuple[re.Pattern, str]] = []
+FIXTURES: Path | None = None
+
+
+def configure(pack: Any, *, token_file: Path | None = None, expected_jobs: tuple[str, ...] = (),
+              fixtures: Path | None = None, state_root: Path | None = None) -> None:
+    """Read every product fact the observer needs from a v2 pack."""
+    global PODS, LABEL_PREFIX, METRIC_PREFIX, STATE_ROOT, TEXTFILE_DIR, EXPECTED_JOBS, OPENSHELL_CLI
+    global DEPLOY_HISTORY, TEST_REPORT, PORT, TOKEN_FILE, SELF_LABEL, EXTRA_REDACTIONS, FIXTURES
+    ns, ob = pack["namespace"], pack["observer"]
+    PODS = frozenset(ob["pods"])
+    LABEL_PREFIX = ns["label_prefix"]
+    METRIC_PREFIX = ns.get("metric_prefix", "sre")
+    STATE_ROOT = state_root or Path(ns["state_root"]).expanduser()
+    TEXTFILE_DIR = STATE_ROOT / ob.get("textfile_dir", "observer/textfile")
+    EXPECTED_JOBS = tuple(expected_jobs)
+    osh = (pack["integrations"].get("openshell") or {}) if isinstance(pack["integrations"], Mapping) else {}
+    OPENSHELL_CLI = (STATE_ROOT / osh["cli"]) if osh.get("cli") else None
+    DEPLOY_HISTORY = (STATE_ROOT / ob["deploy_history"]) if ob.get("deploy_history") else None
+    TEST_REPORT = (STATE_ROOT / ob["test_report"]) if ob.get("test_report") else None
+    obs = pack["integrations"].get("observer") if isinstance(pack["integrations"], Mapping) else None
+    PORT = int(obs["port"]) if isinstance(obs, Mapping) else 0
+    TOKEN_FILE = token_file or (STATE_ROOT / "observer" / "token")
+    SELF_LABEL = LABEL_PREFIX + "ops-observer"
+    EXTRA_REDACTIONS = [(re.compile(x), "[REDACTED]") if isinstance(x, str) else (re.compile(x["pattern"]), x["replace"])
+                        for x in ob.get("redact", ())]
+    FIXTURES = fixtures

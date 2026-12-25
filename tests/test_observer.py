@@ -1,0 +1,107 @@
+"""The read-only observer (docs/PLAN.md B1), configured only from a product pack. Fakes for podman/launchctl."""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from sre_core import pack  # noqa: E402
+from sre_core.observer import config, metrics, podman, server  # noqa: E402
+
+V2 = ROOT / "tests" / "fixtures" / "deftfolk-v2" / "pack.json"
+ROWS = [
+    {"Names": ["deftfolk-searxng"], "PodName": "deftfolk", "State": "running", "Restarts": 2, "ExitCode": 0},
+    {"Names": ["deftfolk-infra"], "PodName": "deftfolk", "State": "running"},
+    {"Names": ["other-app"], "PodName": "someone-else", "State": "running"},
+]
+
+
+@pytest.fixture(autouse=True)
+def configured(tmp_path, monkeypatch):
+    config.configure(pack.load(V2), token_file=tmp_path / "token", state_root=tmp_path)
+    monkeypatch.setattr(podman, "_run", lambda argv: json.dumps(ROWS) if "ps" in argv else "")
+    yield tmp_path
+
+
+def test_only_the_packs_pods_are_visible_and_infra_containers_are_hidden():
+    names = [r["Name"] for r in json.loads(podman.cmd_ps())]
+    assert names == ["deftfolk-searxng"]
+    assert config.PODS == {"deftfolk", "deftfolk-sre"} and config.PORT == 19702
+
+
+def test_redaction_applies_the_core_rules_and_the_packs_own_patterns():
+    text = "GITHUB_TOKEN=ghp_abcdefghijklmnop Bearer abc.def.ghijkl account DF-123456 key sk-" + "x" * 24
+    out = podman.redact(text)
+    assert "ghp_" not in out and "abc.def" not in out and "DF-123456" not in out and "x" * 24 not in out
+    assert "[REDACTED ACCOUNT]" in out                                  # the pack's replacement text
+
+
+def test_metric_names_take_the_packs_prefix_and_labels_its_namespace():
+    assert metrics._named("__P__container_running 1") == "deftfolk_container_running 1"
+    assert metrics.label_re().match("com.deftfolk.sre-actuator") and not metrics.label_re().match("com.apple.x")
+    beat = metrics.self_heartbeat(True, now=1797800000.0)
+    assert all("__P__" not in ln for ln in beat) and any(ln.startswith("deftfolk_host_job_last_success") for ln in beat)
+    assert 'label="com.deftfolk.ops-observer"' in "\n".join(beat)
+
+
+def test_host_job_textfiles_keep_only_the_products_well_formed_families(configured):
+    tf = configured / "observer" / "textfile"
+    tf.mkdir(parents=True)
+    (tf / "drill.prom").write_text("# HELP deftfolk_drill_ok ok\n# TYPE deftfolk_drill_ok gauge\ndeftfolk_drill_ok 1\n"
+                                   "other_metric 5\ndeftfolk_bad{x=\"a\nb\"} 1\n")
+    lines = metrics.textfile_lines()
+    assert "deftfolk_drill_ok 1" in lines and not any("other_metric" in ln for ln in lines)
+
+
+def test_deploy_history_and_test_report_come_from_the_packs_paths(configured):
+    assert server.route("/v1/deploy/history", {}) == (200, "no deploy history\n")
+    (configured / "deploy").mkdir()
+    (configured / "deploy" / "history.log").write_text("\n".join(f"line {i}" for i in range(60)))
+    code, body = server.route("/v1/deploy/history", {})
+    assert code == 200 and body.splitlines()[0] == "line 20" and len(body.splitlines()) == 40
+
+
+def test_fixtures_mode_serves_canned_answers_and_never_the_host(configured, monkeypatch):
+    fx = configured / "fx"
+    fx.mkdir()
+    (fx / "logs__deftfolk-searxng.txt").write_text("searxng crashed token=hunter2\n")
+    monkeypatch.setattr(config, "FIXTURES", fx)
+    monkeypatch.setattr(podman, "_run", lambda argv: pytest.fail("the live host was read in fixtures mode"))
+    code, body = server.route("/v1/logs/deftfolk-searxng", {})
+    assert code == 200 and "crashed" in body and "hunter2" not in body
+    assert server.route("/v1/ps", {})[0] == 404
+
+
+def test_unknown_paths_and_bad_names_never_leak_a_traceback():
+    assert server.route("/v1/nope", {})[0] == 404
+    code, body = server.route("/v1/logs/not-ours", {})
+    assert code == 400 and "Traceback" not in body
+
+
+def test_the_http_layer_needs_the_token_for_v1_and_is_read_only():
+    token = "t" * 40
+    server.Handler.token = token
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        assert urllib.request.urlopen(f"{base}/healthz", timeout=5).read() == b"ok\n"
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(f"{base}/v1/ps", timeout=5)
+        assert e.value.code == 401
+        req = urllib.request.Request(f"{base}/v1/ps", headers={"Authorization": f"Bearer {token}"})
+        assert json.loads(urllib.request.urlopen(req, timeout=5).read())[0]["Name"] == "deftfolk-searxng"
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(urllib.request.Request(f"{base}/v1/ps", data=b"x", method="POST"), timeout=5)
+        assert e.value.code == 405
+    finally:
+        httpd.shutdown()

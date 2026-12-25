@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""The observer: a read-only HTTP view of a product's Podman host for the SRE agent.
+
+Runs on the host (a launchd job, <label prefix>ops-observer) so no container ever mounts the podman
+socket. Binds 127.0.0.1:<pack integrations.observer.port>; containers reach it through the host gateway.
+
+  GET /healthz                          no auth
+  GET /metrics                          no auth: Prometheus text (container running / restarts /
+                                        exit code / memory, launchd <label prefix>* job health);
+                                        values only, the same data Prometheus re-serves unauthenticated
+                                        on its own loopback port, so a token here would protect nothing
+  GET /v1/ps                            this stack's containers (state, restarts, exit code)
+  GET /v1/stats                         one-shot resource usage
+  GET /v1/inspect/<container>           env values and secret mounts redacted
+  GET /v1/logs/<container>?tail=N[&since=30m]   N <= 300, since <= 24h, secrets redacted
+  GET /v1/deploy/history                last 40 lines of the deploy history
+  GET /v1/deploy/test-report            the latest post-deploy test report
+  GET /v1/sandboxes                     OpenShell agent sandboxes: phase, restarts, last termination
+  GET /v1/sandbox-logs/<name>?tail=N[&since=30m]  a sandbox's log lines, secrets redacted
+  GET /v1/sandbox-denials/<name>[?since=30m]      only the policy decisions that DENIED something
+
+Every /v1 request needs `Authorization: Bearer <token>` (token file written 0600 at install
+from the product's secrets). Any other method is 405. Logs carry method, path and status only.
+"""
+
+from __future__ import annotations
+
+import hmac
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from . import config
+from . import metrics as observer_metrics
+from . import openshell as openshell_ro
+from . import podman as podman_ro
+
+FIXTURE_NAME = __import__("re").compile(r"^[a-z0-9][a-z0-9_.-]{0,120}$")
+HISTORY_LINES = 40
+
+
+def authorized(header: str | None, token: str) -> bool:
+    if not token or not header or not header.startswith("Bearer "):
+        return False
+    return hmac.compare_digest(header[len("Bearer "):].strip().encode(), token.encode())
+
+
+def fixture(parts: list[str]) -> tuple[int, str] | None:
+    """Fixtures mode (evals): /v1/<a>/<b> is served from <fixtures>/<a>__<b>.txt; never the live host."""
+    if config.FIXTURES is None:
+        return None
+    name = "__".join(parts[1:])
+    f = config.FIXTURES / f"{name}.txt"
+    if not FIXTURE_NAME.match(name) or not f.is_file():
+        return 404, f"ops-observer (fixtures): no fixture for /{'/'.join(parts)}\n"
+    return 200, podman_ro.redact(f.read_text())
+
+
+def route(path: str, query: dict[str, list[str]]) -> tuple[int, str]:
+    """Pure dispatch: (status, body). Raises nothing; podman_ro.UsageError becomes 400."""
+    q = {k: v[0] for k, v in query.items() if v}
+    parts = [p for p in path.split("/") if p]
+    canned = fixture(parts) if parts[:1] == ["v1"] else None
+    if canned is not None:
+        return canned
+    try:
+        if parts == ["v1", "ps"]:
+            return 200, podman_ro.cmd_ps()
+        if parts == ["v1", "stats"]:
+            return 200, podman_ro.cmd_stats()
+        if len(parts) == 3 and parts[:2] == ["v1", "inspect"]:
+            return 200, podman_ro.cmd_inspect(parts[2])
+        if len(parts) == 3 and parts[:2] == ["v1", "logs"]:
+            return 200, podman_ro.cmd_logs(parts[2], q.get("tail", "100"), q.get("since") or None)
+        if parts == ["v1", "sandboxes"]:
+            return 200, openshell_ro.cmd_sandboxes()
+        if len(parts) == 3 and parts[:2] == ["v1", "sandbox-logs"]:
+            return 200, openshell_ro.cmd_logs(parts[2], q.get("tail", "100"), q.get("since") or None)
+        if len(parts) == 3 and parts[:2] == ["v1", "sandbox-denials"]:
+            return 200, openshell_ro.cmd_denials(parts[2], q.get("since") or None)
+        if parts == ["v1", "deploy", "history"]:
+            hist = config.DEPLOY_HISTORY
+            lines = hist.read_text().splitlines()[-HISTORY_LINES:] if hist and hist.exists() else ["no deploy history"]
+            return 200, "\n".join(lines) + "\n"
+        if parts == ["v1", "deploy", "test-report"]:
+            rep = config.TEST_REPORT
+            return 200, podman_ro.redact(rep.read_text()) if rep and rep.exists() else "no test report\n"
+    except podman_ro.UsageError as exc:
+        return 400, f"ops-observer: {exc}\n"
+    except Exception as exc:  # noqa: BLE001 — never a traceback to the client
+        return 500, f"ops-observer: internal error ({type(exc).__name__})\n"
+    return 404, "ops-observer: unknown path (see /v1/ps, /v1/logs/<container>?tail=N)\n"
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ops-observer"
+    token = ""
+
+    def _send(self, code: int, body: str, ctype: str = "text/plain; charset=utf-8") -> None:
+        data = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:  # noqa: N802
+        url = urlparse(self.path)
+        if url.path == "/healthz":
+            return self._send(200, "ok\n")
+        if url.path == "/metrics":
+            try:
+                return self._send(200, observer_metrics.cached_render(), "text/plain; version=0.0.4")
+            except Exception as exc:  # noqa: BLE001 — never a traceback to the client
+                return self._send(500, f"ops-observer: metrics failed ({type(exc).__name__})\n")
+        if not authorized(self.headers.get("Authorization"), self.token):
+            return self._send(401, "ops-observer: missing or wrong bearer token\n")
+        code, body = route(url.path, parse_qs(url.query))
+        return self._send(code, body)
+
+    def _refuse(self) -> None:
+        self._send(405, "ops-observer: read-only (GET only)\n")
+
+    do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = _refuse  # noqa: N815
+
+    def log_message(self, fmt: str, *args) -> None:  # method, path, status only
+        sys.stderr.write(f"{self.log_date_time_string()} {self.command} {urlparse(self.path).path} "
+                         f"{args[1] if len(args) > 1 else ''}\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    from .. import pack as packs
+    ap = argparse.ArgumentParser(prog="python -m sre_core.observer")
+    ap.add_argument("--pack", type=Path, required=True)
+    ap.add_argument("--token-file", type=Path, required=True)
+    ap.add_argument("--expected-jobs", default="", help="comma list of launchd labels /metrics expects loaded")
+    ap.add_argument("--fixtures", type=Path, help="serve /v1 from this directory (evals), never the live host")
+    args = ap.parse_args(argv)
+    config.configure(packs.load(args.pack), token_file=args.token_file, fixtures=args.fixtures,
+                     expected_jobs=tuple(j for j in args.expected_jobs.split(",") if j))
+    token = config.TOKEN_FILE.read_text().strip() if config.TOKEN_FILE.exists() else ""
+    if len(token) < 32:
+        sys.stderr.write(f"ops-observer: token file {config.TOKEN_FILE} missing or too short; refusing to start\n")
+        return 1
+    Handler.token = token
+    server = ThreadingHTTPServer(("127.0.0.1", config.PORT), Handler)
+    sys.stderr.write(f"ops-observer listening on 127.0.0.1:{config.PORT}\n")
+    server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

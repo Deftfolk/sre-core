@@ -141,7 +141,8 @@ def validate(data: Any) -> list[str]:
     if pg and not (isinstance(pg.get("ack_prop"), str) and _PROP.match(pg["ack_prop"])):
         p.append("paging.ack_prop: a Mattermost post prop name")
 
-    ob = _keys(p, "observer", d.get("observer"), {"pods"}, frozenset({"redact"}) if v2 else frozenset())
+    ob = _keys(p, "observer", d.get("observer"), {"pods"},
+               frozenset({"redact", "deploy_history", "test_report", "textfile_dir"}) if v2 else frozenset())
     if ob:
         _names(p, "observer.pods", ob.get("pods"))
 
@@ -185,14 +186,22 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
             _rel(p, "routing.owners_file", rt["owners_file"])
     if ob and "redact" in ob:
         rx = ob["redact"]
-        if not isinstance(rx, list) or not all(isinstance(x, str) for x in rx):
-            p.append("observer.redact: a list of regexes")
+        ok = isinstance(rx, list) and all(
+            isinstance(x, str) or (isinstance(x, dict) and set(x) == {"pattern", "replace"}
+                                   and isinstance(x["pattern"], str) and isinstance(x["replace"], str)
+                                   and re.fullmatch(r"\[[A-Z ]{1,40}\]", x["replace"])) for x in rx)
+        if not ok:
+            p.append("observer.redact: regexes, or {pattern, replace: \"[REDACTED ...]\"}")
         else:
             for x in rx:
                 try:
-                    re.compile(x)
+                    re.compile(x if isinstance(x, str) else x["pattern"])
                 except re.error:
                     p.append(f"observer.redact: bad regex {x!r}")
+    if ob:
+        for k in ("deploy_history", "test_report", "textfile_dir"):
+            if k in ob:
+                _rel(p, f"observer.{k}", ob[k])
 
     ins = _keys(p, "install", d.get("install"), {"pod", "volume", "networks", "secret_prefix"})
     for k in ("pod", "volume", "secret_prefix"):
@@ -228,7 +237,9 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         if gh and not isinstance(gh.get("enabled"), bool):
             p.append("integrations.github.enabled: true or false")
     if it and "openshell" in it:
-        osh = _keys(p, "integrations.openshell", it["openshell"], {"mode"}, frozenset({"gateway_port"}))
+        osh = _keys(p, "integrations.openshell", it["openshell"], {"mode"}, frozenset({"gateway_port", "cli"}))
+        if osh and "cli" in osh:
+            _rel(p, "integrations.openshell.cli", osh["cli"])
         if osh and osh.get("mode") not in ("off", "external"):
             p.append("integrations.openshell.mode: off or external (v2 uses a product's existing gateway)")
         if osh and osh.get("mode") == "external":
