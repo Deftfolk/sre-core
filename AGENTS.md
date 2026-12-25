@@ -7,7 +7,12 @@ ecosystem; products (Deftfolk itself, Altoguarda, others) consume it by pinning 
 - **No product facts in the core.** No product names, repositories, hosts, ports, channels or paths in `sre_core/`,
   `templates/`, `skills/`, `rules/` or `evals/`. Product facts come from the product's pack (`sre_core/pack.py`
   schema) or its catalog and plugins. `tests/test_lint.py::test_the_core_names_no_product` enforces it.
-- **Standard library only** in `sre_core/` (PyJWT and PyYAML are optional, imported where used).
+- **Standard library only** in `sre_core/` (PyJWT and PyYAML are optional, imported where used). The one exception is
+  `sre_core/flow/` (the Temporal orchestration, `docs/BUILD-VS-ADOPT.md` section 7), which may import the pinned
+  `temporalio` SDK. Nothing outside `sre_core/flow/` imports it: the approval check, signing, guards, catalog and pack
+  code must import and pass their tests without it.
+- **A Temporal message is never an approval.** A workflow acts only after an activity re-checks the approval against
+  the chat server itself (invariant 1).
 - **Secrets never enter the core or a pack.** They are 0600 files in the product's secrets directory.
 
 ## The invariants (never weaken them)

@@ -223,3 +223,37 @@ from API posts). The exception is Shared Channels.
   retrospectives). Otherwise they stay as GitHub issues.
 - **Retire:** the bridge's hand-rolled WebSocket, `paging.py`, the polling loop and the budget accounting, as each
   replacement lands.
+
+## 7. Decisions (2026-12-24, made under the owner's delegation: "make best decisions")
+
+1. **Architecture: option 3.** HolmesGPT investigates, Alertmanager takes in alerts, Mattermost handles chat and
+   approval, ansible-core executes, and Temporal is the durability backbone.
+   - The migration is incremental. The current path keeps working until each part is replaced, and releases stay
+     compatible.
+2. **No AAP.** Execution stays `ansible-playbook`. Guard and execution logic moves into built-in Ansible features
+   wherever Ansible can do it (section 1a).
+3. **`temporalio` is allowed, but only in the orchestration package `sre_core/flow/` and its worker.**
+   - The approval check, signing, guards, catalog and pack code stay standard library only.
+   - They must import and pass their tests without `temporalio` installed.
+   - `AGENTS.md` records the scoped rule.
+4. **Temporal is self-hosted in the agent's Podman pod** (the pod sre-core's install role already deploys), following
+   Temporal's small-deployment shape:
+   - one `temporal` server container (all services in one process) plus one Postgres container;
+   - both pinned by digest in `images.json`;
+   - `NUM_HISTORY_SHARDS` fixed at 512 on first start;
+   - bound to loopback.
+5. **A Temporal message is never the approval.**
+   - Other containers share the pod's network (HolmesGPT among them) and could reach the Temporal API, and Temporal
+     authorizes every request by default.
+   - So an approval Update only wakes the `Action` workflow. An activity then re-reads the card's reactions from the
+     Mattermost server and applies the full approval check (invariant 1: bot-authored, unedited, top-level card;
+     approver by account ID; deny wins).
+   - A forged Update can't cause an action.
+6. **The core must work on Mattermost Team Edition,** the free, open-source edition.
+   - Incident records stay as GitHub issues, since Playbooks needs Professional.
+   - The Agents plugin isn't adopted yet; Team Edition limits it to direct messages.
+   - Playbooks and Agents may come later as *optional* pack features for Professional or higher.
+7. **LiteLLM + Presidio and Langfuse are optional per product,** not required by the core. They're heavy for a
+   single host.
+8. **Autonomy stays APPROVE-only** until the R1 guards exist. `CONTRACT.md` is unchanged.
+9. **The safety defects D1–D4 are fixed in the current code first,** because released images already run it.
