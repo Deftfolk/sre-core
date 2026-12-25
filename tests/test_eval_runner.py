@@ -66,6 +66,7 @@ class World:
     def __init__(self, answer="right", run_rc=0, holmes_up=True, raise_in_ask=None):
         self.podman_calls, self.spawned, self.asked, self.env_files = [], [], [], []
         self.answer, self.run_rc, self.holmes_up, self.raise_in_ask = answer, run_rc, holmes_up, raise_in_ask
+        self.exits = False
         self.proc, self.now, self.lines = FakeProc(), 0.0, []
 
     @property
@@ -81,6 +82,10 @@ class World:
             cfg = Path(argv[argv.index("-v") + 1].split(":")[0])
             self.config_yaml = (cfg / "holmes" / "config.yaml").read_text()
             self.core_yaml = (cfg / "holmes" / "toolsets" / "core.yaml").read_text()
+        if argv[:2] == ["podman", "inspect"]:
+            return subprocess.CompletedProcess(argv, 0, "false\n" if self.exits else "true\n", "")
+        if argv[:2] == ["podman", "logs"]:
+            return subprocess.CompletedProcess(argv, 0, "", "No such command 'python'.")
         return subprocess.CompletedProcess(argv, self.run_rc if argv[1] == "run" else 0, "cid\n",
                                            "boom" if self.run_rc else "")
 
@@ -205,6 +210,7 @@ def test_the_container_is_hardened_and_reaches_only_the_fixtures_observer(pack_d
     run = next(c for c in w.podman_calls if c[:2] == ["podman", "run"])
     assert {"--read-only", "--cap-drop", "--tmpfs", "--user"} <= set(run) and run[run.index("--user") + 1] == "65534:65534"
     assert run[run.index("-p") + 1].startswith("127.0.0.1:") and IMAGE in run
+    assert run[run.index("--entrypoint") + 1] == "python" and run[run.index(IMAGE) + 1:] == ["-u", "server.py"]
     assert any(a.endswith(":/etc/sre-agent:ro") for a in run)
     obs = w.spawned[0][0]
     port = obs[obs.index("--port") + 1]
@@ -222,6 +228,14 @@ def test_the_container_is_removed_and_the_observer_stopped_when_setup_fails(pack
     with pytest.raises(er.EvalError):
         _run(pack_dir, world, out=tmp_path / "r.json")
     assert len(_removed(world)) == 1 and world.proc.stopped and not (tmp_path / "r.json").exists()
+
+
+def test_a_container_that_exits_fails_at_once_with_its_last_log_lines(pack_dir, tmp_path):
+    w = World(holmes_up=False)
+    w.exits = True
+    with pytest.raises(er.EvalError, match="exited before it answered: No such command"):
+        _run(pack_dir, w, out=tmp_path / "r.json")
+    assert len(_removed(w)) == 1 and w.proc.stopped
 
 
 def test_the_container_is_removed_when_a_case_raises(pack_dir, tmp_path):

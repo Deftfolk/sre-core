@@ -188,14 +188,14 @@ def swap_fixtures(directory: Path, files: dict[str, str]) -> None:
 def podman_run_argv(name: str, image: str, env_file: Path, config: Path, header: Path, port: int) -> list[str]:
     cd = render.CONFIG_DIR
     return ["podman", "run", "-d", "--name", name, "--read-only", "--tmpfs", "/tmp:rw,size=512m,mode=1777",
-            "--user", HOLMES_USER, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--user", HOLMES_USER, "--entrypoint", "python", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--memory", "2g", "--cpus", "2", "--env-file", str(env_file),
             "-p", f"127.0.0.1:{port}:{HOLMES_PORT}",
             "-e", "ENABLED_BY_DEFAULT_TOOLSETS=", "-e", "ENABLE_TELEMETRY=false", "-e", "ROBUSTA_AI=false",
             "-e", "LITELLM_LOCAL_MODEL_COST_MAP=True", "-e", "HOME=/tmp",
             "-e", f"HOLMES_CONFIGPATH_DIR={cd}/holmes", "-e", f"MODEL_LIST_FILE_LOCATION={cd}/holmes/model_list.yaml",
             "-v", f"{config}:{cd}:ro", "-v", f"{header}:{HEADER_DIR}:ro",
-            "-w", "/app", image, "python", "-u", "server.py"]
+            "-w", "/app", image, "-u", "server.py"]        # the image's entrypoint is the CLI; the pod sets command too
 
 
 def make_ask(prompts: Any, catalog: Any, model: str, stream: Callable, chat: Callable) -> Callable[[dict], dict]:
@@ -222,11 +222,14 @@ def make_ask(prompts: Any, catalog: Any, model: str, stream: Callable, chat: Cal
     return ask
 
 
-def _wait(deps: Deps, url: str, seconds: float, what: str, proc: Any = None) -> None:
+def _wait(deps: Deps, url: str, seconds: float, what: str, proc: Any = None, container: str = "") -> None:
     deadline = deps.clock() + seconds
     while not deps.healthy(url):
         if proc is not None and proc.poll() is not None:
             raise EvalError(f"{what} exited before it answered")
+        if container and deps.podman(["podman", "inspect", "-f", "{{.State.Running}}", container]).stdout.strip() == "false":
+            tail = deps.podman(["podman", "logs", "--tail", "15", container])
+            raise EvalError(f"{what} exited before it answered: {((tail.stdout or '') + (tail.stderr or '')).strip()[-600:]}")
         if deps.clock() >= deadline:
             raise EvalError(f"{what} did not answer /healthz within {seconds:.0f}s")
         deps.sleep(1)
@@ -318,7 +321,7 @@ def run(pack_file: Path, *, image: str, model_env: Path, runs: int | None = None
                 env_file.unlink(missing_ok=True)     # the key now lives only in the container's environment
             if started.returncode != 0:
                 raise EvalError(f"podman run failed: {(started.stderr or '').strip()[-300:]}")
-            _wait(deps, f"http://127.0.0.1:{holmes_port}/healthz", HOLMES_WAIT, "HolmesGPT")
+            _wait(deps, f"http://127.0.0.1:{holmes_port}/healthz", HOLMES_WAIT, "HolmesGPT", container=name)
             stream, chat = deps.sender(f"http://127.0.0.1:{holmes_port}", holmes_key)
             ask = make_ask(prompts, catalog, model, stream, chat)
             for case in cases:
