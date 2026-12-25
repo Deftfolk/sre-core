@@ -178,3 +178,48 @@ def test_toolset_credentials_reach_only_holmes_through_its_secret():
     assert secret["stringData"]["SRE_TOOLSET_LOKI_KEY"] == "glsa-secret"
     assert "glsa-secret" not in _render("pod.yaml.j2", "pod", toolset_env=creds)        # values only in the Secret
     assert _render("pod.yaml.j2", "pod") == _render("pod.yaml.j2", "pod", toolset_env={})   # none: unchanged
+
+
+# ── the bundled OpenShell platform (O1, #48) ────────────────────────────────────────────────────────────────
+
+def _osh(name):
+    p = _filters()["sre_pack"](str(V2))
+    p["integrations"]["openshell"] = {"mode": "bundled", "gateway_port": 19870}
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(COLL / "roles" / "install" / "templates")),
+                             undefined=jinja2.StrictUndefined)
+    return env.get_template(f"openshell/{name}.j2").render(
+        sre_p=p, sre_osh=json.loads((ROOT / "openshell.json").read_text()), sre_osh_pod="deftfolk-sre-openshell",
+        sre_osh_volume="deftfolk-sre-data-openshell", sre_osh_dir="/h/.deftfolk/sre/openshell",
+        sre_config_dir="/h/.deftfolk/sre/config", sre_osh_spec_sha="x")
+
+
+def test_the_openshell_pod_is_one_privileged_k3s_on_loopback_with_read_only_agent_data():
+    pod = yaml.safe_load(_osh("k3s.yaml"))
+    (c,) = pod["spec"]["containers"]
+    pins = json.loads((ROOT / "openshell.json").read_text())
+    assert c["image"] == pins["k3s_image"] and "@sha256:" in c["image"] and c["securityContext"] == {"privileged": True}
+    assert c["ports"] == [{"containerPort": pins["gateway_node_port"], "hostPort": 19870, "hostIP": "127.0.0.1"}]
+    mounts = {m["name"]: m for m in c["volumeMounts"]}
+    assert mounts["config"]["readOnly"] and mounts["agent-data"]["readOnly"] and mounts["manifests"]["readOnly"]
+    vols = {v["name"]: v for v in pod["spec"]["volumes"]}
+    assert vols["agent-data"]["persistentVolumeClaim"]["readOnly"] is True
+    assert not any("podman" in json.dumps(v) and "sock" in json.dumps(v) for v in vols.values())   # never the socket
+
+
+def test_the_openshell_chart_uses_exactly_the_pinned_images_with_telemetry_off():
+    chart = yaml.safe_load(_osh("helmchart.yaml"))
+    pins = json.loads((ROOT / "openshell.json").read_text())
+    values = yaml.safe_load(chart["spec"]["valuesContent"])
+    assert chart["spec"]["chart"] == pins["chart"]["ref"] and chart["spec"]["version"] == pins["chart"]["version"]
+    for k, key in (("gateway", "gateway"), ("supervisor", "supervisor"), ("sandboxRuntime", "sandbox")):
+        assert values[k]["image"]["digest"] == pins["images"][key].split("@")[1]
+    assert values["server"]["telemetryEnabled"] is False and values["service"]["nodePort"] == pins["gateway_node_port"]
+
+
+def test_the_holmes_sandbox_volumes_are_read_only_but_the_placeholder_headers():
+    docs = list(yaml.safe_load_all(_osh("holmes-volumes.yaml")))
+    claims = {d["metadata"]["name"]: d for d in docs if d and d["kind"] == "PersistentVolumeClaim"}
+    assert claims["holmes-config"]["spec"]["accessModes"] == ["ReadOnlyMany"]
+    assert claims["holmes-history"]["spec"]["accessModes"] == ["ReadOnlyMany"]
+    assert claims["holmes-secrets"]["spec"]["accessModes"] == ["ReadWriteOnce"]
+    assert all(c["metadata"]["labels"]["openshell.ai/sandbox-attachable"] == "true" for c in claims.values())

@@ -9,6 +9,7 @@
 #   host jobs  launchd <label prefix>ops-observer and <label prefix>sre-actuator, reloaded only when their plist changed;
 #              with the pack's flow enabled, <label prefix>sre-flow-worker (the Temporal worker, from a venv pinned by
 #              requirements-flow.txt) replaces sre-actuator
+#   openshell  with integrations.openshell.mode bundled: the product's own gateway (tasks/openshell.yml)
 #   pod        <install.pod>, recreated only when its spec hash changes; its data volume is created once, never removed
 - name: Inputs are set
   ansible.builtin.assert:
@@ -234,6 +235,10 @@
   register: sre_volume
   changed_when: "'CREATED' in sre_volume.stdout"
   when: not ansible_check_mode
+
+- name: The product's own OpenShell platform (integrations.openshell.mode bundled)
+  ansible.builtin.include_tasks: openshell.yml
+  when: (sre_p.integrations.openshell | default({})).mode | default('off') == 'bundled'
 
 - name: Pod secrets (in memory only)
   ansible.builtin.set_fact:

@@ -1,0 +1,204 @@
+# The product's own OpenShell platform (integrations.openshell.mode bundled; docs/BUILD-VS-ADOPT.md decision 10;
+# issue #48). Included by main.yml after the data volume exists and before the pod. Idempotent: the k3s pod is
+# recreated only when its spec hash changes; the CLI is fetched only when its pinned archive is missing.
+#
+#   manifests  <state>/openshell/manifests: the pinned Agent Sandbox controller, the signed OpenShell HelmChart,
+#              the HolmesGPT sandbox's volumes (k3s auto-deploys them)
+#   pod        <install.pod>-openshell (privileged k3s), its own network and data volume, gateway on host loopback
+#   cli        <state>/openshell/os: the pinned CLI behind a wrapper with this product's own config and gateway
+- name: OpenShell pins and paths
+  ansible.builtin.set_fact:
+    sre_osh: "{{ lookup('ansible.builtin.file', sre_core_dir ~ '/openshell.json') | from_json }}"
+    sre_osh_dir: "{{ sre_state }}/openshell"
+    sre_osh_pod: "{{ sre_p.install.pod }}-openshell"
+    sre_osh_volume: "{{ sre_p.install.volume }}-openshell"
+    sre_osh_gateway: "{{ sre_p.id }}"
+    sre_osh_os: "{{ sre_state }}/openshell/os"
+
+- name: OpenShell directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ sre_osh_dir }}", mode: "0755"}             # read by k3s (root in the VM) for the manifests
+    - {path: "{{ sre_osh_dir }}/manifests", mode: "0755"}
+    - {path: "{{ sre_osh_dir }}/bin", mode: "0700"}
+    - {path: "{{ sre_osh_dir }}/dl", mode: "0700"}
+    - {path: "{{ sre_osh_dir }}/tls", mode: "0700"}
+    - {path: "{{ sre_osh_dir }}/profiles", mode: "0700"}
+    - {path: "{{ sre_osh_dir }}/state", mode: "0700"}
+  loop_control: {label: "{{ item.path }}"}
+
+# ── k3s auto-deploy manifests ──
+- name: Fetch the pinned Agent Sandbox manifest (sha256-checked)
+  ansible.builtin.get_url:
+    url: "{{ sre_osh.agent_sandbox.manifest_url }}"
+    dest: "{{ sre_osh_dir }}/dl/agent-sandbox-{{ sre_osh.agent_sandbox.version }}.yaml"
+    checksum: "sha256:{{ sre_osh.agent_sandbox.manifest_sha256 }}"
+    mode: "0644"
+
+- name: Agent Sandbox controller (its image pinned by digest)
+  ansible.builtin.copy:
+    dest: "{{ sre_osh_dir }}/manifests/agent-sandbox.yaml"
+    content: >-
+      {{ lookup('ansible.builtin.file', sre_osh_dir ~ '/dl/agent-sandbox-' ~ sre_osh.agent_sandbox.version ~ '.yaml')
+         | replace('image: ' ~ sre_osh.agent_sandbox.controller_image.split('@')[0] ~ '\n',
+                   'image: ' ~ sre_osh.agent_sandbox.controller_image ~ '\n') }}
+    mode: "0644"
+
+- name: The OpenShell HelmChart and the HolmesGPT sandbox's volumes
+  ansible.builtin.template:
+    src: "openshell/{{ item }}.j2"
+    dest: "{{ sre_osh_dir }}/manifests/{{ item }}"
+    mode: "0644"
+  loop: [helmchart.yaml, holmes-volumes.yaml]
+
+# ── the k3s pod: its own network and volume, recreated only when its spec changes ──
+- name: The OpenShell network and data volume
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      podman network exists {{ sre_osh_pod }} || { podman network create {{ sre_osh_pod }} >/dev/null; echo CREATED; }
+      podman volume exists {{ sre_osh_volume }} || { podman volume create {{ sre_osh_volume }} >/dev/null; echo CREATED; }
+  register: sre_osh_infra
+  changed_when: "'CREATED' in sre_osh_infra.stdout"
+  when: not ansible_check_mode
+
+- name: OpenShell pod spec hash
+  ansible.builtin.set_fact:
+    sre_osh_spec_sha: "{{ lookup('ansible.builtin.template', 'openshell/k3s.yaml.j2', template_vars={'sre_osh_spec_sha': ''}) | hash('sha256') }}"
+
+- name: The running OpenShell pod
+  ansible.builtin.command:
+    argv: [podman, pod, inspect, "{{ sre_osh_pod }}", --format, "{{ '{{json .Labels}}' }} {{ '{{.State}}' }}"]
+  register: sre_osh_inspect
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: What the OpenShell pod needs
+  vars:
+    parts: "{{ sre_osh_inspect.stdout.rsplit(' ', 1) if sre_osh_inspect.rc == 0 else ['{}', 'absent'] }}"
+  ansible.builtin.set_fact:
+    sre_osh_state: "{{ parts[1] }}"
+    sre_osh_recreate: "{{ ((parts[0] | from_json) or {}).get('sre-core/spec-sha256', '') != sre_osh_spec_sha }}"
+
+- name: (Re)create the OpenShell pod (its spec changed)
+  ansible.builtin.command:
+    argv: [podman, kube, play, --replace, --network, "{{ sre_osh_pod }}", "-"]
+    stdin: "{{ lookup('ansible.builtin.template', 'openshell/k3s.yaml.j2') }}"
+  when: sre_osh_recreate | bool and not ansible_check_mode
+
+- name: Start the OpenShell pod (same spec, stopped)
+  ansible.builtin.command:
+    argv: [podman, pod, start, "{{ sre_osh_pod }}"]
+  when: not (sre_osh_recreate | bool) and sre_osh_state != 'Running' and not ansible_check_mode
+
+- name: k3s is ready
+  ansible.builtin.command:
+    argv: [podman, exec, "{{ sre_osh_pod }}-k3s", kubectl, get, --raw, /readyz]
+  register: sre_osh_ready
+  until: sre_osh_ready.rc == 0
+  retries: 60
+  delay: 5
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: The OpenShell gateway is rolled out (the chart's PKI job wrote the client TLS bundle)
+  ansible.builtin.command:
+    argv: [podman, exec, "{{ sre_osh_pod }}-k3s", kubectl, -n, openshell, get, secret, openshell-client-tls, -o, json]
+  register: sre_osh_client_tls
+  until: sre_osh_client_tls.rc == 0
+  retries: 90
+  delay: 10
+  changed_when: false
+  no_log: true
+  when: not ansible_check_mode
+
+# ── the pinned CLI (sha256-checked) behind this product's own wrapper ──
+- name: This host's CLI build
+  ansible.builtin.command:
+    argv: [uname, -s, -m]
+  register: sre_osh_uname
+  changed_when: false
+  check_mode: false
+
+- name: The pinned OpenShell CLI for this host
+  vars:
+    os_arch: "{{ sre_osh_uname.stdout.split() }}"
+    key: "{{ 'darwin-arm64' if os_arch[0] == 'Darwin' else ('linux-' ~ ('aarch64' if os_arch[1] in ['aarch64', 'arm64'] else 'x86_64')) }}"
+  ansible.builtin.set_fact:
+    sre_osh_cli: "{{ sre_osh.cli.files[key] }}"
+
+- name: Download the pinned OpenShell CLI
+  ansible.builtin.get_url:
+    url: "{{ sre_osh.cli.url | replace('{file}', sre_osh_cli.file) }}"
+    dest: "{{ sre_osh_dir }}/dl/{{ sre_osh.version }}-{{ sre_osh_cli.file }}"
+    checksum: "sha256:{{ sre_osh_cli.sha256 }}"
+    mode: "0600"
+  register: sre_osh_dl
+
+- name: Install the OpenShell CLI (bsdtar or GNU tar; the archive's sha256 was checked)
+  ansible.builtin.command:
+    argv: [tar, -xzf, "{{ sre_osh_dl.dest }}", -C, "{{ sre_osh_dir }}/bin"]
+  when: sre_osh_dl.changed or not (sre_osh_dir ~ '/bin/openshell') is file
+
+- name: The CLI wrapper (this product's gateway and isolated config, telemetry off)
+  ansible.builtin.copy:
+    dest: "{{ sre_osh_os }}"
+    mode: "0700"
+    content: |
+      #!/bin/sh
+      # Managed by sre-core (deftfolk.sre_core.install): the pinned OpenShell CLI against {{ sre_osh_gateway }}'s own
+      # gateway, with its own config (no other project's ~/.config/openshell is read or written).
+      exec env XDG_CONFIG_HOME="{{ sre_osh_dir }}/config" XDG_STATE_HOME="{{ sre_osh_dir }}/state" \
+        OPENSHELL_TELEMETRY_ENABLED=false OPENSHELL_GATEWAY="{{ sre_osh_gateway }}" \
+        OPENSHELL_LOCAL_TLS_DIR="{{ sre_osh_dir }}/tls" "{{ sre_osh_dir }}/bin/openshell" "$@"
+
+# ── client TLS and registration ──
+- name: Install the gateway client TLS bundle (0600)
+  ansible.builtin.copy:
+    dest: "{{ sre_osh_dir }}/tls/{{ item }}"
+    content: "{{ (sre_osh_client_tls.stdout | from_json).data[item] | b64decode }}"
+    mode: "0600"
+  loop: [ca.crt, tls.crt, tls.key]
+  register: sre_osh_tls
+  no_log: true
+  when: not ansible_check_mode
+
+- name: The CLI's mTLS material for this gateway (it must exist before the gateway is added)
+  ansible.builtin.file:
+    path: "{{ sre_osh_dir }}/config/openshell/gateways/{{ sre_osh_gateway }}/mtls"
+    state: directory
+    mode: "0700"
+
+- name: The CLI uses this gateway's CA and client certificate
+  ansible.builtin.copy:
+    src: "{{ sre_osh_dir }}/tls/{{ item }}"
+    dest: "{{ sre_osh_dir }}/config/openshell/gateways/{{ sre_osh_gateway }}/mtls/{{ item }}"
+    remote_src: true
+    mode: "0600"
+  loop: [ca.crt, tls.crt, tls.key]
+  when: not ansible_check_mode
+
+- name: Is this product's gateway registered with its CLI?
+  ansible.builtin.stat:
+    path: "{{ sre_osh_dir }}/config/openshell/gateways/{{ sre_osh_gateway }}/metadata.json"
+  register: sre_osh_registered
+
+- name: Register the gateway
+  ansible.builtin.command:
+    argv: ["{{ sre_osh_os }}", gateway, add, "https://127.0.0.1:{{ sre_p.integrations.openshell.gateway_port }}",
+           --local, --name, "{{ sre_osh_gateway }}"]
+  when: not ansible_check_mode and not sre_osh_registered.stat.exists
+
+- name: The gateway is reachable and authenticated
+  ansible.builtin.command:
+    argv: ["{{ sre_osh_os }}", status]
+  register: sre_osh_status
+  until: sre_osh_status.rc == 0 and 'Connected' in sre_osh_status.stdout
+  retries: 30
+  delay: 5
+  changed_when: false
+  when: not ansible_check_mode

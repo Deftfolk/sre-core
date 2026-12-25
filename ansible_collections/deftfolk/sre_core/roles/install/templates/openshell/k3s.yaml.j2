@@ -1,0 +1,54 @@
+{# The product's own OpenShell platform (integrations.openshell.mode bundled; docs/BUILD-VS-ADOPT.md decision 10).
+   One k3s node in one pod: Podman `kube play` cannot host OpenShell's driver, which needs a live Kubernetes API.
+   k3s auto-deploys what the install renders into its manifests directory: the pinned Agent Sandbox controller, the
+   signed OpenShell HelmChart and the HolmesGPT sandbox's volumes. The gateway is published on host loopback only.
+   Privileged (k3s runs containerd inside it); it holds no product secret but the providers the gateway stores,
+   and never the Podman socket. Its own network and data volume; one per product, never shared. #}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ sre_osh_pod }}
+  labels:
+    app: {{ sre_p.install.pod }}
+    sre-core/role: openshell
+    sre-core/spec-sha256: "{{ sre_osh_spec_sha | default('') }}"
+spec:
+  restartPolicy: Always
+  hostname: {{ sre_osh_pod }}
+  containers:
+    - name: k3s
+      image: {{ sre_osh.k3s_image }}
+      # eviction only when the disk is really full: one node shares the host's disk with everything else
+      args: ["server", "--disable=traefik", "--disable=servicelb", "--disable=metrics-server",
+             "--tls-san=127.0.0.1", "--write-kubeconfig-mode=600",
+             "--kubelet-arg=eviction-hard=imagefs.available<3%,nodefs.available<3%,memory.available<200Mi",
+             "--kubelet-arg=eviction-minimum-reclaim=imagefs.available=1Gi,nodefs.available=1Gi"]
+      ports:
+        - {containerPort: {{ sre_osh.gateway_node_port }}, hostPort: {{ sre_p.integrations.openshell.gateway_port }}, hostIP: 127.0.0.1}
+      securityContext: {privileged: true}
+      resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "4", memory: 6Gi}}
+      livenessProbe:
+        exec: {command: [kubectl, get, --raw, /readyz]}
+        initialDelaySeconds: 120
+        periodSeconds: 60
+        failureThreshold: 5
+      volumeMounts:
+        - {name: data, mountPath: /var/lib/rancher/k3s}
+        - {name: manifests, mountPath: /var/lib/rancher/k3s/server/manifests/sre, readOnly: true}
+        - {name: config, mountPath: /var/lib/sre/config, readOnly: true}          # the rendered agent config
+        - {name: agent-data, mountPath: /var/lib/sre/agent-data, readOnly: true}  # the bridge's incident history
+        - {name: run, mountPath: /run}
+        - {name: varrun, mountPath: /var/run}
+  volumes:
+    - name: data
+      persistentVolumeClaim: {claimName: {{ sre_osh_volume }}}
+    - name: manifests
+      hostPath: {path: {{ sre_osh_dir }}/manifests, type: Directory}
+    - name: config
+      hostPath: {path: {{ sre_config_dir }}, type: Directory}
+    - name: agent-data
+      persistentVolumeClaim: {claimName: {{ sre_p.install.volume }}, readOnly: true}
+    - name: run
+      emptyDir: {medium: Memory}
+    - name: varrun
+      emptyDir: {medium: Memory}

@@ -1,0 +1,39 @@
+# Managed by sre-core (deftfolk.sre_core.install); k3s auto-deploys it. The HolmesGPT sandbox's volumes: the rendered
+# agent config and the bridge's incident history, read-only host paths of the k3s node; and a small writable volume
+# for the toolsets' header files (placeholders only: the supervisor adds the real credential on allowed endpoints).
+{% for name, path in [('holmes-config', '/var/lib/sre/config'), ('holmes-history', '/var/lib/sre/agent-data/bridge')] %}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: {{ name }}}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  hostPath: {path: {{ path }}, type: DirectoryOrCreate}
+  claimRef: {namespace: openshell, name: {{ name }}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ name }}
+  namespace: openshell
+  labels: {openshell.ai/sandbox-attachable: "true", openshell.ai/sandbox-attachable-workspace: default}
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: {{ name }}
+  resources: {requests: {storage: 1Gi}}
+{% endfor %}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: holmes-secrets
+  namespace: openshell
+  labels: {openshell.ai/sandbox-attachable: "true", openshell.ai/sandbox-attachable-workspace: default}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 16Mi}}

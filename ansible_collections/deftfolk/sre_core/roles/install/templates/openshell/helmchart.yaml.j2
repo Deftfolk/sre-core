@@ -1,0 +1,39 @@
+# Managed by sre-core (deftfolk.sre_core.install); k3s auto-deploys it. The signed OpenShell chart, every image by
+# digest (openshell.json), telemetry off, the gateway on a NodePort the k3s pod publishes on host loopback only.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: openshell
+  namespace: kube-system
+spec:
+  chart: {{ sre_osh.chart.ref }}
+  version: "{{ sre_osh.chart.version }}"
+  targetNamespace: openshell
+  createNamespace: true
+  valuesContent: |-
+    global:
+      image:
+        registry: quay.io
+        tag: "{{ sre_osh.chart.version }}"
+    gateway:
+      image:
+        digest: {{ sre_osh.images.gateway.split('@')[1] }}
+    supervisor:
+      image:
+        digest: {{ sre_osh.images.supervisor.split('@')[1] }}
+    sandboxRuntime:
+      image:
+        digest: {{ sre_osh.images.sandbox.split('@')[1] }}
+    service:
+      type: NodePort
+      nodePort: {{ sre_osh.gateway_node_port }}
+    server:
+      telemetryEnabled: false
+      hostGatewayIP: {{ sre_p.integrations.openshell.host_gateway_ip | default(sre_osh.host_gateway_ip) }}
+      workspaceDefaultStorageSize: 1Gi
+      drivers:
+        kubernetes:
+          allowDriverConfig: true     # admitted (labelled) volumes only: the HolmesGPT sandbox's
+    gatewayConfig:
+      openshell.gateway:
+        enable_gateway_service_routing: true
