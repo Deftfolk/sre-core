@@ -10,3 +10,6 @@ These are the research notes behind `docs/REMEDIATION-ROADMAP.md`. They are a sn
 | [03-holmesgpt-after-acquisition.md](03-holmesgpt-after-acquisition.md) | Project activity and governance since Freshworks acquired Robusta |
 | [04-neubird.md](04-neubird.md) | NeuBird: capabilities, remediation claims vs evidence, integrations, pricing, weaknesses, a feature checklist |
 | [05-market-and-enterprise-requirements.md](05-market-and-enterprise-requirements.md) | About 20 AI SRE vendors, a feature matrix, what an enterprise needs from an agent that remediates |
+| [06-temporal.md](06-temporal.md) | Temporal for SRE/AIOps alongside HolmesGPT: what it would replace, AAP's Temporal-based orchestrator, recommendation |
+| [07-awx-aap-executor.md](07-awx-aap-executor.md) | AWX/AAP as the governed executor: project status, capabilities mapped to sre-core, HolmesGPT wiring, alternatives |
+| [08-glue-and-guardrails.md](08-glue-and-guardrails.md) | Off-the-shelf tools for redaction, intake, chat, policy, secrets, memory, evals, telemetry, deploy |

@@ -5,6 +5,8 @@ teardown and a survey of about 20 AI SRE vendors) and a follow-up on HolmesGPT a
 claims were checked against `main` at `175d6c8`. Vendor numbers are the vendors' own unless marked otherwise; none
 has been independently verified. The research notes themselves are in [`docs/research/`](research/README.md).
 
+> **Revised by [`docs/BUILD-VS-ADOPT.md`](BUILD-VS-ADOPT.md):** the owner wants no custom code where an existing tool fits. That document says which roadmap items become configuration of off-the-shelf tools and which stay custom.
+
 ## Summary
 
 - **Yes, sre-core can remediate, and the hard part is already built.** Here is the path: an alert comes in,

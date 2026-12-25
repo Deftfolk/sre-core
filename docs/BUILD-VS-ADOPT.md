@@ -1,0 +1,120 @@
+# Build vs adopt: which parts of sre-core should be off-the-shelf
+
+Written 2026-12-24, after the owner asked to stop writing custom code and reinventing wheels. It is based on three
+research notes (`docs/research/06-temporal.md`, `07-awx-aap-executor.md`, `08-glue-and-guardrails.md`). The claims
+the decision rests on were re-checked against source code or primary pages (marked ✔). This document revises the
+build assumptions in `docs/REMEDIATION-ROADMAP.md`.
+
+## Summary
+
+- **Most of what surrounds the investigator can be off-the-shelf today:** data sources, skills, tracing, token
+  budgets, redaction, alert grouping, notifications, secrets and cluster policy. sre-core should stop building those
+  and configure existing tools instead.
+- **Governed execution has no free, maintained, off-the-shelf answer:**
+  - **Upstream AWX** hasn't released since 24.6.1 (2 Jul 2024) ✔. Its release workflows were removed on
+    2026-11-16 ✔, and its operator is frozen at 2.19.1 ✔.
+  - **Red Hat AAP** does the job well, but it's a paid subscription and needs a RHEL VM with 16 GB or more.
+  - **Argo Workflows** auto-resumes when an approval times out. **StackStorm** is slow-moving. **Keptn** is archived.
+    Robusta's classic runner has no approval workflow.
+  - **Temporal** is an orchestrator, not an executor, and doesn't authenticate approvers by default.
+- **No open-source tool approves inside chat with sre-core's guarantees:** bot-authored unedited card, approver by
+  account ID, deny wins. HolmesGPT's open-source Slack bot is an open request (#2722 ✔). Mattermost Agents approves
+  by the conversation's initiator, and remote tools need its Enterprise licence.
+- **Recommendation: adopt everywhere except governed execution.** Keep sre-core's actuator and chat approval. It's
+  already built and tested, it's what differentiates sre-core from NeuBird, and nothing replaces it. Fix its
+  defects (R0), and add AAP as an optional executor backend for enterprises. Retire the custom code around it.
+  Temporal: not now (section 4).
+
+## 1. Verdict for each component
+
+| Area | Today (custom) | Verdict | Off-the-shelf choice | Custom code left |
+|---|---|---|---|---|
+| Data sources: logs, traces, APM, Kubernetes, ArgoCD, GitHub | Observer toolsets (Podman/launchd) | **Adopt** | HolmesGPT built-in toolsets and MCP, enabled per pack | None. The observer stays only for Podman/launchd hosts. |
+| Runbooks and learned knowledge | 8 skills | **Adopt** the mechanism, keep the content | HolmesGPT `SKILL.md` + git-synced `skill_repos`. Reviewed postmortem learnings merged as PRs. | The skills themselves |
+| Redaction before the model | Observer-only redaction | **Adopt** | LiteLLM proxy + Presidio. HolmesGPT uses `OPENAI_API_BASE`, and every message's content is masked, tool results included ✔ | Regex recognizers for secrets (config). LiteLLM's secret detectors are enterprise-only. **Pin LiteLLM by digest:** it was compromised twice in 2026 ✔ |
+| Token and cost budgets, rate limits per product | Bridge daily caps | **Adopt** | LiteLLM virtual keys with budgets (MIT tree) | None |
+| Agent tracing | Bridge counters | **Adopt** | HolmesGPT OTel → Langfuse | None |
+| Alert grouping, dedup, inhibition | Bridge polling plus per-fingerprint state | **Adopt** | Alertmanager `group_by`, inhibition, routes | — |
+| Alert intake (webhook → investigation) | Bridge polling loop | **Keep, slimmed** | Not in HolmesGPT: it only pulls, and Operator alert triggers are "planned". `holmes-alert-bridge` (Apache-2.0) is single-vendor and unverified. | A small webhook → `/api/chat` receiver (~200–400 lines), replacing the polling loop |
+| Notifications to chat and paging | Bridge webhook posts, critical relay | **Adopt** | Alertmanager `mattermost_config` / `slack_config` / `msteams_config`; HolmesGPT Operator destinations | None for one-way posts |
+| Interactive Q&A in chat | Bridge conversations + hand-rolled WebSocket | **Keep for now** | No open-source HolmesGPT bot exists (#2722) | The chat adapter. Revisit if upstream ships a bot. |
+| Approval in chat bound to identity | `actuator.py` approval check, signed cards | **Keep** (differentiator) | Nothing open source meets it | Existing code (R0 fixes) |
+| Governed execution: catalog, guards, at most once, ledger | Actuator, runner, guards, executors | **Keep, and add AAP as a backend** | AAP for enterprises: approval nodes (a timeout fails, never approves ✔), RBAC/SSO, surveys, check mode, Vault OIDC | Existing code (R0 fixes) plus an AAP executor: launch a job template, read its result |
+| Policy at the target | Catalog + plugins | **Adopt** at the target | Kyverno `ValidatingPolicy` / native `ValidatingAdmissionPolicy` for Kubernetes; AAP OPA policies for hosts | Policies (config) |
+| Secrets | 0600 files | **Adopt** when on Kubernetes | OpenBao (MPL-2.0) + External Secrets Operator | None |
+| Eval gate | `evals.py`, `eval_runner.py` | **Keep for now** | HolmesGPT's harness needs a source checkout and an OpenAI/Azure judge. promptfoo could drive `/api/chat`. | Existing code. Revisit with a promptfoo port only if it removes code. |
+| Deploy | Ansible + launchd + Podman on macOS | **Adopt on Kubernetes**, keep the macOS path while products need it | HolmesGPT Helm chart, kube-prometheus-stack, LiteLLM/Presidio charts | Values files instead of roles |
+| Incident platform: timeline, postmortems | GitHub issues | Defer | Grafana OnCall OSS and Dispatch are archived. Keep is MIT core, Elastic-owned and slowing. | — |
+
+## 2. The options
+
+1. **Adopt around the actuator (recommended).** Configure the off-the-shelf pieces in section 1, keep and fix the
+   actuator and chat approval, and add an AAP executor backend.
+   - **Custom code shrinks:** the WebSocket client, the polling loop, budget accounting and redaction in the
+     investigation path are retired, and much of the observer goes once products run on Kubernetes.
+   - **What stays custom:** the one thing no tool provides.
+   - **Invariants:** all kept.
+2. **Full adopt: AAP as the only executor and approver.** This removes the actuator, cards and guards, and leaves
+   three or four short playbooks (pre-check caps, Alertmanager still firing, postcondition).
+   - **Requires:** an AAP subscription and a RHEL VM for every product, including the single-host macOS ones.
+   - **Invariants that change:**
+     - Approval moves out of chat into AAP.
+     - "Deny wins" becomes "first decision wins".
+     - The two-person rule holds only by RBAC separation.
+     - Concurrency is per template, not per target.
+     - The signed card and per-product signature domain disappear.
+   - **Process:** this is a contract change, so a major version.
+3. **Temporal-orchestrated.** Temporal runs intake → investigate → approve → act → verify, and AAP or the actuator
+   executes. This swaps about 600–900 lines for workflow code, a chat bridge and workers, plus a stateful cluster.
+   It doesn't reduce custom code now.
+
+## 3. HolmesGPT integration under option 1
+
+- **Proposals:** keep `frontend_tools` pause mode, so HolmesGPT never holds a write path.
+- **AAP's MCP server isn't an allowlist.** It has no template allowlist ✔ (verified in the research against its
+  source); the token's RBAC is the only limit. If HolmesGPT is ever given AAP's MCP server, the token must belong to
+  a user whose only grant is Execute on approval-first workflow templates.
+- **Never give the investigator a token that can approve, launch inner job templates, run ad hoc commands or edit
+  templates.**
+
+## 4. Temporal: not now
+
+**Where it fits:** Temporal suits running an incident through its stages, with durable waits, an approval Update
+with timeout-as-deny, one workflow per alert fingerprint, and an auditable history. Sherlocks AI and Traversal run on
+it. No HolmesGPT + Temporal project exists.
+
+**Why not now:**
+- It doesn't execute actions.
+- Signal identity is client-supplied unless Principal Attribution (preview, off by default) is turned on, so chat
+  approval would still be custom.
+- It adds a stateful cluster and the `temporalio` dependency, which conflicts with the standard-library-only core.
+
+**Adopt it when any of these become true:**
+1. Incidents become multi-step and long-running across tools (investigate → approve → act → verify → escalate or
+   undo).
+2. We need durable, resumable investigations or HA (R4.4).
+3. A product is an AAP-on-OpenShift shop. Then use AAP's automation orchestrator, a paid 2.7 add-on that ships a
+   "Temporal Server" image, rather than our own Temporal.
+4. Principal Attribution goes GA and covers Updates.
+
+## 5. What changes in the roadmap and issues if option 1 is chosen
+
+- **R0 stays as is:** fixes to code we keep.
+- **R1 stays,** unless AUTO-NOTIFY is dropped (an open owner decision).
+- **R2:**
+  - R2.3 becomes "Kubernetes executors *or* AAP job templates".
+  - Add **R2.9: AAP executor backend.**
+  - R2.7 (hash-chained ledger) stays.
+- **R3 becomes configuration where possible:**
+  - R3.1 becomes a webhook receiver plus Alertmanager grouping.
+  - R3.4 and R3.5 become reviewed skills in `skill_repos`.
+  - R3.6 becomes enabling HolmesGPT toolsets.
+  - R3.7 becomes LiteLLM + Presidio.
+- **R4:**
+  - R4.7 becomes Langfuse + LiteLLM budgets.
+  - R4.8 becomes OpenBao + ESO.
+  - R4.6 becomes Kyverno / AAP OPA.
+  - R4.3 becomes the HolmesGPT Helm chart.
+  - R4.1 (Slack/Teams) stays custom until upstream ships an open-source bot.
+- **Retire:** the bridge's hand-rolled WebSocket, the polling loop and the budget accounting, as each replacement
+  lands.
