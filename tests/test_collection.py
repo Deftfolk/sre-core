@@ -216,10 +216,47 @@ def test_the_openshell_chart_uses_exactly_the_pinned_images_with_telemetry_off()
     assert values["server"]["telemetryEnabled"] is False and values["service"]["nodePort"] == pins["gateway_node_port"]
 
 
-def test_the_holmes_sandbox_volumes_are_read_only_but_the_placeholder_headers():
+def test_the_holmes_sandbox_volumes_are_all_read_only():
     docs = list(yaml.safe_load_all(_osh("holmes-volumes.yaml")))
     claims = {d["metadata"]["name"]: d for d in docs if d and d["kind"] == "PersistentVolumeClaim"}
-    assert claims["holmes-config"]["spec"]["accessModes"] == ["ReadOnlyMany"]
-    assert claims["holmes-history"]["spec"]["accessModes"] == ["ReadOnlyMany"]
-    assert claims["holmes-secrets"]["spec"]["accessModes"] == ["ReadWriteOnce"]
+    assert set(claims) == {"holmes-config", "holmes-history"}                     # no writable volume at all
+    assert all(c["spec"]["accessModes"] == ["ReadOnlyMany"] for c in claims.values())
     assert all(c["metadata"]["labels"]["openshell.ai/sandbox-attachable"] == "true" for c in claims.values())
+
+
+def _profile(name, base="https://llm.example.com:8443/v1/"):
+    from urllib.parse import urlsplit
+    p = _filters()["sre_pack"](str(V2))
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(COLL / "roles" / "install" / "templates")),
+                             undefined=jinja2.StrictUndefined)
+    import re as _re
+    env.filters["regex_replace"] = lambda v, pat, rep: _re.sub(pat, rep, v)
+    return yaml.safe_load(env.get_template(f"openshell/profile-{name}.yaml.j2").render(sre_p=p, sre_llm_url=urlsplit(base)))
+
+
+def test_provider_profiles_allow_only_the_model_calls_and_observer_reads():
+    llm = _profile("llm")
+    assert llm["id"] == "sre-llm" and llm["credentials"][0]["env_vars"] == ["OPENAI_API_KEY"]
+    (ep,) = llm["endpoints"]
+    assert (ep["host"], ep["port"]) == ("llm.example.com", 8443)
+    assert {(r["allow"]["method"], r["allow"]["path"]) for r in ep["rules"]} == {
+        ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("POST", "/v1/responses")}
+    assert _profile("llm", "http://10.0.0.5/v1")["endpoints"][0]["port"] == 80
+    ops = _profile("ops")
+    (ep,) = ops["endpoints"]
+    assert ep["port"] == 19702 and all(r["allow"]["method"] == "GET" for r in ep["rules"])
+    assert ops["binaries"] == [{"path": "/usr/bin/curl"}]
+
+
+def test_the_sandbox_start_script_writes_placeholders_and_holds_no_secret():
+    script = (ROOT / "templates" / "openshell" / "holmes-start.sh").read_text()
+    assert '"$OBSERVER_TOKEN"' in script and "exec python -u server.py" in script
+    assert 'S=/tmp/sre-secrets' in script and "umask 077" in script        # placeholders, private, in /tmp only
+    assert "ACTIONS_HMAC_KEY" not in script and "OPENAI_API_KEY" not in script
+
+
+def test_the_sandbox_runs_exactly_the_holmesgpt_image_sre_core_builds_from():
+    import re as _re
+    base = _re.search(r"^FROM (\S+)", (ROOT / "image" / "Containerfile").read_text(), _re.M).group(1)
+    assert json.loads((ROOT / "images.json").read_text())["holmes"] == base and "@sha256:" in base
+    assert 'image: "{{ sre_images.holmes }}"' in (COLL / "roles" / "install" / "tasks" / "openshell_sandbox.yml").read_text()

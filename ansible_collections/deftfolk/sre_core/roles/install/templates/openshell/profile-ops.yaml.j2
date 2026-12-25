@@ -1,0 +1,16 @@
+# Managed by sre-core: HolmesGPT's read-only data sources that need a credential. The observer (bearer) on the host
+# as sandboxes reach it; every rule is a read. Prometheus and Alertmanager need none: they are in the sandbox policy.
+id: sre-ops
+display_name: "SRE agent read-only data sources"
+category: other
+credentials:
+  - {name: observer, env_vars: [OBSERVER_TOKEN], required: true, auth_style: bearer, header_name: authorization}
+endpoints:
+  - host: host.openshell.internal
+    port: {{ sre_p.integrations.observer.port }}
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow: {method: GET, path: "/v1/**"}
+      - allow: {method: GET, path: "/healthz"}
+binaries: [{path: /usr/bin/curl}]

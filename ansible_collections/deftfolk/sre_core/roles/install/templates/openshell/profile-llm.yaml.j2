@@ -1,0 +1,18 @@
+# Managed by sre-core: the model endpoint (OPENAI_API_BASE in the product's model.env). HolmesGPT holds a placeholder
+# in OPENAI_API_KEY; the supervisor adds the real key only on these paths of this host, from HolmesGPT's Python.
+id: sre-llm
+display_name: "SRE agent model endpoint"
+category: inference
+inference_capable: true
+credentials:
+  - {name: api_key, env_vars: [OPENAI_API_KEY], required: true, auth_style: bearer, header_name: authorization}
+endpoints:
+  - host: {{ sre_llm_url.hostname }}
+    port: {{ sre_llm_url.port | default(443 if sre_llm_url.scheme == 'https' else 80, true) }}
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow: {method: GET, path: "{{ sre_llm_url.path | regex_replace('/$', '') }}/models"}
+      - allow: {method: POST, path: "{{ sre_llm_url.path | regex_replace('/$', '') }}/chat/completions"}
+      - allow: {method: POST, path: "{{ sre_llm_url.path | regex_replace('/$', '') }}/responses"}
+binaries: [{path: "/usr/local/bin/python3*"}, {path: "/venv/bin/python*"}]

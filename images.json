@@ -1,17 +1,19 @@
 {
-  "_doc": "Third-party images the core runs in a product's agent pod (bundled monitoring; the Temporal backbone when the pack enables flow), pinned by multi-arch index digest. Bump only after reading the release notes; products re-run their eval on the release.",
+  "_doc": "Third-party images the core runs in a product's agent pod (bundled monitoring; the Temporal backbone when the pack enables flow), pinned by multi-arch index digest. Bump only after reading the release notes; products re-run their eval on the release; holmes: the upstream HolmesGPT image the agent sandbox runs as is (the same digest image/Containerfile builds FROM).",
   "prometheus": "docker.io/prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c",
   "alertmanager": "docker.io/prom/alertmanager@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36",
   "temporal_server": "docker.io/temporalio/server@sha256:186e82429c2c22489a82cd1ef38f22b101d3b9e06a4e1d88b662061587182518",
   "temporal_admin_tools": "docker.io/temporalio/admin-tools@sha256:6a92ffde3fd4d949204e3216b0c749bcc536b2902ec808ea665059762fcca27f",
   "temporal_ui": "docker.io/temporalio/ui@sha256:182cf87609221e4629beb63e81642c04933b4527681f2ac0a669188e4cd2901a",
   "temporal_postgres": "docker.io/library/postgres@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2",
+  "holmes": "docker.io/robustadev/holmes@sha256:4003351d21897f36d0b30b68a69574683f944246e018415bf90a600992de5a9a",
   "versions": {
     "prometheus": "v3.17.0",
     "alertmanager": "v0.35.1",
     "temporal_server": "1.33.0",
     "temporal_admin_tools": "1.33.0",
     "temporal_ui": "2.61.0",
-    "temporal_postgres": "16.11-alpine"
+    "temporal_postgres": "16.11-alpine",
+    "holmes": "0.50.0"
   }
 }

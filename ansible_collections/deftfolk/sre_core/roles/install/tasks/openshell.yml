@@ -65,6 +65,15 @@
   changed_when: "'CREATED' in sre_osh_infra.stdout"
   when: not ansible_check_mode
 
+- name: The incident history the HolmesGPT sandbox reads exists on the agent volume (bridge-owned)
+  ansible.builtin.command:
+    argv: [podman, run, --rm, --network, none, --user, "0", -v, "{{ sre_p.install.volume }}:/data", --entrypoint, sh,
+           "{{ sre_image }}", -c,
+           "[ -d /data/bridge/history ] && exit 0; mkdir -p /data/bridge/history && chown 65534:65534 /data/bridge /data/bridge/history && chmod 700 /data/bridge && echo CREATED"]
+  register: sre_osh_history
+  changed_when: "'CREATED' in sre_osh_history.stdout"
+  when: not ansible_check_mode
+
 - name: OpenShell pod spec hash
   ansible.builtin.set_fact:
     sre_osh_spec_sha: "{{ lookup('ansible.builtin.template', 'openshell/k3s.yaml.j2', template_vars={'sre_osh_spec_sha': ''}) | hash('sha256') }}"

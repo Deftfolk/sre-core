@@ -240,6 +240,10 @@
   ansible.builtin.include_tasks: openshell.yml
   when: (sre_p.integrations.openshell | default({})).mode | default('off') == 'bundled'
 
+- name: HolmesGPT in the product's OpenShell sandbox (holmes.placement sandbox on the bundled gateway)
+  ansible.builtin.include_tasks: openshell_sandbox.yml
+  when: (sre_p.integrations.openshell | default({})).mode | default('off') == 'bundled' and sre_p.holmes.placement == 'sandbox'
+
 - name: Pod secrets (in memory only)
   ansible.builtin.set_fact:
     sre_secrets_yaml: "{{ lookup('ansible.builtin.template', 'secrets.yaml.j2') }}"

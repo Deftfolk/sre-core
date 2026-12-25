@@ -29,4 +29,7 @@ network_policies:
           - allow: {method: GET, path: "/api/v2/**"}
           - allow: {method: GET, path: "/-/healthy"}
 @@EXTRA_ENDPOINTS@@
-    binaries: ["/usr/local/bin/python3*", "/venv/bin/python*", "/usr/bin/curl"]
+    binaries:                       # OpenShell matches each connection to one of these executables (globs: one component)
+      - {path: "/usr/local/bin/python3*"}
+      - {path: "/venv/bin/python*"}
+      - {path: /usr/bin/curl}

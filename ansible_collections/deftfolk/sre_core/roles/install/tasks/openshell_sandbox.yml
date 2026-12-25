@@ -1,0 +1,181 @@
+# HolmesGPT in the product's OpenShell sandbox (holmes.placement sandbox on a bundled gateway;
+# docs/BUILD-VS-ADOPT.md decision 10; issue #49). Included by main.yml after tasks/openshell.yml.
+#
+#   profiles   sre-llm (the model endpoint) and sre-ops (the observer): imported, or updated when the rendered file
+#              changed (the gateway needs the profile's current resource_version for an update)
+#   providers  their credentials from model.env and the secrets directory, updated only when their hash changes;
+#              the sandbox only ever sees placeholders
+#   sandbox    holmesgpt: the pinned upstream HolmesGPT image (images.json holmes), the rendered policy, the core's start script, the rendered config and
+#              history read-only; deleted and recreated only when its spec hash changes; its API exposed through
+#              the gateway with bearer passthrough (HolmesGPT's own key check stays in force)
+- name: Sandbox inputs
+  ansible.builtin.set_fact:
+    sre_llm_url: "{{ sre_model_env.OPENAI_API_BASE | urlsplit }}"
+    sre_osh_profiles: [sre-llm, sre-ops]
+    sre_osh_providers:
+      - {name: sre-llm, type: sre-llm, creds: {OPENAI_API_KEY: "{{ sre_model_env.OPENAI_API_KEY }}"}}
+      - {name: sre-ops, type: sre-ops, creds: {OBSERVER_TOKEN: "{{ sre_sec.observer_token }}"}}
+    sre_holmes_sandbox:
+      name: holmesgpt
+      image: "{{ sre_images.holmes }}"          # upstream HolmesGPT as is: no sre-core code in the investigator
+      policy: "{{ sre_config_dir }}/openshell/holmes-policy.yaml"
+      start: "{{ sre_core_dir }}/templates/openshell/holmes-start.sh"
+      cpu: "2"
+      memory: 2Gi
+      providers: [sre-llm, sre-ops]
+      driver_config:
+        kubernetes:
+          volumes:
+            - {name: holmes-config, persistent_volume_claim: {claim_name: holmes-config, read_only: true}}
+            - {name: holmes-history, persistent_volume_claim: {claim_name: holmes-history, read_only: true}}
+          containers:
+            agent:
+              volume_mounts:
+                - {name: holmes-config, mount_path: /etc/sre-agent, read_only: true}
+                - {name: holmes-history, mount_path: /var/lib/sre/history, sub_path: history, read_only: true}
+      env:
+        HOLMES_CONFIGPATH_DIR: /tmp/.holmes
+        MODEL_LIST_FILE_LOCATION: /etc/sre-agent/holmes/model_list.yaml
+        ENABLED_BY_DEFAULT_TOOLSETS: ""
+        ENABLE_TELEMETRY: "false"
+        ROBUSTA_AI: "false"
+        LITELLM_LOCAL_MODEL_COST_MAP: "True"
+        HOME: /tmp
+        OPENAI_API_BASE: "{{ sre_model_env.OPENAI_API_BASE }}"
+        SRE_MODEL: "{{ sre_model_env.SRE_MODEL | default('') }}"
+      secret_env: {HOLMES_API_KEY: "{{ sre_sec.holmes_api_key }}"}
+      services: [{port: 5050, name: api}]
+  no_log: true
+
+# ── provider profiles ──
+- name: Render the provider profiles
+  ansible.builtin.template:
+    src: "openshell/profile-{{ item | replace('sre-', '') }}.yaml.j2"
+    dest: "{{ sre_osh_dir }}/profiles/{{ item }}.yaml"
+    mode: "0600"
+  loop: "{{ sre_osh_profiles }}"
+  register: sre_osh_profile_files
+
+- name: Import or update the provider profiles (when the gateway lacks this rendered version)
+  ansible.builtin.shell:
+    cmd: >-
+      set -eu;
+      if "{{ sre_osh_os }}" profile describe "{{ item.item }}" >/dev/null 2>&1; then
+        rv="$("{{ sre_osh_os }}" profile export "{{ item.item }}" | awk '/^resource_version:/ {print $2; exit}')";
+        [ -n "$rv" ];
+        tdir="$(mktemp -d)"; tmp="$tdir/{{ item.item }}.yaml"; trap 'rm -rf "$tdir"' EXIT;
+        awk -v rv="$rv" '{print} /^id:/ && !done {print "resource_version: " rv; done=1}' "{{ item.dest }}" > "$tmp";
+        "{{ sre_osh_os }}" profile update "{{ item.item }}" -f "$tmp";
+      else
+        "{{ sre_osh_os }}" profile import -f "{{ item.dest }}";
+      fi;
+      mkdir -p "{{ sre_osh_dir }}/state/profiles";
+      printf '%s' '{{ item.checksum }}' > "{{ sre_osh_dir }}/state/profiles/{{ item.item }}.applied"
+  loop: "{{ sre_osh_profile_files.results }}"
+  loop_control: {label: "{{ item.item }}"}
+  when: >-
+    not ansible_check_mode and item.checksum is defined
+    and item.checksum != lookup('ansible.builtin.file', sre_osh_dir ~ '/state/profiles/' ~ item.item ~ '.applied', errors='ignore') | default('', true)
+
+# ── providers: created when missing, credentials updated when their hash changes ──
+- name: Existing providers
+  ansible.builtin.command:
+    argv: ["{{ sre_osh_os }}", provider, list, -o, json]
+  register: sre_osh_providers_raw
+  changed_when: false
+  check_mode: false
+
+- name: Create or update the providers
+  vars:
+    existing: "{{ (sre_osh_providers_raw.stdout | from_json).providers | default([]) | map(attribute='name') | list }}"
+    cred_hash: "{{ (item.creds | to_json) | hash('sha256') }}"
+    hash_file: "{{ sre_osh_dir }}/state/providers-{{ item.name }}.sha256"
+    old_hash: "{{ lookup('ansible.builtin.file', hash_file, errors='ignore') | default('', true) }}"
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      if ! printf '%s\n' {{ existing | map('quote') | join(' ') }} | grep -qx '{{ item.name }}'; then
+        "{{ sre_osh_os }}" provider create --name '{{ item.name }}' --type '{{ item.type }}'{% for k in item.creds %} --credential {{ k }}{% endfor %}
+
+        echo CREATED
+      elif [ '{{ cred_hash }}' != '{{ old_hash }}' ]; then
+        "{{ sre_osh_os }}" provider update '{{ item.name }}'{% for k in item.creds %} --credential {{ k }}{% endfor %} --wait
+        echo UPDATED
+      fi
+      printf '%s' '{{ cred_hash }}' > '{{ hash_file }}'
+  environment: "{{ item.creds }}"
+  loop: "{{ sre_osh_providers }}"
+  loop_control: {label: "{{ item.name }}"}
+  register: sre_osh_provider_runs
+  changed_when: "'CREATED' in sre_osh_provider_runs.stdout or 'UPDATED' in sre_osh_provider_runs.stdout"
+  when: not ansible_check_mode
+  no_log: true
+
+# ── the sandbox: recreated only when its spec hash changes ──
+- name: The HolmesGPT image is on the gateway's node before the sandbox starts (its provisioning window is 300 s)
+  ansible.builtin.command:
+    argv: [podman, exec, "{{ sre_osh_pod }}-k3s", crictl, pull, "{{ sre_holmes_sandbox.image }}"]
+  register: sre_osh_pull
+  changed_when: false
+  retries: 3
+  delay: 10
+  until: sre_osh_pull.rc == 0
+  when: not ansible_check_mode
+
+- name: Existing sandboxes
+  ansible.builtin.command:
+    argv: ["{{ sre_osh_os }}", sandbox, list, -o, json]
+  register: sre_osh_sandboxes_raw
+  changed_when: false
+  check_mode: false
+
+- name: Converge the HolmesGPT sandbox
+  vars:
+    s: "{{ sre_holmes_sandbox }}"
+    current: "{{ (sre_osh_sandboxes_raw.stdout | from_json).sandboxes | default([]) | selectattr('name', 'equalto', s.name) | list }}"
+    spec_hash: >-
+      {{ ([s.image, lookup('ansible.builtin.file', s.policy), lookup('ansible.builtin.file', s.start), s.cpu, s.memory,
+           s.providers, s.driver_config, s.env, s.secret_env | to_json | hash('sha256'), s.services] | to_json) | hash('sha256') }}
+    have_hash: "{{ ((current | first | default({})).annotations | default({}))['sre-core/spec-sha256'] | default('') }}"
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      [ '{{ have_hash }}' = '{{ spec_hash }}' ] && exit 0
+      {% if current %}"{{ sre_osh_os }}" sandbox delete '{{ s.name }}'{% endif %}
+
+      "{{ sre_osh_os }}" sandbox create --name '{{ s.name }}' --detach --restart-policy always \
+        --label 'app={{ sre_p.install.pod }}' --label 'role={{ s.name }}' --annotation 'sre-core/spec-sha256={{ spec_hash }}' \
+        --cpu '{{ s.cpu }}' --memory '{{ s.memory }}' --from '{{ s.image }}' --policy '{{ s.policy }}' \
+        {% for p in s.providers %}--provider {{ p }} {% endfor %}--driver-config-json {{ s.driver_config | to_json | quote }} \
+        --no-credential-warnings {% for k in s.secret_env %}--env-from {{ k }} {% endfor %}\
+        {% for k, v in s.env.items() %}--env {{ (k ~ '=' ~ v) | quote }} {% endfor %}\
+        -- sh -c {{ lookup('ansible.builtin.file', s.start) | quote }} {{ s.name }}
+      {% for svc in s.services %}"{{ sre_osh_os }}" service expose '{{ s.name }}' {{ svc.port }} {{ svc.name }} --authorization-mode bearer-passthrough
+      {% endfor %}
+      echo RECREATED
+  environment: "{{ sre_holmes_sandbox.secret_env }}"
+  register: sre_osh_sandbox_run
+  changed_when: "'RECREATED' in sre_osh_sandbox_run.stdout"
+  when: not ansible_check_mode          # no secret on the command line: HOLMES_API_KEY comes through the environment
+
+- name: The HolmesGPT sandbox is Ready
+  ansible.builtin.command:
+    argv: ["{{ sre_osh_os }}", sandbox, get, holmesgpt]
+  register: sre_osh_sandbox_ready
+  until: sre_osh_sandbox_ready.rc == 0 and sre_osh_sandbox_ready.stdout is search('Phase:\s+Ready')
+  retries: 60
+  delay: 5
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: HolmesGPT answers through the gateway (the bridge's path)
+  ansible.builtin.command:
+    argv: [curl, -sf, --max-time, "10", --cacert, "{{ sre_osh_dir }}/tls/ca.crt",
+           --resolve, "default--holmesgpt--api.openshell.localhost:{{ sre_p.integrations.openshell.gateway_port }}:127.0.0.1",
+           "https://default--holmesgpt--api.openshell.localhost:{{ sre_p.integrations.openshell.gateway_port }}/healthz"]
+  register: sre_osh_holmes_health
+  until: sre_osh_holmes_health.rc == 0
+  retries: 36
+  delay: 5
+  changed_when: false
+  when: not ansible_check_mode
