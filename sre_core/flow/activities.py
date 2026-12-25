@@ -11,6 +11,7 @@ executor never raises for a policy outcome, it returns it.
 
 from __future__ import annotations
 
+import threading
 from typing import Any, Callable
 
 from temporalio import activity
@@ -32,6 +33,11 @@ class ActuatorActivities:
 
     @activity.defn(name="propose")
     def propose(self, req: dict[str, Any]) -> dict[str, Any]:
+        """One card per workflow: a retry after the card was posted returns that card instead of posting another."""
+        rid = str(req.get("request_id") or "")
+        for rec in self.r.records() if rid else []:
+            if rec.get("event") == "proposed" and rec.get("request") == rid:
+                return {"status": "posted", "proposal": rec["signed"], "post_id": str(rec.get("post_id") or "")}
         res = self.r.sign_and_post(req, self.post)
         if res["status"] == "unposted":
             raise ApplicationError("the card was not posted (no post id from the chat server)")
@@ -48,7 +54,22 @@ class ActuatorActivities:
     def execute(self, a: dict[str, Any]) -> dict[str, str]:
         """Runs only what the full check approves at this moment (Runner.run_if_approved): the workflow's input is
         not trusted, so a forged, replayed or reset request cannot cause an action."""
-        status, detail = self.r.run_if_approved({"proposal": a["proposal"], "post_id": a.get("post_id", "")})
+        box: dict[str, Any] = {}
+
+        def run() -> None:
+            try:
+                box["res"] = self.r.run_if_approved({"proposal": a["proposal"], "post_id": a.get("post_id", "")})
+            except BaseException as exc:  # noqa: BLE001 — reported as the activity's failure
+                box["exc"] = exc
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        while t.is_alive():                         # the playbook runs: tell Temporal this worker is alive
+            t.join(timeout=20)
+            if activity.in_activity():              # called directly (tests), there is no one to tell
+                activity.heartbeat()
+        if "exc" in box:
+            raise box["exc"]
+        status, detail = box["res"]
         return {"status": status, "detail": detail[:engine.MAX_OUTPUT]}
 
     @activity.defn(name="outcome")

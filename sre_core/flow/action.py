@@ -27,7 +27,8 @@ from temporalio.exceptions import ActivityError
 
 POLL = timedelta(seconds=30)                    # how often an open card is re-checked without a wake
 CARD_LIFETIME = timedelta(minutes=31)           # the 30-minute card TTL plus a minute of clock skew
-ACTION_TIMEOUT = timedelta(minutes=30)          # one executor run (an ansible playbook) at most
+ACTION_TIMEOUT = timedelta(minutes=100)         # longer than an executor allows itself (--check 30 + run 60 min)
+HEARTBEAT = timedelta(minutes=2)                # a lost worker is noticed this fast while a playbook runs
 POSTCONDITION = timedelta(minutes=10)           # CONTRACT.md section 3.6
 
 READ = {"start_to_close_timeout": timedelta(minutes=2),
@@ -53,7 +54,7 @@ class Action:
         timeout = timedelta(seconds=int(req.get("action_timeout_s") or ACTION_TIMEOUT.total_seconds()))
         settle = timedelta(minutes=float(req.get("postcondition_minutes") or POSTCONDITION.total_seconds() / 60))
 
-        posted = await workflow.execute_activity("propose", req, **DELIVER)
+        posted = await workflow.execute_activity("propose", {**req, "request_id": workflow.info().workflow_id}, **DELIVER)
         if posted["status"] != "posted":
             return self._end("refused", posted.get("why", ""))
         p, card = posted["proposal"], posted["post_id"]
@@ -68,7 +69,8 @@ class Action:
                 self._stage = "executing"
                 try:
                     res = await workflow.execute_activity(
-                        "execute", {"proposal": p, "post_id": card}, start_to_close_timeout=timeout, retry_policy=ONCE)
+                        "execute", {"proposal": p, "post_id": card}, start_to_close_timeout=timeout,
+                        heartbeat_timeout=HEARTBEAT, retry_policy=ONCE)
                 except ActivityError:
                     res = {"status": "interrupted", "detail": INTERRUPTED}
                     await workflow.execute_activity("record", {"event": "interrupted", "proposal": p,
@@ -92,8 +94,12 @@ class Action:
                 pass
 
         status, detail = res["status"], res["detail"]
-        await workflow.execute_activity("outcome", {"id": p["id"], "post_id": card, "status": status, "detail": detail},
-                                        **DELIVER)
+        try:
+            await workflow.execute_activity("outcome", {"id": p["id"], "post_id": card, "status": status,
+                                                        "detail": detail}, **DELIVER)
+        except ActivityError:                       # chat unreachable for about an hour: the audit log keeps the result
+            await workflow.execute_activity("record", {"event": "outcome-undelivered", "proposal": p,
+                                                       "detail": f"{status}: the outcome could not be posted"}, **READ)
         if status == "interrupted":
             await workflow.execute_activity("page", {"post_id": card, "text": (
                 f"@channel :rotating_light: **Action interrupted** (`{p['id']}`): {INTERRUPTED}")}, **DELIVER)

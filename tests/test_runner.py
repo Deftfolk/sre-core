@@ -469,8 +469,9 @@ def test_run_if_approved_never_trusts_its_input_and_runs_a_proposal_at_most_once
     assert status == "refused" and "signature" in detail and not ran
     r._mm = FakeMM(r, p)                                                       # really approved
     assert r.run_if_approved({"proposal": p, "post_id": POST})[0] == "executed" and ran == [p["id"]]
+    r.limits = guards.Limits(per_target_hours=0, max_per_day=1000)                 # only the at-most-once guard is left
     status, detail = r.run_if_approved({"proposal": p, "post_id": POST})        # a replay, or a reset workflow
-    assert status == "refused" and "already ran" in detail and ran == [p["id"]]
+    assert status == "refused" and "runs at most once" in detail and ran == [p["id"]]
 
 
 def test_an_approval_does_not_outlive_its_card(tmp_path):

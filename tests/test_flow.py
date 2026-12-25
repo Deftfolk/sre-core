@@ -162,3 +162,14 @@ def test_the_worker_passes_only_the_proposal_fields():
     asyncio.run(start_actions(FakeClient(), "q", [{**REQ, "queue_id": "1" * 20 + "-0000abcd", "action_timeout_s": 1}],
                               {"postcondition_minutes": 10}))
     assert "action_timeout_s" not in seen[0] and seen[0]["postcondition_minutes"] == 10
+
+
+def test_a_retried_propose_returns_the_card_it_already_posted(tmp_path):
+    io = FakeIO(firing=FIRING)
+    r, _ = _runner(tmp_path, io)
+    chat = ChatServer(io)
+    acts = ActuatorActivities(r, chat.post, chat)
+    req = {**REQ, "request_id": "action-1"}
+    first, second = acts.propose(req), acts.propose(req)                    # the activity retried after posting
+    assert len(chat.posts) == 1 and first["post_id"] == second["post_id"] and first["proposal"] == second["proposal"]
+    assert acts.propose({**REQ, "request_id": "action-2"})["post_id"] != first["post_id"] and len(chat.posts) == 2

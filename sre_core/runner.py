@@ -323,14 +323,15 @@ class Runner:
                        {self.pack["chat"]["proposal_prop"]: p["id"]})
         if not engine.MM_ID.match(str(post_id or "")):
             return {"status": "unposted", "proposal": p}
-        engine.audit(self.state_dir, "proposed", p, f"card {post_id}", at=now)
+        engine.audit(self.state_dir, "proposed", p, f"card {post_id}", at=now, post_id=post_id,
+                     **({"request": str(req["request_id"]), "signed": p} if req.get("request_id") else {}))
         return {"status": "posted", "proposal": p, "post_id": post_id}
 
     def already_ran(self, pid: str) -> str:
         """The audit event that shows this proposal already started or finished, or "" (at most once, whatever asks)."""
         for rec in self.records():
-            if (rec.get("proposal") or {}).get("id") == pid and rec.get("event") in ("started", "executed", "failed",
-                                                                                     "interrupted", "dry-run"):
+            if pid and rec.get("id") == pid and rec.get("event") in ("started", "executed", "failed", "interrupted",
+                                                                     "dry-run"):
                 return str(rec.get("event"))
         return ""
 
