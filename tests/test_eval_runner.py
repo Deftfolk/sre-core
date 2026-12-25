@@ -352,3 +352,13 @@ def test_the_observer_takes_another_port_only_in_fixtures_mode(tmp_path):
     with pytest.raises(SystemExit) as exc:
         server.main(["--pack", str(V2 / "pack.json"), "--token-file", str(tmp_path / "t"), "--port", "1"])
     assert exc.value.code == 2
+
+
+def test_every_case_keeps_answering_the_toolset_prerequisite_routes():
+    # live (2026-12-25): a case without a sandboxes fixture left HolmesGPT's sandbox toolset FAILED for later cases
+    from sre_core import eval_runner
+    plain = {"name": "a", "alert": {"labels": {"alertname": "X"}}, "fixtures": {"ps": [{"Name": "app"}]}, "expect": {}}
+    files = eval_runner.case_fixtures(plain)
+    assert files["sandboxes.txt"] == "[]" and "app" in files["ps.txt"]                   # own ps, empty sandboxes
+    own = {**plain, "fixtures": {"sandboxes": [{"name": "hermes"}]}}
+    assert "hermes" in eval_runner.case_fixtures(own)["sandboxes.txt"] and eval_runner.case_fixtures(own)["ps.txt"] == "[]"

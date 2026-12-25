@@ -164,6 +164,17 @@ def eval_files(pack: Any, pack_dir: Path, eval_url: str) -> dict[str, str]:
     return files
 
 
+# The routes HolmesGPT's toolset prerequisite checks call. HolmesGPT re-checks them while it runs, not only at start,
+# so every case keeps answering them (with empty lists unless the case has its own): a case without a sandboxes
+# fixture must not leave the sandbox toolset FAILED for the cases after it.
+PREREQUISITE_FIXTURES = {"ps.txt": "[]", "sandboxes.txt": "[]"}
+
+
+def case_fixtures(case: dict[str, Any]) -> dict[str, str]:
+    """What the fixtures observer holds during one case: its own files over the prerequisite routes' empty answers."""
+    return {**PREREQUISITE_FIXTURES, **evals.fixture_files(case)}
+
+
 def seed_fixtures(cases: list[dict[str, Any]]) -> dict[str, str]:
     """Every route any case serves (first case wins), plus empty ps and sandboxes lists: what the fixtures
     observer holds while HolmesGPT starts and checks its toolsets' prerequisites."""
@@ -172,8 +183,8 @@ def seed_fixtures(cases: list[dict[str, Any]]) -> dict[str, str]:
         for name, text in evals.fixture_files(case).items():
             if name != "alerts.txt":
                 seed.setdefault(name, text)
-    seed.setdefault("ps.txt", "[]")
-    seed.setdefault("sandboxes.txt", "[]")
+    for name, text in PREREQUISITE_FIXTURES.items():
+        seed.setdefault(name, text)
     return seed
 
 
@@ -334,7 +345,7 @@ def run(pack_file: Path, *, image: str, model_env: Path, runs: int | None = None
             stream, chat = deps.sender(f"http://127.0.0.1:{holmes_port}", holmes_key)
             ask = make_ask(prompts, catalog, model, stream, chat)
             for case in cases:
-                swap_fixtures(fixtures, evals.fixture_files(case))
+                swap_fixtures(fixtures, case_fixtures(case))
                 r = evals.run_case(case, runs, ask)
                 why = sorted({w for x in r["results"] for w in x["why"]})
                 deps.say(f"{'PASS' if r['pass'] else 'FAIL'} {r['case']} ({r['wins']}/{r['runs']})"
