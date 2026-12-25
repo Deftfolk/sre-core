@@ -108,3 +108,42 @@ def test_flow_renders_temporals_dynamic_config_only_when_enabled(tmp_path):
     f.write_text(json.dumps(d))
     out = render.render(pack.load(f), f.parent)
     assert out["temporal/dynamicconfig.yaml"].count("limit.maxIDLength") == 1 and "forceSearchAttributes" not in out["temporal/dynamicconfig.yaml"]
+
+
+LOKI = {"grafana/loki": {"config": {"api_url": "http://loki.internal:3100", "api_key": "{{ env.SRE_TOOLSET_LOKI_KEY }}"}}}
+
+
+def test_builtin_toolsets_are_allowlisted_and_their_credentials_never_live_in_the_pack():
+    d = _v2()
+    d["holmes"]["builtin_toolsets"] = LOKI
+    assert any("needs holmes.placement pod" in x for x in pack.validate(d))           # the fixture is sandboxed
+    d["holmes"]["placement"] = "pod"
+    assert pack.validate(d) == []
+    assert pack.toolset_env(d["holmes"]) == ["SRE_TOOLSET_LOKI_KEY"]
+    for bad, problem in [
+            ({"kubernetes/core": {"config": {"x": "y"}}}, "not a read-only built-in"),
+            ({"datadog/general": {"config": {"api_url": "u"}}}, "not a read-only built-in"),
+            ({"grafana/loki": {"config": {"api_url": "u", "api_key": "glsa_literal_secret"}}}, "a credential"),
+            ({"grafana/loki": {"config": {"api_url": "{{ env.HOME }}"}}}, "only credentials"),
+            ({"grafana/loki": {"config": {}}}, "a non-empty object"),
+            ({"grafana/loki": {"config": {"api_url": "u"}, "enabled": True}}, "unknown enabled")]:
+        d["holmes"]["builtin_toolsets"] = bad
+        assert any(problem in x for x in pack.validate(d)), (bad, pack.validate(d))
+
+
+def test_builtin_toolsets_render_into_holmes_config_but_not_into_an_eval(tmp_path):
+    import yaml
+    from sre_core import render
+    shutil.copytree(V2.parent, tmp_path / "p")
+    f = tmp_path / "p" / "pack.json"
+    before = render.gate_sha(pack.load(f), f.parent)
+    d = json.loads(f.read_text())
+    d["holmes"]["placement"], d["holmes"]["builtin_toolsets"] = "pod", LOKI
+    f.write_text(json.dumps(d))
+    p = pack.load(f)
+    cfg = yaml.safe_load(render.render(p, f.parent)["holmes/config.yaml"])
+    assert cfg["toolsets"]["grafana/loki"] == {"enabled": True, "config": LOKI["grafana/loki"]["config"]}
+    assert cfg["toolsets"]["bash"] == {"enabled": False} and cfg["toolsets"]["kubernetes/core"] == {"enabled": False}
+    ev = yaml.safe_load(render.render(p, f.parent, eval_url="http://host.containers.internal:1")["holmes/config.yaml"])
+    assert "grafana/loki" not in ev["toolsets"]
+    assert render.gate_sha(p, f.parent) != before                    # the model gains tools: the eval must re-run

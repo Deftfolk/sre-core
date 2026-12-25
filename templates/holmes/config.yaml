@@ -1,6 +1,7 @@
 # sre-core: HolmesGPT server config, rendered from the product pack (sre_core.render). Never edit the rendered
-# copy. Investigate-only: Prometheus plus read-only custom toolsets; every other built-in toolset is off and the
-# pod also sets ENABLED_BY_DEFAULT_TOOLSETS="".
+# copy. Investigate-only: Prometheus, read-only custom toolsets and the read-only built-ins the pack enables
+# (holmes.builtin_toolsets, credentials from the environment); every other built-in is off and the pod also sets
+# ENABLED_BY_DEFAULT_TOOLSETS="".
 model: @@MODEL@@
 max_steps: 20
 custom_skill_paths:
@@ -13,7 +14,7 @@ toolsets:
     subtype: prometheus
     config:
       prometheus_url: @@PROMETHEUS_URL@@
-  bash: {enabled: false}
+@@BUILTIN_TOOLSETS@@  bash: {enabled: false}
   internet: {enabled: false}
   connectivity_check: {enabled: false}
   robusta: {enabled: false}

@@ -60,6 +60,26 @@
   when: not ansible_check_mode
   no_log: true
 
+- name: The credentials the pack's built-in toolsets read (holmes.builtin_toolsets; names only)
+  ansible.builtin.set_fact:
+    sre_toolset_env_names: "{{ sre_pack_file | deftfolk.sre_core.sre_toolset_env }}"
+  environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
+
+- name: Each toolset credential is a 0600 file of its name in the secrets directory
+  ansible.builtin.stat:
+    path: "{{ sre_secrets_dir }}/{{ item }}"
+  loop: "{{ sre_toolset_env_names }}"
+  register: sre_toolset_files
+
+- name: Toolset credentials present
+  ansible.builtin.assert:
+    that: "item.stat.exists and item.stat.size > 0 and item.stat.mode == '0600'"
+    fail_msg: "{{ item.item }}: put the read-only credential in {{ sre_secrets_dir }}/{{ item.item }} (mode 0600)"
+    quiet: true
+  loop: "{{ sre_toolset_files.results }}"
+  loop_control: {label: "{{ item.item }}"}
+  when: not ansible_check_mode
+
 - name: Read the secrets (in memory only)
   ansible.builtin.set_fact:
     sre_sec: >-
@@ -67,6 +87,11 @@
       {%- for f in ['holmes_api_key', 'observer_token', 'actions_hmac_key', 'sre_chat_token', 'critical_webhook_url', 'slash_token', 'alertmanager_basic_b64', 'temporal_db_password'] -%}
       {%-   set v = lookup('ansible.builtin.file', sre_secrets_dir ~ '/' ~ f, errors='ignore') -%}
       {%-   if v -%}{%- set _ = out.update({f: v | trim}) -%}{%- endif -%}
+      {%- endfor -%}{{ out }}
+    sre_toolset_env: >-
+      {%- set out = {} -%}
+      {%- for f in sre_toolset_env_names -%}
+      {%-   set _ = out.update({f: lookup('ansible.builtin.file', sre_secrets_dir ~ '/' ~ f, errors='ignore') | trim}) -%}
       {%- endfor -%}{{ out }}
     sre_ids: "{{ lookup('ansible.builtin.file', sre_secrets_dir ~ '/ids.json', errors='ignore') | default('{}', true) | from_json }}"
     sre_model_env: >-

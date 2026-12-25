@@ -56,6 +56,13 @@ def sre_eval_ok(path, last_text):
     return {"ok": ok, "why": why}
 
 
+def sre_toolset_env(path):
+    """The environment variables the pack's built-in toolsets read credentials from (holmes.builtin_toolsets)."""
+    pack, _ = _core()
+    return pack.toolset_env(pack.load(path)["holmes"])
+
+
 class FilterModule:
     def filters(self):
-        return {"sre_pack": sre_pack, "sre_render": sre_render, "sre_gate_sha": sre_gate_sha, "sre_eval_ok": sre_eval_ok}
+        return {"sre_pack": sre_pack, "sre_render": sre_render, "sre_gate_sha": sre_gate_sha, "sre_eval_ok": sre_eval_ok,
+                "sre_toolset_env": sre_toolset_env}

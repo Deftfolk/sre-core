@@ -36,7 +36,7 @@ def test_the_filter_plugin_returns_the_cores_pack_and_render():
     assert f["sre_eval_ok"](str(V2), "")["ok"] is False
 
 
-def _render(name, placement="sandbox", signer="actuator", flow=None):
+def _render(name, placement="sandbox", signer="actuator", flow=None, toolset_env=None):
     p = _filters()["sre_pack"](str(V2))
     p["holmes"]["placement"], p["actions"]["signer"] = placement, signer
     if flow is not None:
@@ -53,12 +53,12 @@ def _render(name, placement="sandbox", signer="actuator", flow=None):
         sre_chat_host_url="http://127.0.0.1:8065", sre_holmes_url="https://default--holmesgpt--api.openshell.localhost:19705",
         sre_spec_sha="x", sre_images=json.loads((ROOT / "images.json").read_text()),
         sre_sec={"holmes_api_key": "h", "observer_token": "o", "actions_hmac_key": "K", "temporal_db_password": "T"},
-        sre_flow_venv="/h/.deftfolk/sre/flow-venv",
+        sre_flow_venv="/h/.deftfolk/sre/flow-venv", sre_toolset_env=toolset_env or {},
         sre_ids={"approver_ids": ["a" * 26]}, sre_model_env={"OPENAI_API_BASE": "http://m", "OPENAI_API_KEY": "mk"})
 
 
-def _containers(placement, signer, flow=None):
-    pod = yaml.safe_load(_render("pod.yaml.j2", placement, signer, flow))
+def _containers(placement, signer, flow=None, toolset_env=None):
+    pod = yaml.safe_load(_render("pod.yaml.j2", placement, signer, flow, toolset_env))
     return {c["name"]: c for c in pod["spec"]["containers"]}, pod
 
 
@@ -160,3 +160,21 @@ def test_the_flow_worker_job_runs_the_worker_from_its_venv_on_temporals_loopback
     assert args[:3] == ["/h/.deftfolk/sre/flow-venv/bin/python", "-m", "sre_core.flow.worker"]
     assert args[args.index("--temporal") + 1] == "127.0.0.1:19707" and "--kill-switch" in args
     assert "token" not in json.dumps(w).lower()
+
+
+
+
+def test_toolset_credentials_reach_only_holmes_through_its_secret():
+    creds = {"SRE_TOOLSET_LOKI_KEY": "glsa-secret"}
+    cs, _ = _containers("pod", "actuator", toolset_env=creds)
+    holmes = {e["name"]: e for e in cs["holmes"]["env"]}
+    assert holmes["SRE_TOOLSET_LOKI_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "deftfolk-sre-holmes-env",
+                                                                           "key": "SRE_TOOLSET_LOKI_KEY"}
+    for name, c in cs.items():                              # the credential goes to HolmesGPT and nowhere else
+        if name != "holmes":
+            assert not any(e["name"].startswith("SRE_TOOLSET_") for e in c.get("env", []))
+    secret = next(d for d in yaml.safe_load_all(_render("secrets.yaml.j2", "pod", toolset_env=creds))
+                  if d["metadata"]["name"].endswith("-holmes-env"))
+    assert secret["stringData"]["SRE_TOOLSET_LOKI_KEY"] == "glsa-secret"
+    assert "glsa-secret" not in _render("pod.yaml.j2", "pod", toolset_env=creds)        # values only in the Secret
+    assert _render("pod.yaml.j2", "pod") == _render("pod.yaml.j2", "pod", toolset_env={})   # none: unchanged

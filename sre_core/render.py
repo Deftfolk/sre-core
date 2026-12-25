@@ -20,8 +20,10 @@ Standard library only.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlparse
 
@@ -36,6 +38,15 @@ SAFE_VALUE = re.compile(r"^[A-Za-z0-9._~:/?&=%+@,-]*$")      # a value placed in
 
 class RenderError(ValueError):
     """A refused input; the message names the field, never a value."""
+
+
+def _thaw(v: Any) -> Any:
+    """Plain JSON values from the pack's frozen mapping."""
+    if isinstance(v, (dict, MappingProxyType)):
+        return {k: _thaw(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_thaw(x) for x in v]
+    return v
 
 
 def _port(url: str) -> int:
@@ -112,6 +123,10 @@ def render(pack: Any, pack_dir: Path, eval_url: str | None = None) -> dict[str, 
         raise RenderError("holmes.toolsets: file names must be unique and not core.yaml")
     toolset_files = ["core.yaml", *product]
     v["CUSTOM_TOOLSETS"] = "\n".join(f"  - {CONFIG_DIR}/holmes/toolsets/{f}" for f in toolset_files)
+    bt = {} if eval_url else dict(pack["holmes"].get("builtin_toolsets") or {})   # an eval replays fixtures only
+    v["BUILTIN_TOOLSETS"] = "".join(
+        f"  {name}:\n    enabled: true\n    config: {json.dumps(_thaw(bt[name]['config']), sort_keys=True)}\n"
+        for name in sorted(bt))
     files = {
         "holmes/config.yaml": _fill((TEMPLATES / "holmes" / "config.yaml").read_text(), v, "holmes/config.yaml"),
         "holmes/toolsets/core.yaml": _fill((TEMPLATES / "holmes" / "toolsets" / "core.yaml").read_text(), v, "core.yaml"),

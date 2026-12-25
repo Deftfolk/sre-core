@@ -45,6 +45,10 @@ spec:
           valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-holmes-env, key: HOLMES_API_KEY}}
         - name: SRE_MODEL                 # the model name, kept out of git by products that want it so (model.env)
           valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-holmes-env, key: SRE_MODEL}}
+{% for k in (sre_toolset_env | default({})).keys() %}
+        - name: {{ k }}                   # a read-only credential for a built-in toolset (holmes.builtin_toolsets)
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-holmes-env, key: {{ k }}}}
+{% endfor %}
         - {name: ENABLED_BY_DEFAULT_TOOLSETS, value: ""}
         - {name: ENABLE_TELEMETRY, value: "false"}
         - {name: ROBUSTA_AI, value: "false"}

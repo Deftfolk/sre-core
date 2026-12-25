@@ -165,6 +165,64 @@ def _rel(p: list[str], where: str, v: Any) -> None:
         p.append(f"{where}: a path relative to the pack directory (no /, no ..)")
 
 
+# HolmesGPT built-in toolsets a pack may enable (docs/BUILD-VS-ADOPT.md section 1): network-only data sources that
+# query (their POSTs are search APIs). Read-only rests on the credential each is given, which must be read-only.
+# Not here: kubernetes/*, argocd, helm, docker (CLIs and cluster credentials in the agent), datadog/general (any
+# endpoint), bash, internet, MCP servers.
+BUILTIN_TOOLSETS = frozenset({"grafana/loki", "grafana/tempo", "grafana/dashboards", "elasticsearch/data",
+                              "elasticsearch/cluster", "datadog/logs", "datadog/metrics", "datadog/traces",
+                              "newrelic", "victorialogs"})
+SECRET_KEYS = frozenset({"api_key", "app_key", "password", "bearer_token", "client_key", "username", "additional_headers",
+                         "headers"})
+TOOLSET_ENV = re.compile(r"^\{\{ env\.(SRE_TOOLSET_[A-Z0-9_]{1,40}) \}\}$")
+
+
+def toolset_env(holmes: Any) -> list[str]:
+    """The environment variables a pack's built-in toolsets read their credentials from (sorted, unique)."""
+    out: set[str] = set()
+
+    def walk(v: Any) -> None:
+        if isinstance(v, str):
+            m = TOOLSET_ENV.match(v)
+            if m:
+                out.add(m.group(1))
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+    for spec in ((holmes or {}).get("builtin_toolsets") or {}).values():
+        walk(spec)
+    return sorted(out)
+
+
+def _builtin_toolsets(p: list[str], hm: dict) -> None:
+    bt = hm["builtin_toolsets"]
+    if not isinstance(bt, dict):
+        p.append("holmes.builtin_toolsets: an object {name: {config: {...}}}")
+        return
+    if bt and hm.get("placement") != "pod":
+        p.append("holmes.builtin_toolsets: needs holmes.placement pod (a sandbox has no egress to them yet)")
+    for name, spec in bt.items():
+        where = f"holmes.builtin_toolsets.{name}"
+        if name not in BUILTIN_TOOLSETS:
+            p.append(f"{where}: not a read-only built-in the core allows ({', '.join(sorted(BUILTIN_TOOLSETS))})")
+            continue
+        cfg = _keys(p, where, spec, {"config"}).get("config") if isinstance(spec, dict) else None
+        if not isinstance(cfg, dict) or not cfg:
+            p.append(f"{where}.config: a non-empty object")
+            continue
+        for k, v in cfg.items():
+            if k in SECRET_KEYS:
+                vals = v.values() if isinstance(v, dict) else [v]
+                if not all(isinstance(x, str) and TOOLSET_ENV.match(x) for x in vals):
+                    p.append(f"{where}.config.{k}: a credential, so \"{{{{ env.SRE_TOOLSET_<NAME> }}}}\" (its value is a "
+                             "0600 file of that name in the secrets directory, never the pack)")
+            elif not (isinstance(v, (str, int, float, bool)) or (isinstance(v, dict) and all(
+                    isinstance(x, (str, int, float, bool)) for x in v.values()))):
+                p.append(f"{where}.config.{k}: a string, number, boolean or a flat object of them")
+            elif isinstance(v, str) and ("{{" in v or "\n" in v):
+                p.append(f"{where}.config.{k}: only credentials may reference the environment")
+
+
 def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
     """The sections a runnable product needs (sre-pack/v2): install, integrations, holmes, routing and observer
     extras, budgets, chat, people, actions, eval, sandbox, paths."""
@@ -250,7 +308,10 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         if osh and osh.get("mode") == "external":
             _port(p, "integrations.openshell.gateway_port", osh.get("gateway_port"))
 
-    hm = _keys(p, "holmes", d.get("holmes"), {"placement", "model", "toolsets", "model_list"}, frozenset({"tool_prefix"}))
+    hm = _keys(p, "holmes", d.get("holmes"), {"placement", "model", "toolsets", "model_list"},
+               frozenset({"tool_prefix", "builtin_toolsets"}))
+    if hm and "builtin_toolsets" in hm:
+        _builtin_toolsets(p, hm)
     if hm and "tool_prefix" in hm and not (isinstance(hm["tool_prefix"], str) and re.fullmatch(r"[a-z][a-z0-9]{0,15}", hm["tool_prefix"])):
         p.append("holmes.tool_prefix: lowercase letters and digits (the <prefix>_ps, <prefix>_logs tool names)")
     if hm and hm.get("placement") not in ("pod", "sandbox"):
