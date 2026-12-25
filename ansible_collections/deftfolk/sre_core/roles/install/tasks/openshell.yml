@@ -2,8 +2,8 @@
 # issue #48). Included by main.yml after the data volume exists and before the pod. Idempotent: the k3s pod is
 # recreated only when its spec hash changes; the CLI is fetched only when its pinned archive is missing.
 #
-#   manifests  <state>/openshell/manifests: the pinned Agent Sandbox controller, the signed OpenShell HelmChart,
-#              the HolmesGPT sandbox's volumes (k3s auto-deploys them)
+#   manifests  <state>/openshell/manifests: the pinned Agent Sandbox controller and the signed OpenShell HelmChart
+#              (k3s auto-deploys them)
 #   pod        <install.pod>-openshell (privileged k3s), its own network and data volume, gateway on host loopback
 #   cli        <state>/openshell/os: the pinned CLI behind a wrapper with this product's own config and gateway
 - name: OpenShell pins and paths
@@ -47,12 +47,16 @@
                    'image: ' ~ sre_osh.agent_sandbox.controller_image ~ '\n') }}
     mode: "0644"
 
-- name: The OpenShell HelmChart and the HolmesGPT sandbox's volumes
+- name: The OpenShell HelmChart
   ansible.builtin.template:
-    src: "openshell/{{ item }}.j2"
-    dest: "{{ sre_osh_dir }}/manifests/{{ item }}"
+    src: openshell/helmchart.yaml.j2
+    dest: "{{ sre_osh_dir }}/manifests/helmchart.yaml"
     mode: "0644"
-  loop: [helmchart.yaml, holmes-volumes.yaml]
+
+- name: No HolmesGPT volumes manifest (the config is uploaded into the sandbox; left over from an earlier release)
+  ansible.builtin.file:
+    path: "{{ sre_osh_dir }}/manifests/holmes-volumes.yaml"
+    state: absent
 
 # ── the k3s pod: its own network and volume, recreated only when its spec changes ──
 - name: The OpenShell network and data volume
@@ -63,15 +67,6 @@
       podman volume exists {{ sre_osh_volume }} || { podman volume create {{ sre_osh_volume }} >/dev/null; echo CREATED; }
   register: sre_osh_infra
   changed_when: "'CREATED' in sre_osh_infra.stdout"
-  when: not ansible_check_mode
-
-- name: The incident history the HolmesGPT sandbox reads exists on the agent volume (bridge-owned)
-  ansible.builtin.command:
-    argv: [podman, run, --rm, --network, none, --user, "0", -v, "{{ sre_p.install.volume }}:/data", --entrypoint, sh,
-           "{{ sre_image }}", -c,
-           "[ -d /data/bridge/history ] && exit 0; mkdir -p /data/bridge/history && chown 65534:65534 /data/bridge /data/bridge/history && chmod 700 /data/bridge && echo CREATED"]
-  register: sre_osh_history
-  changed_when: "'CREATED' in sre_osh_history.stdout"
   when: not ansible_check_mode
 
 - name: OpenShell pod spec hash
@@ -211,17 +206,3 @@
   delay: 5
   changed_when: false
   when: not ansible_check_mode
-
-# ── the bridge's trust for HolmesGPT behind the gateway (TLS with the gateway's own CA) ──
-- name: Public roots of the agent image (the bridge still talks to the chat server and GitHub over TLS)
-  ansible.builtin.command:
-    argv: [podman, run, --rm, --network, none, --entrypoint, cat, "{{ sre_image }}", /etc/ssl/certs/ca-certificates.crt]
-  register: sre_osh_public_roots
-  changed_when: false
-  check_mode: false
-
-- name: The bridge's CA bundle (the image's public roots plus the gateway CA)
-  ansible.builtin.set_fact:
-    sre_osh_ca_bundle: "{{ sre_osh_public_roots.stdout ~ '\n' ~ lookup('ansible.builtin.file', sre_osh_dir ~ '/tls/ca.crt') ~ '\n' }}"
-  when: not ansible_check_mode
-

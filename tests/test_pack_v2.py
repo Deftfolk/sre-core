@@ -153,13 +153,20 @@ def test_builtin_toolsets_render_into_holmes_config_but_not_into_an_eval(tmp_pat
     assert render.gate_sha(p, f.parent) != before                    # the model gains tools: the eval must re-run
 
 
-def test_openshell_bundled_mode_and_the_cli_the_observer_and_actuator_share():
+def test_openshell_bundled_or_the_products_own_gateway_and_the_cli_the_observer_and_actuator_share():
     d = _v2()
     assert d["integrations"]["openshell"] == {"mode": "bundled", "gateway_port": 19705} and pack.validate(d) == []
     root = Path(d["namespace"]["state_root"]).expanduser()
     assert pack.openshell_cli(d) == root / "sre" / "openshell" / "os"
+    assert pack.openshell_ca(d) == root / "sre" / "openshell" / "tls" / "ca.crt"
     d["integrations"]["openshell"]["cli"] = "openshell/os"
-    assert any("not with mode bundled" in x for x in pack.validate(d))
+    assert any("not for mode bundled" in x for x in pack.validate(d))
+    d["integrations"]["openshell"] = {"mode": "external", "gateway_port": 18870, "cli": "openshell/os",
+                                      "ca_file": "openshell/tls/ca.crt", "node_container": "openshell-k3s-k3s"}
+    assert pack.validate(d) == []                                       # the product's own gateway: an `sre` workspace
+    assert pack.openshell_cli(d) == root / "openshell/os" and pack.openshell_ca(d) == root / "openshell/tls/ca.crt"
+    d["integrations"]["openshell"].pop("ca_file")
+    assert any("mode external needs cli" in x for x in pack.validate(d))
     d["integrations"]["openshell"] = {"mode": "bundled", "gateway_port": 19705, "host_gateway_ip": "999.1.1.1"}
     assert any("host_gateway_ip" in x for x in pack.validate(d))
 
@@ -169,7 +176,7 @@ def test_openshell_is_mandatory_since_1_0():
     d["holmes"]["placement"] = "pod"
     assert any("holmes.placement: sandbox (OpenShell is mandatory since sre-core 1.0" in x for x in pack.validate(d))
     d = _v2()
-    d["integrations"]["openshell"] = {"mode": "external", "gateway_port": 19705, "cli": "openshell/os"}
+    d["integrations"]["openshell"] = {"mode": "off"}
     assert any("integrations.openshell: {mode: bundled" in x and "MIGRATION-1.0" in x for x in pack.validate(d))
 
 

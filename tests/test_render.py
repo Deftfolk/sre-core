@@ -47,8 +47,11 @@ def _tools(files):
 def test_the_rendered_config_lists_the_core_and_product_toolsets_and_parses():
     files = render.render(*_pack())
     cfg = yaml.safe_load(files["holmes/config.yaml"])
-    assert cfg["model"] == "default" and cfg["custom_toolsets"] == [
-        "/etc/sre-agent/holmes/toolsets/core.yaml", "/etc/sre-agent/holmes/toolsets/deftfolk.yaml"]
+    assert cfg["model"] == "default" and cfg["custom_toolsets"] == [       # where the sandbox receives them (upload)
+        "/sandbox/sre-agent/holmes/toolsets/core.yaml", "/sandbox/sre-agent/holmes/toolsets/deftfolk.yaml"]
+    assert cfg["custom_skill_paths"] == ["/sandbox/sre-agent/skills"]
+    ev = yaml.safe_load(render.render(*_pack(), eval_url="http://host.containers.internal:1")["holmes/config.yaml"])
+    assert ev["custom_toolsets"][0] == "/etc/sre-agent/holmes/toolsets/core.yaml"   # the eval container mounts them
     assert cfg["toolsets"]["prometheus/metrics"]["config"]["prometheus_url"] == "http://host.openshell.internal:19700"
     assert cfg["toolsets"]["bash"] == {"enabled": False}
     for rel, text in files.items():

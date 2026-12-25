@@ -35,7 +35,7 @@
     sre_state: "{{ sre_p.namespace.state_root | expanduser }}/sre"
     sre_config_dir: "{{ sre_p.namespace.state_root | expanduser }}/sre/config"
     sre_chat_host_url: "{{ sre_p.integrations.chat.host_url | default(sre_p.integrations.chat.url) }}"
-    sre_holmes_url: "https://default--holmesgpt--api.openshell.localhost:{{ sre_p.integrations.openshell.gateway_port | default(0) }}"
+    sre_holmes_url: "https://sre--holmesgpt--api.openshell.localhost:{{ sre_p.integrations.openshell.gateway_port | default(0) }}"
     sre_launch_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/Library/LaunchAgents"
     sre_flow_on: "{{ (sre_p.flow | default({})).enabled | default(false) | bool }}"
     sre_flow_venv: "{{ sre_p.namespace.state_root | expanduser }}/sre/flow-venv"
@@ -236,8 +236,9 @@
   changed_when: "'CREATED' in sre_volume.stdout"
   when: not ansible_check_mode
 
-- name: The product's own OpenShell platform (mandatory; integrations.openshell.mode bundled)
+- name: The product's OpenShell gateway, provisioned by the core (integrations.openshell.mode bundled)
   ansible.builtin.include_tasks: openshell.yml
+  when: sre_p.integrations.openshell.mode == 'bundled'
 
 - name: HolmesGPT in the product's OpenShell sandbox (mandatory)
   ansible.builtin.include_tasks: openshell_sandbox.yml

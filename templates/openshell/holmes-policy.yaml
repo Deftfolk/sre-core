@@ -1,7 +1,8 @@
 # sre-core: the HolmesGPT sandbox policy, rendered from the product pack. Deny by default: the model endpoint
 # and the observer come only from their providers (the agent holds placeholders; the supervisor adds the real
 # key or token on those endpoints only). Prometheus and Alertmanager are read with GET (and PromQL POST) only;
-# a product's extra endpoints (pack sandbox.extra_endpoints) are GET/HEAD only. No shell, no write but /tmp.
+# a product's extra endpoints (pack sandbox.extra_endpoints) are GET/HEAD only. No shell. Writable: /tmp, and /sandbox
+# where the core uploads the rendered config (/sandbox/sre-agent) before HolmesGPT starts.
 version: 1
 filesystem_policy:
   include_workdir: true

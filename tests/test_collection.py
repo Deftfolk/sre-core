@@ -50,7 +50,7 @@ def _render(name, placement="sandbox", signer="actuator", flow=None, toolset_env
         sre_p=p, sre_image="ghcr.io/deftfolk/sre-core@sha256:" + "a" * 64, sre_image_core_dir="/opt/sre-core",
         sre_config_dir="/h/.deftfolk/sre/config", sre_state="/h/.deftfolk/sre", sre_secrets_dir="/h/secrets",
         sre_core_dir="/h/sre-core", sre_python="/usr/bin/python3", sre_actuator_mode="dry-run",
-        sre_chat_host_url="http://127.0.0.1:8065", sre_holmes_url="https://default--holmesgpt--api.openshell.localhost:19705",
+        sre_chat_host_url="http://127.0.0.1:8065", sre_holmes_url="https://sre--holmesgpt--api.openshell.localhost:19705",
         sre_spec_sha="x", sre_images=json.loads((ROOT / "images.json").read_text()),
         sre_sec={"holmes_api_key": "h", "observer_token": "o", "actions_hmac_key": "K", "temporal_db_password": "T"},
         sre_flow_venv="/h/.deftfolk/sre/flow-venv", sre_toolset_env=toolset_env or {},
@@ -187,17 +187,16 @@ def _osh(name):
         sre_config_dir="/h/.deftfolk/sre/config", sre_osh_spec_sha="x")
 
 
-def test_the_openshell_pod_is_one_privileged_k3s_on_loopback_with_read_only_agent_data():
+def test_the_openshell_pod_is_one_privileged_k3s_on_loopback_and_mounts_nothing_of_the_agent():
     pod = yaml.safe_load(_osh("k3s.yaml"))
     (c,) = pod["spec"]["containers"]
     pins = json.loads((ROOT / "openshell.json").read_text())
     assert c["image"] == pins["k3s_image"] and "@sha256:" in c["image"] and c["securityContext"] == {"privileged": True}
     assert c["ports"] == [{"containerPort": pins["gateway_node_port"], "hostPort": 19870, "hostIP": "127.0.0.1"}]
     mounts = {m["name"]: m for m in c["volumeMounts"]}
-    assert mounts["config"]["readOnly"] and mounts["agent-data"]["readOnly"] and mounts["manifests"]["readOnly"]
-    vols = {v["name"]: v for v in pod["spec"]["volumes"]}
-    assert vols["agent-data"]["persistentVolumeClaim"]["readOnly"] is True
-    assert not any("podman" in json.dumps(v) and "sock" in json.dumps(v) for v in vols.values())   # never the socket
+    assert set(mounts) == {"data", "manifests", "run", "varrun"} and mounts["manifests"]["readOnly"]   # config: uploaded
+    vols = json.dumps(pod["spec"]["volumes"])
+    assert "sock" not in vols and "/config" not in vols                              # never the socket, never the config
 
 
 def test_the_openshell_chart_uses_exactly_the_pinned_images_with_telemetry_off():
@@ -210,12 +209,13 @@ def test_the_openshell_chart_uses_exactly_the_pinned_images_with_telemetry_off()
     assert values["server"]["telemetryEnabled"] is False and values["service"]["nodePort"] == pins["gateway_node_port"]
 
 
-def test_the_holmes_sandbox_volumes_are_all_read_only():
-    docs = list(yaml.safe_load_all(_osh("holmes-volumes.yaml")))
-    claims = {d["metadata"]["name"]: d for d in docs if d and d["kind"] == "PersistentVolumeClaim"}
-    assert set(claims) == {"holmes-config", "holmes-history"}                     # no writable volume at all
-    assert all(c["spec"]["accessModes"] == ["ReadOnlyMany"] for c in claims.values())
-    assert all(c["metadata"]["labels"]["openshell.ai/sandbox-attachable"] == "true" for c in claims.values())
+def test_the_sandbox_gets_its_config_by_upload_in_the_sre_workspace():
+    tasks = (COLL / "roles" / "install" / "tasks" / "openshell_sandbox.yml").read_text()
+    assert "driver-config-json" not in tasks and "persistent_volume_claim" not in tasks          # no host mounts
+    assert "sandbox upload holmesgpt" in tasks and "/sandbox/sre-agent/.uploaded" in tasks
+    assert tasks.count('environment: "{{ sre_osh_ws }}"') >= 5 and "workspace create --name sre" in tasks
+    script = (ROOT / "templates" / "openshell" / "holmes-start.sh").read_text()
+    assert script.index('until [ -f "$C/.uploaded" ]') < script.index("exec python -u server.py")
 
 
 def _profile(name, base="https://llm.example.com:8443/v1/", am_auth=False):
@@ -264,9 +264,9 @@ def test_a_sandboxed_agent_reaches_holmesgpt_through_the_gateway_with_its_ca():
     pod = yaml.safe_load(_render("pod.yaml.j2", "sandbox", ca=ca))
     cs = {c["name"]: c for c in pod["spec"]["containers"]}
     assert "holmes" not in cs                                                      # HolmesGPT is the sandbox
-    assert pod["spec"]["hostAliases"] == [{"ip": "192.168.127.254", "hostnames": ["default--holmesgpt--api.openshell.localhost"]}]
+    assert pod["spec"]["hostAliases"] == [{"ip": "192.168.127.254", "hostnames": ["sre--holmesgpt--api.openshell.localhost"]}]
     env = {e["name"]: e.get("value") for e in cs["bridge"]["env"]}
-    assert env["SSL_CERT_FILE"] == "/etc/sre-openshell/ca-bundle.pem" and env["HOLMES_URL"].startswith("https://default--holmesgpt--api")
+    assert env["SSL_CERT_FILE"] == "/etc/sre-openshell/ca-bundle.pem" and env["HOLMES_URL"].startswith("https://sre--holmesgpt--api")
     assert {"name": "openshell-ca", "mountPath": "/etc/sre-openshell", "readOnly": True} in cs["bridge"]["volumeMounts"]
     secret = next(d for d in yaml.safe_load_all(_render("secrets.yaml.j2", "sandbox", ca=ca))
                   if d["metadata"]["name"].endswith("-openshell-ca"))

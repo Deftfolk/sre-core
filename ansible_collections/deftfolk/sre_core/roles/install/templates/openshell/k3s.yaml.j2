@@ -1,7 +1,8 @@
 {# The product's own OpenShell platform (integrations.openshell.mode bundled; docs/BUILD-VS-ADOPT.md decision 10).
    One k3s node in one pod: Podman `kube play` cannot host OpenShell's driver, which needs a live Kubernetes API.
-   k3s auto-deploys what the install renders into its manifests directory: the pinned Agent Sandbox controller, the
-   signed OpenShell HelmChart and the HolmesGPT sandbox's volumes. The gateway is published on host loopback only.
+   k3s auto-deploys what the install renders into its manifests directory: the pinned Agent Sandbox controller and the
+   signed OpenShell HelmChart. The gateway is published on host loopback only. No host path of the agent is mounted:
+   the sandbox receives its config by upload.
    Privileged (k3s runs containerd inside it); it holds no product secret but the providers the gateway stores,
    and never the Podman socket. Its own network and data volume; one per product, never shared. #}
 apiVersion: v1
@@ -35,8 +36,6 @@ spec:
       volumeMounts:
         - {name: data, mountPath: /var/lib/rancher/k3s}
         - {name: manifests, mountPath: /var/lib/rancher/k3s/server/manifests/sre, readOnly: true}
-        - {name: config, mountPath: /var/lib/sre/config, readOnly: true}          # the rendered agent config
-        - {name: agent-data, mountPath: /var/lib/sre/agent-data, readOnly: true}  # the bridge's incident history
         - {name: run, mountPath: /run}
         - {name: varrun, mountPath: /var/run}
   volumes:
@@ -44,10 +43,6 @@ spec:
       persistentVolumeClaim: {claimName: {{ sre_osh_volume }}}
     - name: manifests
       hostPath: {path: {{ sre_osh_dir }}/manifests, type: Directory}
-    - name: config
-      hostPath: {path: {{ sre_config_dir }}, type: Directory}
-    - name: agent-data
-      persistentVolumeClaim: {claimName: {{ sre_p.install.volume }}, readOnly: true}
     - name: run
       emptyDir: {medium: Memory}
     - name: varrun

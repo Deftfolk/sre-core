@@ -33,7 +33,8 @@ CORE = Path(__file__).resolve().parent.parent
 TEMPLATES = CORE / "templates"
 SKILLS = CORE / "skills"
 PROMPTS = CORE / "templates" / "prompts"
-CONFIG_DIR = "/etc/sre-agent"                    # where the pod/sandbox mounts the rendered files
+CONFIG_DIR = "/etc/sre-agent"                    # where a container mounts the rendered files (the eval's HolmesGPT)
+SANDBOX_DIR = "/sandbox/sre-agent"               # where the sandboxed HolmesGPT receives them (openshell sandbox upload)
 EVAL_FLOOR = 0.8
 SAFE_VALUE = re.compile(r"^[A-Za-z0-9._~:/?&=%+@,-]*$")      # a value placed in YAML: one plain scalar
 
@@ -77,7 +78,7 @@ def values(pack: Any, eval_url: str | None = None) -> dict[str, str]:
         "MODEL": hm["model"],
         "TOOL_PREFIX": hm.get("tool_prefix", "sre"),
         "METRIC_PREFIX": pack["namespace"].get("metric_prefix", "sre"),
-        "SKILLS_DIR": f"{CONFIG_DIR}/skills",
+        "SKILLS_DIR": f"{SANDBOX_DIR if sandboxed else CONFIG_DIR}/skills",
         # a sandbox reaches bundled monitoring on the host (its loopback ports, through the gateway's host alias) and
         # external monitoring where the pack says it is
         "PROMETHEUS_URL": (f"http://{host}:{_port(prom)}" if sandboxed and it["prometheus"]["mode"] == "bundled"
@@ -206,7 +207,8 @@ def render(pack: Any, pack_dir: Path, eval_url: str | None = None) -> dict[str, 
     if "core.yaml" in product or len(set(product)) != len(product):
         raise RenderError("holmes.toolsets: file names must be unique and not core.yaml")
     toolset_files = ["core.yaml", *product]
-    v["CUSTOM_TOOLSETS"] = "\n".join(f"  - {CONFIG_DIR}/holmes/toolsets/{f}" for f in toolset_files)
+    base = SANDBOX_DIR if (pack["holmes"]["placement"] == "sandbox" and not eval_url) else CONFIG_DIR
+    v["CUSTOM_TOOLSETS"] = "\n".join(f"  - {base}/holmes/toolsets/{f}" for f in toolset_files)
     bt = {} if eval_url else dict(pack["holmes"].get("builtin_toolsets") or {})   # an eval replays fixtures only
     v["BUILTIN_TOOLSETS"] = "".join(
         f"  {name}:\n    enabled: true\n    config: {json.dumps(_thaw(bt[name]['config']), sort_keys=True)}\n"

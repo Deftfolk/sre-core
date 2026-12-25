@@ -177,6 +177,18 @@ SECRET_KEYS = frozenset({"api_key", "app_key", "password", "bearer_token", "clie
 TOOLSET_ENV = re.compile(r"^\{\{ env\.(SRE_TOOLSET_[A-Z0-9_]{1,40}) \}\}$")
 
 
+SRE_WORKSPACE = "sre"          # the OpenShell workspace the SRE agent's sandbox, providers and profiles live in
+
+
+def openshell_ca(pack: Any, state_root: Path | None = None) -> Path | None:
+    """The product gateway's CA (mode bundled: the bundle the core installs; external: the pack's ca_file)."""
+    osh = (pack.get("integrations") or {}).get("openshell") or {}
+    root = state_root or Path(pack["namespace"]["state_root"]).expanduser()
+    if osh.get("mode") == "bundled":
+        return root / "sre" / "openshell" / "tls" / "ca.crt"
+    return root / osh["ca_file"] if osh.get("ca_file") else None
+
+
 def openshell_cli(pack: Any, state_root: Path | None = None) -> Path | None:
     """The product's OpenShell CLI wrapper: the one the core installs (mode bundled: <state_root>/sre/openshell/os),
     else the pack's integrations.openshell.cli (relative to the state root), else None."""
@@ -320,16 +332,24 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
             p.append("integrations.github.enabled: true or false")
     if it and "openshell" in it:
         osh = _keys(p, "integrations.openshell", it["openshell"], {"mode"},
-                    frozenset({"gateway_port", "cli", "host_gateway_ip"}))
-        if osh and "cli" in osh:
-            _rel(p, "integrations.openshell.cli", osh["cli"])
+                    frozenset({"gateway_port", "cli", "host_gateway_ip", "ca_file", "node_container"}))
+        for k in ("cli", "ca_file"):
+            if osh and k in osh:
+                _rel(p, f"integrations.openshell.{k}", osh[k])
+        if osh and osh.get("mode") == "external" and not ("cli" in osh and "ca_file" in osh):
+            p.append("integrations.openshell: mode external needs cli (the product's CLI wrapper for its gateway) and "
+                     "ca_file (the gateway's CA), both relative to the state root")
+        if osh and "node_container" in osh and not (isinstance(osh["node_container"], str)
+                                                    and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", osh["node_container"])):
+            p.append("integrations.openshell.node_container: the Podman container running the gateway's k3s node")
         if osh and osh.get("mode") not in ("off", "external", "bundled"):
             p.append("integrations.openshell.mode: off, bundled (the core provisions this product's gateway) or "
                      "external (a gateway the product already runs)")
         if osh and osh.get("mode") in ("external", "bundled"):
             _port(p, "integrations.openshell.gateway_port", osh.get("gateway_port"))
-        if osh and osh.get("mode") == "bundled" and "cli" in osh:
-            p.append("integrations.openshell.cli: not with mode bundled (the core installs the pinned CLI)")
+        if osh and osh.get("mode") == "bundled" and ({"cli", "ca_file", "node_container"} & set(osh)):
+            p.append("integrations.openshell: cli, ca_file and node_container are not for mode bundled (the core "
+                     "provisions the gateway and installs the pinned CLI)")
         if osh and "host_gateway_ip" in osh and not (isinstance(osh["host_gateway_ip"], str) and re.fullmatch(
                 r"(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)", osh["host_gateway_ip"])):
             p.append("integrations.openshell.host_gateway_ip: an IPv4 address (the host as sandboxes reach it)")
@@ -344,9 +364,10 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
     # its product's own sandbox on the gateway the core provisions. Migration: docs/MIGRATION-1.0.md.
     if hm and hm.get("placement") != "sandbox":
         p.append("holmes.placement: sandbox (OpenShell is mandatory since sre-core 1.0: see docs/MIGRATION-1.0.md)")
-    if hm and (it or {}).get("openshell", {}).get("mode") != "bundled":
-        p.append("integrations.openshell: {mode: bundled, gateway_port: <host loopback port>} (the core provisions "
-                 "this product's own gateway since sre-core 1.0: see docs/MIGRATION-1.0.md)")
+    if hm and (it or {}).get("openshell", {}).get("mode") not in ("bundled", "external"):
+        p.append("integrations.openshell: {mode: bundled, gateway_port} (the core provisions the product's gateway) or "
+                 "{mode: external, gateway_port, cli, ca_file} (the product's own gateway) since sre-core 1.0: see "
+                 "docs/MIGRATION-1.0.md")
     if hm and not (isinstance(hm.get("model"), str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,100}", hm["model"])):
         p.append("holmes.model: a model_list key")
     if hm:

@@ -23,7 +23,7 @@ spec:
 {% if sre_via_gateway %}
   hostAliases:                                # the gateway's service hostname -> the host, where the gateway listens
     - ip: "{{ sre_p.integrations.openshell.host_gateway_ip | default(sre_osh.host_gateway_ip) }}"
-      hostnames: [default--holmesgpt--api.openshell.localhost]
+      hostnames: [sre--holmesgpt--api.openshell.localhost]
 {% endif %}
   initContainers:
     - name: layout
