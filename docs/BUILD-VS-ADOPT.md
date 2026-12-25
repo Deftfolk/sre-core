@@ -1,8 +1,8 @@
 # Build vs adopt: which parts of sre-core should be off-the-shelf
 
-Written 2026-12-24, after the owner asked to stop writing custom code and reinventing wheels. It is based on four
+Written 2026-12-24, after the owner asked to stop writing custom code and reinventing wheels. It is based on five
 research notes (`docs/research/06-temporal.md`, `07-awx-aap-executor.md`, `08-glue-and-guardrails.md`,
-`09-mattermost.md`). The claims
+`09-mattermost.md`, `10-temporal-deep-read.md`). The claims
 the decision rests on were re-checked against source code or primary pages (marked ✔). This document revises the
 build assumptions in `docs/REMEDIATION-ROADMAP.md`.
 
@@ -17,7 +17,8 @@ build assumptions in `docs/REMEDIATION-ROADMAP.md`.
   - **Red Hat AAP** does the job well, but it's a paid subscription and needs a RHEL VM with 16 GB or more.
   - **Argo Workflows** auto-resumes when an approval times out. **StackStorm** is slow-moving. **Keptn** is archived.
     Robusta's classic runner has no approval workflow.
-  - **Temporal** is an orchestrator, not an executor, and doesn't authenticate approvers by default.
+  - **Temporal** is an orchestrator, not an executor, and doesn't authenticate approvers by default. But it *is* the
+    off-the-shelf answer to the durability machinery around execution (section 4).
 - **No open-source tool approves inside chat with sre-core's guarantees:** bot-authored unedited card, approver by
   account ID, deny wins.
   - HolmesGPT's open-source Slack bot is an open request (#2722 ✔).
@@ -33,7 +34,11 @@ build assumptions in `docs/REMEDIATION-ROADMAP.md`.
     (v2 refuses to start without it).
 - **Recommendation: adopt everywhere except governed execution.** Keep sre-core's actuator and chat approval. It's
   already built and tested, it's what differentiates sre-core from NeuBird, and nothing replaces it. Fix its
-  defects (R0) and retire the custom code around it. Temporal: not now (section 4).
+  defects (R0) and retire the custom code around it.
+- **Temporal as the backbone (revised after reading its docs in depth, section 4).** sre-core's largest body of
+  custom *infrastructure* code is its durability machinery: tick loops, state files, retries, cooldowns, the ledger,
+  the outbox, the run lock, the proposal queue. That is what Temporal replaces, and it's where today's defects are
+  (D1–D4). Recommended, subject to two owner decisions: the `temporalio` dependency, and running Temporal + Postgres.
 - **No AAP.** sre-core already executes with plain `ansible-playbook` (free ansible-core). What AAP adds (approval,
   RBAC, audit, a UI) duplicates the actuator and Mattermost approval, and it costs a subscription plus a RHEL VM.
   Instead, **push guard and execution logic into built-in Ansible features rather than Python** (section 1a), so the
@@ -84,7 +89,7 @@ the core's action playbooks, not new Python:
 
 ## 2. The options
 
-1. **Adopt around the actuator (recommended).** Configure the off-the-shelf pieces in section 1, keep and fix the
+1. **Adopt around the actuator (the fallback if Temporal's conditions in section 4 are declined).** Configure the off-the-shelf pieces in section 1, keep and fix the
    actuator's approval core, and move guard and execution logic into built-in Ansible features (section 1a). No AAP.
    - **Custom code shrinks:** the WebSocket client, the polling loop, budget accounting and redaction in the
      investigation path are retired, and much of the observer goes once products run on Kubernetes.
@@ -100,9 +105,14 @@ the core's action playbooks, not new Python:
      - Concurrency is per template, not per target.
      - The signed card and per-product signature domain disappear.
    - **Process:** this is a contract change, so a major version.
-3. **Temporal-orchestrated.** Temporal runs intake → investigate → approve → act → verify, and AAP or the actuator
-   executes. This swaps about 600–900 lines for workflow code, a chat bridge and workers, plus a stateful cluster.
-   It doesn't reduce custom code now.
+3. **Option 1 with Temporal as the backbone (recommended if the two conditions in section 4 are accepted).**
+   - **The stack:** HolmesGPT investigates, Alertmanager handles intake, Mattermost handles chat and approval,
+     ansible-core executes, and Temporal makes it all durable.
+   - **What Temporal replaces:** the tick loops, state files, ledger mechanics, outbox, run lock and proposal queue.
+     It also covers undo, escalation and paging (sagas and timers), HA (Postgres), and a console (the Web UI).
+   - **What stays custom:** the workflow and activity code, which is the product logic, plus a thin webhook receiver
+     and a thin Mattermost reaction listener.
+   - **Invariants:** all kept, including approval read from the Mattermost server.
 
 ## 3. HolmesGPT integration under option 1
 
@@ -113,25 +123,47 @@ the core's action playbooks, not new Python:
 - **Never give the investigator a token that can approve, launch inner job templates, run ad hoc commands or edit
   templates.**
 
-## 4. Temporal: not now
+## 4. Temporal: the durability backbone (revised)
 
-**Where it fits:** Temporal suits running an incident through its stages, with durable waits, an approval Update
-with timeout-as-deny, one workflow per alert fingerprint, and an auditable history. Sherlocks AI and Traversal run on
-it. No HolmesGPT + Temporal project exists.
+The first pass (`06-temporal.md`) measured Temporal only against the remediation path, and said "adopt later". A
+direct reading of the docs (`10-temporal-deep-read.md`) changes that.
 
-**Why not now:**
-- It doesn't execute actions.
-- Signal identity is client-supplied unless Principal Attribution (preview, off by default) is turned on, so chat
-  approval would still be custom.
-- It adds a stateful cluster and the `temporalio` dependency, which conflicts with the standard-library-only core.
+**What it replaces.** Most of sre-core's custom infrastructure code is durability machinery, and each piece maps to a
+documented Temporal primitive:
 
-**Adopt it when any of these become true:**
-1. Incidents become multi-step and long-running across tools (investigate → approve → act → verify → escalate or
-   undo).
-2. We need durable, resumable investigations or HA (R4.4).
-3. A product is an AAP-on-OpenShift shop. Then use AAP's automation orchestrator, a paid 2.7 add-on that ships a
-   "Temporal Server" image, rather than our own Temporal.
-4. Principal Attribution goes GA and covers Updates.
+| sre-core plumbing | Temporal |
+|---|---|
+| Tick loops (bridge 120 s, actuator 60 s via launchd), health-check slots | Schedules: overlap policy, pause, trigger, backfill |
+| `state.json`, `open.json`, `guards.json`, the outbox | Workflow state, persisted in Postgres |
+| One incident per fingerprint, dedup, cooldowns, retries | Workflow ID = fingerprint (`USE_EXISTING`), timers, retry policies |
+| `started` before acting, `interrupted` after a crash, at most once | Activity events, `maximum_attempts=1` |
+| A proposal queue that loses requests (D3), the run lock | Workflow state; ID uniqueness |
+| Rate limits, loop breaker, per-target concurrency | An entity workflow per action and target |
+| Approval expiry, escalation, paging on guard trips (R1.4), undo (R1.2) | The approval pattern (timeout then escalate), timers, saga compensations |
+| HA and restart survival (R4.4), a console (R4.10) | Postgres persistence and stateless workers; Web UI with OIDC and search attributes |
+
+**What it doesn't replace:**
+- **Executing actions:** ansible-core runs inside an activity.
+- **Approver identity:** Principal Attribution would record the listener's service account, not the human. The
+  decision is still read from the Mattermost server in an activity (invariant 1).
+- **The product logic:** what to investigate, which action, the approval rules.
+
+**An alternative to `frontend_tools`:** the Nexus agent gateway pattern (an MCP server in which each tool call is an
+Update, checked against policy and held for a person) maps onto HolmesGPT, which consumes MCP servers. It's worth
+evaluating later. In the demo, identities travel unsigned.
+
+**Footprint:** Temporal documents a small setup of one `temporal` container running all four services in one process,
+plus Postgres and the Web UI. On a single host that means two more containers in the pod. SQLite and `start-dev` are
+for development only. Temporal Cloud is an alternative.
+
+**Conditions (owner decisions):**
+1. **Allow the `temporalio` SDK** as a dependency of the orchestration layer. `AGENTS.md` currently requires the
+   standard library only in `sre_core/`. One option: keep the rule for the approval check and signing code.
+2. **Run Temporal + Postgres per product,** with an Authorizer configured (the default allows every request), mTLS,
+   backups, and a codec for PII in history. Or use Temporal Cloud.
+
+**Rough size:** about 1,500–2,200 lines of plumbing retired for about 600–900 lines of workflow and activity code
+(estimate).
 
 ## 5. Mattermost in detail
 

@@ -14,3 +14,4 @@ These are the research notes behind `docs/REMEDIATION-ROADMAP.md`. They are a sn
 | [07-awx-aap-executor.md](07-awx-aap-executor.md) | AWX/AAP as the governed executor: project status, capabilities mapped to sre-core, HolmesGPT wiring, alternatives |
 | [08-glue-and-guardrails.md](08-glue-and-guardrails.md) | Off-the-shelf tools for redaction, intake, chat, policy, secrets, memory, evals, telemetry, deploy |
 | [09-mattermost.md](09-mattermost.md) | Mattermost as the platform layer: editions in 2026, Playbooks, buttons as approvals, the Agents plugin as HolmesGPT front end |
+| [10-temporal-deep-read.md](10-temporal-deep-read.md) | Temporal read in depth: the durability machinery it replaces in sre-core, AI-agent patterns (approval, entity, Nexus agent gateway), footprint, costs — supersedes 06 |

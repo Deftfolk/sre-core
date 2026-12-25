@@ -1,3 +1,5 @@
+> **Superseded in its recommendation by [`10-temporal-deep-read.md`](10-temporal-deep-read.md).**
+
 > Research note, 2026-12-24. Produced by a research agent for the off-the-shelf rearchitecture (`docs/REMEDIATION-ROADMAP.md`); key claims spot-checked there. Vendor figures are vendor claims unless marked otherwise.
 
 # Temporal for sre-core next to HolmesGPT
