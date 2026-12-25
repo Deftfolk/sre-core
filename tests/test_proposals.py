@@ -94,11 +94,18 @@ def test_investigate_reports_errors_and_refuses_non_proposal_pauses(cat):
     assert proposals.investigate("x", ALERT, cat, "m", other, lambda r: None)["outcome"] == "error"
 
 
-def test_the_queue_keeps_order_drops_the_oldest_and_take_empties_it(tmp_path):
+def test_the_queue_keeps_order_drops_the_oldest_and_only_an_ack_empties_it(tmp_path):
     d = tmp_path / "proposals"
     queue = proposals.queue_to(d)
     for i in range(proposals.MAX_QUEUED + 3):
         queue({"n": i})
     got = proposals.take(d)
     assert len(got) == proposals.MAX_QUEUED and got[0]["n"] == 3 and got[-1]["n"] == proposals.MAX_QUEUED + 2
-    assert proposals.take(d) == []
+    assert all(proposals.QUEUE_ID.match(g["queue_id"]) for g in got)
+    queue({"n": "late"})
+    again = proposals.take(d)                       # never acked (the actuator crashed): every one comes back
+    assert [g["queue_id"] for g in again[:-1]] == [g["queue_id"] for g in got] and again[-1]["n"] == "late"
+    assert proposals.ack(d, [g["queue_id"] for g in again[:5]] + ["../../etc/passwd"]) == 5
+    assert len(proposals.take(d)) == len(again) - 5
+    proposals.ack(d, [g["queue_id"] for g in again])
+    assert proposals.take(d) == [] and not list(d.iterdir())

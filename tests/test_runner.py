@@ -422,3 +422,24 @@ def test_alertmanager_auth_comes_from_the_secrets_directory_and_fails_closed(tmp
 
     r = runner.from_files(pack_dir / "pack.json", secrets, tmp_path / "state", "dry-run", io=AuthIO())
     assert r.firing() == [] and seen == [{"Authorization": "Basic dTpw"}]
+
+
+# ── the proposal queue survives a crash (R0.3, #9) ──────────────────────────────────────────────────────────
+
+def test_intake_acks_only_what_it_recorded_and_a_replay_posts_no_second_card(tmp_path):
+    from sre_core import proposals
+    d = tmp_path / "queue"
+    proposals.queue_to(d)({"action": "restart_container", "target": "searxng", "reason": "x",
+                           "alertname": "SearxngDown", "fingerprint": "abcdef12"})
+    r, _ = _runner(tmp_path, FakeIO())
+    acked = []
+    failing = lambda text, root, props: ""                                    # the chat server is down: no card
+    r.intake(proposals.take(d), failing, acked.extend)
+    assert acked == [] and len(proposals.take(d)) == 1                         # still queued, comes back
+    chat = ChatServer(FakeIO())
+    r.intake(proposals.take(d), chat.post, lambda ids: (acked.extend(ids), proposals.ack(d, ids)))
+    assert len(chat.posts) == 1 and len(acked) == 1 and proposals.take(d) == []
+    qid = acked[0]
+    replay = [{"action": "restart_container", "target": "searxng", "queue_id": qid}]   # crash before the ack landed
+    r.intake(replay, chat.post, acked.extend)
+    assert len(chat.posts) == 1 and acked == [qid, qid]

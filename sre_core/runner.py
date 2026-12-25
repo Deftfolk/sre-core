@@ -235,12 +235,21 @@ class Runner:
         except ValueError as exc:
             raise engine.LedgerUnreadable(f"{self.state_dir / 'open.json'}: not JSON") from exc
 
-    def intake(self, requests: list[dict[str, Any]], post) -> list[str]:
+    def intake(self, requests: list[dict[str, Any]], post, ack=None) -> list[str]:
         """HolmesGPT's queued proposal requests (from the bridge): re-check, sign (the actuator is the only
         signer), post the card with the actuator's own bot, keep it open for the cycle.
-        post(text, root, props) -> post id; the card carries the pack's proposal prop (the approval check needs it)."""
+        post(text, root, props) -> post id; the card carries the pack's proposal prop (the approval check needs it).
+        ack(queue_ids) is told which requests are recorded (posted or refused), so the bridge's queue drops only
+        those; a request whose card could not be posted stays queued and comes back next cycle. A request seen
+        before (a replay after a crash) is acked without a second card."""
         report, st, now = [], self.open_state(), self.io.now()
+        seen = self.queue_seen()
+        done: list[str] = []
         for req in requests[:20]:
+            qid = str(req.get("queue_id") or "")
+            if qid and qid in seen:
+                done.append(qid)
+                continue
             action, target = str(req.get("action") or ""), str(req.get("target") or "")
             trig = {"kind": "alert", "alertname": str(req.get("alertname") or ""), "fingerprint": str(req.get("fingerprint") or "")}
             try:
@@ -260,6 +269,9 @@ class Runner:
                 engine.audit(self.state_dir, "proposal-refused", {"action": action, "params": {"target": target}},
                              str(exc), at=now)
                 report.append(f"proposal {action} {target}: refused — {exc}")
+                if qid:
+                    seen.append(qid)
+                    done.append(qid)
                 continue
             post_id = post(card_message(p, self.cc.describe, self.cc.approve_emoji), "",
                            {self.pack["chat"]["proposal_prop"]: p["id"]})
@@ -269,8 +281,25 @@ class Runner:
             st[p["id"]] = {"proposal": p, "post_id": post_id}
             engine.audit(self.state_dir, "proposed", p, f"card {post_id}", at=now)
             report.append(f"proposal {p['id']}: posted")
+            if qid:
+                seen.append(qid)
+                done.append(qid)
+            save(self.state_dir / "open.json", st)
+            save(self.state_dir / "queue_seen.json", {"ids": seen[-500:]})
         save(self.state_dir / "open.json", st)
+        save(self.state_dir / "queue_seen.json", {"ids": seen[-500:]})
+        if ack and done:
+            ack(done)
         return report
+
+    def queue_seen(self) -> list[str]:
+        """The bridge queue IDs already recorded (posted or refused), newest last."""
+        try:
+            return [str(x) for x in json.loads((self.state_dir / "queue_seen.json").read_text()).get("ids", [])]
+        except FileNotFoundError:
+            return []
+        except ValueError as exc:
+            raise engine.LedgerUnreadable(f"{self.state_dir / 'queue_seen.json'}: not JSON") from exc
 
     def cycle(self, bridge, mm) -> list[str]:
         report = engine.cycle(self.io, bridge=bridge, gates=None, cfg=self.cfg, key=self.key, state_dir=self.state_dir,

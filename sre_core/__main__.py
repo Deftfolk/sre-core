@@ -48,7 +48,11 @@ def main(argv: list[str] | None = None) -> int:
                 queued = json.loads((take.stdout or "[]").strip().splitlines()[-1]) if take.returncode == 0 else []
             except (ValueError, IndexError):
                 queued = []
-            report += r.intake([q for q in queued if isinstance(q, dict)], post)
+            def ack(ids: list[str]) -> None:
+                r.io.run(["podman", "exec", args.bridge_container, "python", args.bridge_script, "--proposals-ack", *ids],
+                         timeout=60)
+
+            report += r.intake([q for q in queued if isinstance(q, dict)], post, ack)
             bridge = runner.LocalBridge(r, post)
         else:
             bridge = engine.Bridge(r.io, args.bridge_container, args.bridge_script)

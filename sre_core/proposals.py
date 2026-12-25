@@ -199,15 +199,39 @@ def queue_to(directory: Path) -> Callable[[dict], None]:
     return queue
 
 
+QUEUE_ID = re.compile(r"^\d{20}-[0-9a-f]{8}$")
+
+
 def take(directory: Path) -> list[dict]:
-    """Every queued request, removed as it is read (the actuator re-checks each)."""
+    """Every queued request, each with its `queue_id`. A request is marked taken (renamed `.taken`), not removed:
+    it goes only when the actuator acks it after recording it (ack()), so a crash in between loses nothing; a taken
+    request that was never acked is returned again, oldest first."""
     out = []
-    for p in sorted(directory.glob("*.json")) if directory.is_dir() else []:
+    if not directory.is_dir():
+        return out
+    for p in sorted(directory.glob("*.json.taken")) + sorted(directory.glob("*.json")):
+        qid = p.name.split(".json", 1)[0]
+        if not QUEUE_ID.match(qid):
+            continue
         try:
             data = json.loads(p.read_text())
         except (OSError, ValueError):
-            data = None
-        p.unlink(missing_ok=True)
+            p.unlink(missing_ok=True)                 # unreadable: nothing to replay
+            continue
+        if p.suffix == ".json":
+            os.replace(p, directory / f"{qid}.json.taken")
         if isinstance(data, dict):
-            out.append(data)
+            out.append({**data, "queue_id": qid})
     return out
+
+
+def ack(directory: Path, ids: list[str]) -> int:
+    """Remove the taken requests the actuator has recorded (a card posted, or a refusal audited)."""
+    n = 0
+    for qid in ids:
+        if QUEUE_ID.match(str(qid)):
+            f = directory / f"{qid}.json.taken"
+            if f.exists():
+                f.unlink()
+                n += 1
+    return n

@@ -296,7 +296,9 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--actions-outcome", action="store_const", const="outcome", dest="actions",
                       help="Step 8: record + post the actuator's outcome (JSON on stdin)")
     mode.add_argument("--proposals-take", action="store_true",
-                      help="print and remove the queued HolmesGPT proposal requests (JSON; the actuator signs them)")
+                      help="print the queued HolmesGPT proposal requests and mark them taken (JSON; the actuator signs them)")
+    mode.add_argument("--proposals-ack", nargs="+", metavar="QUEUE_ID",
+                      help="remove taken requests the actuator has recorded")
     ap.add_argument("--dry-run", action="store_true", help="no GitHub writes (health: print the answer)")
     args = ap.parse_args(argv)
     if args.loop:
@@ -304,6 +306,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.proposals_take:
         from .. import proposals
         print(json.dumps(proposals.take(cfg.DATA_DIR / cfg.PROPOSAL_QUEUE), sort_keys=True))
+        return 0
+    if args.proposals_ack:
+        from .. import proposals
+        print(json.dumps({"acked": proposals.ack(cfg.DATA_DIR / cfg.PROPOSAL_QUEUE, args.proposals_ack)}))
         return 0
     if args.actions:
         return approvals.actions_cli(args.actions)
