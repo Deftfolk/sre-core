@@ -130,8 +130,8 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, readOnlyRootFilesystem: true,
                         allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
       resources: {limits: {memory: 1Gi, cpu: "1"}}
-      livenessProbe:
-        httpGet: {path: /-/healthy, port: 9090}
+      livenessProbe:                          # Podman runs an httpGet probe as curl in the container; this image has only wget
+        exec: {command: [wget, -q, -T, "5", -O, /dev/null, "http://127.0.0.1:9090/-/healthy"]}
         initialDelaySeconds: 30
         periodSeconds: 60
       volumeMounts:
@@ -148,8 +148,8 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, readOnlyRootFilesystem: true,
                         allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
       resources: {limits: {memory: 256Mi, cpu: "500m"}}
-      livenessProbe:
-        httpGet: {path: /-/healthy, port: 9093}
+      livenessProbe:                          # Podman runs an httpGet probe as curl in the container; this image has only wget
+        exec: {command: [wget, -q, -T, "5", -O, /dev/null, "http://127.0.0.1:9093/-/healthy"]}
         initialDelaySeconds: 30
         periodSeconds: 60
       volumeMounts:
