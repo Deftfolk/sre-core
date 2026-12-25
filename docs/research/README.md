@@ -13,3 +13,4 @@ These are the research notes behind `docs/REMEDIATION-ROADMAP.md`. They are a sn
 | [06-temporal.md](06-temporal.md) | Temporal for SRE/AIOps alongside HolmesGPT: what it would replace, AAP's Temporal-based orchestrator, recommendation |
 | [07-awx-aap-executor.md](07-awx-aap-executor.md) | AWX/AAP as the governed executor: project status, capabilities mapped to sre-core, HolmesGPT wiring, alternatives |
 | [08-glue-and-guardrails.md](08-glue-and-guardrails.md) | Off-the-shelf tools for redaction, intake, chat, policy, secrets, memory, evals, telemetry, deploy |
+| [09-mattermost.md](09-mattermost.md) | Mattermost as the platform layer: editions in 2026, Playbooks, buttons as approvals, the Agents plugin as HolmesGPT front end |

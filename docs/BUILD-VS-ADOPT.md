@@ -1,7 +1,8 @@
 # Build vs adopt: which parts of sre-core should be off-the-shelf
 
-Written 2026-12-24, after the owner asked to stop writing custom code and reinventing wheels. It is based on three
-research notes (`docs/research/06-temporal.md`, `07-awx-aap-executor.md`, `08-glue-and-guardrails.md`). The claims
+Written 2026-12-24, after the owner asked to stop writing custom code and reinventing wheels. It is based on four
+research notes (`docs/research/06-temporal.md`, `07-awx-aap-executor.md`, `08-glue-and-guardrails.md`,
+`09-mattermost.md`). The claims
 the decision rests on were re-checked against source code or primary pages (marked ✔). This document revises the
 build assumptions in `docs/REMEDIATION-ROADMAP.md`.
 
@@ -18,8 +19,18 @@ build assumptions in `docs/REMEDIATION-ROADMAP.md`.
     Robusta's classic runner has no approval workflow.
   - **Temporal** is an orchestrator, not an executor, and doesn't authenticate approvers by default.
 - **No open-source tool approves inside chat with sre-core's guarantees:** bot-authored unedited card, approver by
-  account ID, deny wins. HolmesGPT's open-source Slack bot is an open request (#2722 ✔). Mattermost Agents approves
-  by the conversation's initiator, and remote tools need its Enterprise licence.
+  account ID, deny wins.
+  - HolmesGPT's open-source Slack bot is an open request (#2722 ✔).
+  - Mattermost's own tools don't fit either. The Agents plugin lets only the original requester act on a tool call
+    (`ErrNotRequester` ✔). Interactive buttons reach an external URL unsigned. A click also isn't stored in
+    Mattermost the way a reaction is, so the actuator couldn't read the decision from the chat server. Removing the
+    buttons after a click marks the card as edited ✔. **Keep reactions.**
+- **Mattermost can replace chat and incident code, but mostly on a paid edition** (section 5):
+  - Alertmanager's `mattermost_config` replaces the paging posts.
+  - The Agents plugin, behind a small adapter to HolmesGPT, replaces the WebSocket client and most of the
+    conversation code. On the free Team Edition it works in direct messages only; channels need Professional.
+  - Playbooks replaces the GitHub incident records and fills the timeline gap. It needs Professional or higher ✔
+    (v2 refuses to start without it).
 - **Recommendation: adopt everywhere except governed execution.** Keep sre-core's actuator and chat approval. It's
   already built and tested, it's what differentiates sre-core from NeuBird, and nothing replaces it. Fix its
   defects (R0), and add AAP as an optional executor backend for enterprises. Retire the custom code around it.
@@ -36,15 +47,15 @@ build assumptions in `docs/REMEDIATION-ROADMAP.md`.
 | Agent tracing | Bridge counters | **Adopt** | HolmesGPT OTel → Langfuse | None |
 | Alert grouping, dedup, inhibition | Bridge polling plus per-fingerprint state | **Adopt** | Alertmanager `group_by`, inhibition, routes | — |
 | Alert intake (webhook → investigation) | Bridge polling loop | **Keep, slimmed** | Not in HolmesGPT: it only pulls, and Operator alert triggers are "planned". `holmes-alert-bridge` (Apache-2.0) is single-vendor and unverified. | A small webhook → `/api/chat` receiver (~200–400 lines), replacing the polling loop |
-| Notifications to chat and paging | Bridge webhook posts, critical relay | **Adopt** | Alertmanager `mattermost_config` / `slack_config` / `msteams_config`; HolmesGPT Operator destinations | None for one-way posts |
-| Interactive Q&A in chat | Bridge conversations + hand-rolled WebSocket | **Keep for now** | No open-source HolmesGPT bot exists (#2722) | The chat adapter. Revisit if upstream ships a bot. |
-| Approval in chat bound to identity | `actuator.py` approval check, signed cards | **Keep** (differentiator) | Nothing open source meets it | Existing code (R0 fixes) |
+| Notifications to chat and paging | Bridge webhook posts, critical relay (`paging.py`) | **Adopt** | Alertmanager `mattermost_config` / `slack_config` / `msteams_config`; HolmesGPT Operator destinations; Mattermost message priority and acknowledgement (Entry and above) | None for one-way posts |
+| Interactive Q&A in chat | Bridge conversations + hand-rolled WebSocket (`conversations.py`, `websocket.py`, `slash.py`) | **Adopt** on Mattermost | The Mattermost Agents plugin with an `openaicompatible` service pointed at a shim in front of HolmesGPT's `/api/chat`, with the agent's tools turned off. On Team Edition this works in direct messages only; channels need Professional. No open-source HolmesGPT Slack bot exists (#2722). | A shim of ~150–300 lines (chat-completions in, `/api/chat` behind; kill switch, rate limit, one run at a time). Replaces ~750 lines. |
+| Approval in chat bound to identity | `actuator.py` approval check, signed cards | **Keep** (differentiator) | Nothing open source meets it. Mattermost buttons are unsigned to external URLs, leave no record on the server, and editing them out marks the card edited ✔. Agents tool approval accepts only the requester ✔. | Existing code (R0 fixes) |
 | Governed execution: catalog, guards, at most once, ledger | Actuator, runner, guards, executors | **Keep, and add AAP as a backend** | AAP for enterprises: approval nodes (a timeout fails, never approves ✔), RBAC/SSO, surveys, check mode, Vault OIDC | Existing code (R0 fixes) plus an AAP executor: launch a job template, read its result |
 | Policy at the target | Catalog + plugins | **Adopt** at the target | Kyverno `ValidatingPolicy` / native `ValidatingAdmissionPolicy` for Kubernetes; AAP OPA policies for hosts | Policies (config) |
 | Secrets | 0600 files | **Adopt** when on Kubernetes | OpenBao (MPL-2.0) + External Secrets Operator | None |
 | Eval gate | `evals.py`, `eval_runner.py` | **Keep for now** | HolmesGPT's harness needs a source checkout and an OpenAI/Azure judge. promptfoo could drive `/api/chat`. | Existing code. Revisit with a promptfoo port only if it removes code. |
 | Deploy | Ansible + launchd + Podman on macOS | **Adopt on Kubernetes**, keep the macOS path while products need it | HolmesGPT Helm chart, kube-prometheus-stack, LiteLLM/Presidio charts | Values files instead of roles |
-| Incident platform: timeline, postmortems | GitHub issues | Defer | Grafana OnCall OSS and Dispatch are archived. Keep is MIT core, Elastic-owned and slowing. | — |
+| Incident records, timeline, postmortems | GitHub issues (`incident.py`, `github.py`) | **Adopt on Mattermost Professional or higher**, else keep | Mattermost Playbooks: runs over REST, status updates, timeline, retrospectives. It has no inbound alert trigger or idempotency key. Grafana OnCall OSS and Dispatch are archived. | The fingerprint → run mapping (~250 lines) plus a Playbooks client (~80); HolmesGPT drafts the retrospective text |
 
 ## 2. The options
 
@@ -97,7 +108,40 @@ it. No HolmesGPT + Temporal project exists.
    "Temporal Server" image, rather than our own Temporal.
 4. Principal Attribution goes GA and covers Updates.
 
-## 5. What changes in the roadmap and issues if option 1 is chosen
+## 5. Mattermost in detail
+
+Based on `docs/research/09-mattermost.md`. Mattermost server v12.2.1, Playbooks v2.13.0, Agents v2.16.0.
+
+**Editions:**
+
+| | Team Edition | Entry | Professional | Enterprise |
+|---|---|---|---|---|
+| Cost | Free, open source, under 250 users, no SSO | Free, commercial licence; caps of 5 runs and 250 agent queries a month, 10,000 messages of history, under 50 users; community support only | Paid | Paid |
+| Playbooks | None (ended in v11) | Capped | Yes | Yes, plus stats and private playbooks |
+| Agents | Direct messages only | Capped | In channels, access controls | Remote MCP, tool policies |
+
+Entry's caps rule it out for alert-driven use. Using Playbooks and Agents in channels means Professional. List
+prices weren't checked.
+
+**Verdicts for each module:**
+
+| Module | Mattermost feature | Edition | Verdict | Custom left |
+|---|---|---|---|---|
+| `paging.py` (134) | Alertmanager `mattermost_config`, message priority | Any | Replace | ~0–40 |
+| `websocket.py` (122) | Agents plugin | Team (DMs) or Professional | Replace | 0 |
+| `conversations.py` (490) | Agents plugin + shim | Professional for channels | Partly | ~150–300 shim, plus ~60 for the reaction listener |
+| `slash.py` (136) | Agents chat; checklist slash commands | — | Partly | 0–136 |
+| `github.py` (220) | Playbooks REST | Professional or higher | Replace, or keep on Team Edition | ~80 |
+| `incident.py` (330) | Playbooks runs, timeline, retrospective | Professional or higher | Partly | ~250 |
+| Actuator approval, `cards.py`, `approvals.py` | None suitable | — | Keep | ~720 |
+| `chatops.py` (156) | — | — | Keep, add playbook setup | ~180 |
+
+**Net effect:** about 35–45% less Mattermost-related code (estimate). The approval invariant is unchanged.
+
+**Webhook posts:** these can be told apart from bot posts reliably (`from_webhook` is set by the server and stripped
+from API posts). The exception is Shared Channels.
+
+## 6. What changes in the roadmap and issues if option 1 is chosen
 
 - **R0 stays as is:** fixes to code we keep.
 - **R1 stays,** unless AUTO-NOTIFY is dropped (an open owner decision).
@@ -115,6 +159,9 @@ it. No HolmesGPT + Temporal project exists.
   - R4.8 becomes OpenBao + ESO.
   - R4.6 becomes Kyverno / AAP OPA.
   - R4.3 becomes the HolmesGPT Helm chart.
-  - R4.1 (Slack/Teams) stays custom until upstream ships an open-source bot.
-- **Retire:** the bridge's hand-rolled WebSocket, the polling loop and the budget accounting, as each replacement
-  lands.
+  - R4.1 (chat): on Mattermost, the Agents plugin plus a HolmesGPT shim. Slack and Teams stay custom until upstream
+    ships an open-source bot.
+- **R3 and Mattermost:** if the edition is Professional or higher, the incident records move to Playbooks (timeline,
+  retrospectives). Otherwise they stay as GitHub issues.
+- **Retire:** the bridge's hand-rolled WebSocket, `paging.py`, the polling loop and the budget accounting, as each
+  replacement lands.
