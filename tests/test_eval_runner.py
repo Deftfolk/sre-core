@@ -256,6 +256,10 @@ def test_holmes_errors_fail_the_case_and_the_exit_code_follows_the_floor(pack_di
 def test_a_wrong_answer_exits_1_and_names_why(pack_dir, tmp_path):
     w = World(answer="wrong")
     assert _run(pack_dir, w, out=tmp_path / "r.json") == 1
+    answers = json.loads((tmp_path / "r.answers.json").read_text())
+    assert answers and all(x["answer"] and x["why"] and "tools" in x for c in answers for x in c["results"])
+    assert stat.S_IMODE((tmp_path / "r.answers.json").stat().st_mode) == 0o600
+    assert "answer" not in json.dumps(json.loads((tmp_path / "r.json").read_text()))   # the signed result stays small
     res = json.loads((tmp_path / "r.json").read_text())
     assert res["failures"]["core-container-oom"] == ["root cause not asserted"]
     assert any(line.startswith("FAIL core-container-oom (0/3)") for line in w.lines)
