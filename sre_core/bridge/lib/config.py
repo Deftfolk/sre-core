@@ -52,6 +52,14 @@ _IT = PACK["integrations"] if _V2 else {}
 _CARDS = None
 
 
+def proposals_on() -> bool:
+    """HolmesGPT proposes through frontend tools and the actuator signs (pack actions.signer: actuator)."""
+    return bool(_V2 and PACK["actions"]["signer"] == "actuator")
+
+
+PROPOSAL_QUEUE = "proposals"           # under DATA_DIR: requests the actuator takes (--proposals-take)
+
+
 def cards():
     """The product's actions (pack catalog.json), loaded on first use."""
     global _CARDS

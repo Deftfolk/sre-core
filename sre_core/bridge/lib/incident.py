@@ -296,7 +296,7 @@ def incidents(gh: github.GitHub, *, dry_run: bool, state_path: Path, fetch=fetch
         common.log(f"investigate {fp} {alert['labels'].get('alertname')} (attempt {inv['attempts']})")
         prompt = pr.incident_prompt(alert)
         taken.append(("investigate", fp))
-        run = holmes(prompt)
+        run = llm.run_holmes_proposing(prompt, alert) if holmes is llm.run_holmes and cfg.proposals_on() else holmes(prompt)
         runs += 1
         telemetry.METRICS.investigation("incident", run)
         run["record_path"] = store.record_rel(store.record("incident", f"{alert['labels'].get('alertname')}-{fp}", prompt, run))

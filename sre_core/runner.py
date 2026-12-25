@@ -219,11 +219,85 @@ class Runner:
         self.save_guard_state(st)
         return report
 
+    def open_state(self) -> dict[str, Any]:
+        try:
+            return json.loads((self.state_dir / "open.json").read_text())
+        except FileNotFoundError:
+            return {}
+        except ValueError as exc:
+            raise engine.LedgerUnreadable(f"{self.state_dir / 'open.json'}: not JSON") from exc
+
+    def intake(self, requests: list[dict[str, Any]], post) -> list[str]:
+        """HolmesGPT's queued proposal requests (from the bridge): re-check, sign (the actuator is the only
+        signer), post the card with the actuator's own bot, keep it open for the cycle.
+        post(text, root, props) -> post id; the card carries the pack's proposal prop (the approval check needs it)."""
+        report, st, now = [], self.open_state(), self.io.now()
+        for req in requests[:20]:
+            action, target = str(req.get("action") or ""), str(req.get("target") or "")
+            trig = {"kind": "alert", "alertname": str(req.get("alertname") or ""), "fingerprint": str(req.get("fingerprint") or "")}
+            try:
+                level = self.catalog.level(action, target)
+                if level not in guards.CEILING_LEVELS:
+                    raise cards.PolicyError(f"{action} on {target} is not approvable")
+                why = guards.breaker(self.guard_state(), action, target) or \
+                    guards.rate_limited(self.records(), action, target, now, self.limits)
+                if why:
+                    raise cards.PolicyError(why)
+                p = cards.new_proposal(self.key, self.signer, self.cc, action, {"target": target},
+                                       str(req.get("reason") or ""), None, cards.HOST_REQUESTER, now, TTL_MINUTES,
+                                       level=level, trigger=trig)
+            except cards.PolicyError as exc:
+                engine.audit(self.state_dir, "proposal-refused", {"action": action, "params": {"target": target}},
+                             str(exc), at=now)
+                report.append(f"proposal {action} {target}: refused — {exc}")
+                continue
+            post_id = post(card_message(p, self.cc.describe, self.cc.approve_emoji), "",
+                           {self.pack["chat"]["proposal_prop"]: p["id"]})
+            if not engine.MM_ID.match(str(post_id or "")):
+                report.append(f"proposal {p['id']}: not posted (no card, nothing can approve it)")
+                continue
+            st[p["id"]] = {"proposal": p, "post_id": post_id}
+            engine.audit(self.state_dir, "proposed", p, f"card {post_id}", at=now)
+            report.append(f"proposal {p['id']}: posted")
+        save(self.state_dir / "open.json", st)
+        return report
+
     def cycle(self, bridge, mm) -> list[str]:
         report = engine.cycle(self.io, bridge=bridge, gates=None, cfg=self.cfg, key=self.key, state_dir=self.state_dir,
                               mm=mm, check=self.check, executor=self.execute, describe=self.cc.describe,
                               policy_source="catalog.json", save=save)
         return report + self.postconditions(self.io.now())
+
+
+def card_message(p: dict[str, Any], describe, approve_emoji) -> str:
+    """The card an approver reads; its first line and approve instruction are what the approval check verifies."""
+    trig = p.get("trigger") or {}
+    why = f"alert {trig.get('alertname')}" if trig.get("kind") == "alert" else "owner request"
+    return (f":warning: **Action proposed:** {describe(p)}\n"
+            f"Reason: {p.get('reason')}\nTrigger: {why} · level {p.get('level') or 'APPROVE'}\n"
+            f"`{p['id']}` · expires {p['expires_at']}\n"
+            f"**Approvers:** react :{approve_emoji(p['action'])}: to approve or :{cards.DENY_EMOJI}: to deny (a deny wins). "
+            "The actuator re-checks every guard before it runs anything, once.")
+
+
+class LocalBridge:
+    """The actuator's own open proposals (actuator-signed cards), in the engine's bridge shape: export() lists
+    them, outcome() posts the result in the card's thread and retires it."""
+
+    def __init__(self, runner_: "Runner", post) -> None:
+        self.r, self.post = runner_, post
+
+    def export(self) -> list[dict[str, Any]]:
+        return [{"proposal": v["proposal"], "post_id": v["post_id"]} for v in self.r.open_state().values()]
+
+    def outcome(self, o: dict[str, Any]) -> bool:
+        st = self.r.open_state()
+        rec = st.pop(o.get("id"), None)
+        if rec:
+            self.post(f"**{o.get('status')}** (`{o.get('id')}`)\n```\n{str(o.get('detail') or '')[:1500]}\n```",
+                      rec["post_id"], {})
+            save(self.r.state_dir / "open.json", st)
+        return True
 
 
 def save(path: Path, data: dict[str, Any]) -> None:

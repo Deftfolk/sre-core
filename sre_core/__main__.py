@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -29,8 +30,26 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         token = (args.secrets / "chat_token").read_text().strip()
         mm = engine.Mattermost(r.io, token, args.chat_url)
-        bridge = engine.Bridge(r.io, args.bridge_container, args.bridge_script)
-        for line in r.cycle(bridge, mm):
+        report: list[str] = []
+        if r.pack["actions"]["signer"] == "actuator":
+            channel = r.cfg["decisions_channel_id"]
+
+            def post(text: str, root: str, props: dict) -> str:
+                res = r.io.http("POST", f"{args.chat_url.rstrip('/')}/api/v4/posts", token,
+                                {"channel_id": channel, "root_id": root, "message": text, "props": props}) or {}
+                return str(res.get("id") or "")
+
+            take = r.io.run(["podman", "exec", args.bridge_container, "python", args.bridge_script, "--proposals-take"],
+                            timeout=60)
+            try:
+                queued = json.loads((take.stdout or "[]").strip().splitlines()[-1]) if take.returncode == 0 else []
+            except (ValueError, IndexError):
+                queued = []
+            report += r.intake([q for q in queued if isinstance(q, dict)], post)
+            bridge = runner.LocalBridge(r, post)
+        else:
+            bridge = engine.Bridge(r.io, args.bridge_container, args.bridge_script)
+        for line in report + r.cycle(bridge, mm):
             print(line)
     return 0
 

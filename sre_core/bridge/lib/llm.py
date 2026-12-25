@@ -123,3 +123,30 @@ def run_holmes(prompt: str, max_steps: int = 25, history: list[dict[str, str]] |
     return {"result": pr.clean_answer(data.get("analysis") or "") or "_(no answer)_",
             "steps": llm_calls(data, history), "seconds": round(time.monotonic() - started),
             "model": model, "ok": ok > 0, "tools": tools, "tools_ok": ok, "raw": data}
+
+
+def run_holmes_proposing(prompt: str, alert: dict[str, Any]) -> dict[str, Any]:
+    """An alert investigation with the catalog's propose_* tools (pause mode, streamed). Same result shape as
+    run_holmes, plus `proposals`. Requests are queued for the actuator; nothing is signed here."""
+    from ... import proposals
+    started = time.monotonic()
+    model = holmes_model()
+    if not model:
+        return {"result": "_HolmesGPT failed (no model configured); see the bridge log._", "steps": 0, "seconds": 0,
+                "model": "unset", "ok": False, "tools": 0, "tools_ok": 0, "error": True, "proposals": []}
+
+    def send(body: dict[str, Any]):
+        req = urllib.request.Request(f"{cfg.HOLMES_URL}/api/chat", method="POST", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "Accept": "text/event-stream",
+                                              "X-API-Key": cfg.holmes_api_key()})
+        with urllib.request.urlopen(req, timeout=cfg.HOLMES_TIMEOUT) as resp:
+            yield from proposals.sse_events(resp)
+
+    out = proposals.investigate(prompt, alert, cfg.cards().catalog, model, send,
+                                proposals.queue_to(cfg.DATA_DIR / cfg.PROPOSAL_QUEUE),
+                                stops=[(cfg.CONFIG_DIR / "disabled", "the SRE kill switch is on")], clean=pr.clean_answer)
+    error = out["outcome"] == "error"
+    return {"result": out["answer"], "steps": 0, "seconds": round(time.monotonic() - started), "model": model,
+            "ok": out["tools_ok"] > 0, "tools": out["tools"], "tools_ok": out["tools_ok"], "proposals": out["proposals"],
+            **({"error": True} if error else {})}
+

@@ -230,3 +230,61 @@ def test_the_cli_parses_its_arguments():
     from sre_core import __main__ as cli
     with pytest.raises(SystemExit):
         cli.main(["actuator", "--pack", "x"])
+
+
+# ── actuator-only signing: HolmesGPT's queued requests → signed card → approval → once ─────────────────────
+
+class ChatServer:
+    """The actuator posts cards and outcomes with its own bot and reads reactions back."""
+
+    def __init__(self, io):
+        self.posts, self.reactions, self.io = {}, [], io
+
+    def post(self, text, root, props):
+        pid = (chr(ord("a") + len(self.posts)) * 26)
+        self.posts[pid] = {"id": pid, "user_id": BOT, "channel_id": CHANNEL, "root_id": root, "edit_at": 0,
+                           "delete_at": 0, "message": text, "props": props,
+                           "create_at": int((self.io.now() + dt.timedelta(seconds=2)).timestamp() * 1000)}
+        return pid
+
+    def bot_id(self):
+        return BOT
+
+    def get(self, path):
+        if path.endswith("/reactions"):
+            return self.reactions
+        return self.posts.get(path.rsplit("/", 1)[-1])
+
+
+def test_a_queued_holmes_request_becomes_an_actuator_signed_card_and_runs_once_when_approved(tmp_path):
+    fp = "abcdef12"
+    firing = [{"fingerprint": fp, "labels": {"alertname": "SearxngDown"}, "status": {"state": "active"},
+               "startsAt": (NOW - dt.timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")}]
+    io = FakeIO(firing=firing)
+    r, ran = _runner(tmp_path, io)
+    chat = ChatServer(io)
+    report = r.intake([{"action": "restart_container", "target": "searxng", "reason": "exited 137",
+                        "alertname": "SearxngDown", "fingerprint": fp}], chat.post)
+    assert report[0].endswith("posted")
+    (pid, rec), = r.open_state().items()
+    p = rec["proposal"]
+    assert p["level"] == "APPROVE" and p["trigger"]["alertname"] == "SearxngDown" and r.signer.verify_proposal(KEY, p)
+    assert chat.posts[rec["post_id"]]["props"] == {r.pack["chat"]["proposal_prop"]: pid}
+    chat.reactions = [{"post_id": rec["post_id"], "user_id": OWNER, "emoji_name": "white_check_mark", "delete_at": 0,
+                       "create_at": int((io.now() + dt.timedelta(minutes=1)).timestamp() * 1000)}]
+    io.t += dt.timedelta(minutes=2)
+    bridge = runner.LocalBridge(r, chat.post)
+    out = r.cycle(bridge, chat)
+    assert ran == [pid] and "executed" in out[0] and r.open_state() == {}
+    assert any("**executed**" in x["message"] and x["root_id"] == rec["post_id"] for x in chat.posts.values())
+    assert r.cycle(bridge, chat) == [] and ran == [pid]                          # retired: never twice
+
+
+def test_intake_refuses_a_request_a_guard_blocks(tmp_path):
+    r, _ = _runner(tmp_path, FakeIO())
+    st = r.guard_state()
+    st["breakers"]["restart_container/searxng"] = {"at": "x", "why": "looped"}
+    r.save_guard_state(st)
+    report = r.intake([{"action": "restart_container", "target": "searxng", "reason": "x", "alertname": "SearxngDown",
+                        "fingerprint": "abcdef12"}], ChatServer(FakeIO()).post)
+    assert "refused" in report[0] and "loop breaker" in report[0] and r.open_state() == {}

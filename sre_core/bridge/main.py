@@ -94,6 +94,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import fcntl
+import json
 import os
 import sys
 import time
@@ -294,10 +295,16 @@ def main(argv: list[str] | None = None) -> int:
                       help="Step 8: open posted proposals without an outcome, as JSON (for the host ops-actuator)")
     mode.add_argument("--actions-outcome", action="store_const", const="outcome", dest="actions",
                       help="Step 8: record + post the actuator's outcome (JSON on stdin)")
+    mode.add_argument("--proposals-take", action="store_true",
+                      help="print and remove the queued HolmesGPT proposal requests (JSON; the actuator signs them)")
     ap.add_argument("--dry-run", action="store_true", help="no GitHub writes (health: print the answer)")
     args = ap.parse_args(argv)
     if args.loop:
         return loop()
+    if args.proposals_take:
+        from .. import proposals
+        print(json.dumps(proposals.take(cfg.DATA_DIR / cfg.PROPOSAL_QUEUE), sort_keys=True))
+        return 0
     if args.actions:
         return approvals.actions_cli(args.actions)
     lock = take_lock(blocking=False)
