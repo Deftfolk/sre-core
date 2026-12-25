@@ -261,3 +261,21 @@ from API posts). The exception is Shared Channels.
    single host.
 8. **Autonomy stays APPROVE-only** until the R1 guards exist. `CONTRACT.md` is unchanged.
 9. **The safety defects D1–D4 are fixed in the current code first,** because released images already run it.
+10. **OpenShell is mandatory (the owner's decision, 2026-12-25).** In production, HolmesGPT always runs in an
+    OpenShell sandbox:
+    - non-root, Landlock, a deny-by-default egress policy per binary;
+    - credentials only as placeholders, which the supervisor swaps for the real value on the allowed endpoints only.
+
+    How it's delivered:
+    - **Gateway modes.** `integrations.openshell.mode: bundled` (the default) has the core provision an isolated
+      gateway per product: one privileged k3s pod, the pinned Agent Sandbox controller and the signed OpenShell
+      Helm chart. Podman `kube play` can't host OpenShell's driver, which needs a Kubernetes API. `external`
+      uses a gateway the product already runs. Products never share a gateway, because a gateway holds its
+      products' credentials.
+    - **What the core converges:** the pinned CLI, provider profiles and providers (the model key, the
+      observer, Alertmanager and built-in toolset credentials), the HolmesGPT sandbox (policy, start script,
+      read-only config, the API exposed with bearer passthrough), and the bridge's TLS path through the gateway.
+    - **The one exception:** the eval keeps running HolmesGPT as a plain, read-only, capability-free container,
+      because it replays fixtures and holds no product data or credentials beyond the model key.
+    - **Order:** the capability lands first. Refusing `holmes.placement: pod` lands last, as a major release, with
+      `CONTRACT.md` updated ("where the stack supports it" becomes "always").
