@@ -329,13 +329,21 @@ def _logged(io, state_dir: Path, name: str, argv: list[str], cwd: Path, timeout:
 def restart_sandbox(io, name: str, poll: float, cli: Path) -> tuple[str, str]:
     """An agent that runs as an OpenShell sandbox: restart its sandbox (the pinned CLI wrapper `cli`), never its
     old pod (stopped on purpose; starting it would run a second copy of the agent on the same tokens)."""
+    listed = _run(io, [str(cli), "sandbox", "list", "--all-workspaces", "-o", "json"], 60)
+    try:
+        hits = [x for x in json.loads(listed.stdout or "{}").get("sandboxes") or [] if x.get("name") == name]
+    except ValueError:
+        hits = []
+    if len(hits) != 1:
+        return "failed", f"openshell sandbox {name}: {'ambiguous across workspaces' if hits else 'not found'}"
+    ws = ["--workspace", str(hits[0].get("workspace") or "default")]
     for verb in ("stop", "start"):
-        proc = _run(io, [str(cli), "sandbox", verb, name], 300)
+        proc = _run(io, [str(cli), "sandbox", verb, name, *ws], 300)
         if proc.returncode != 0:
             return "failed", f"openshell sandbox {verb} {name}: exit {proc.returncode}\n{_tail(proc)}"
     out = ""
     for _ in range(40):
-        out = _run(io, [str(cli), "sandbox", "get", name], 30).stdout
+        out = _run(io, [str(cli), "sandbox", "get", name, *ws], 30).stdout
         if re.search(r"Phase:\s+Ready", out):
             return "executed", f"openshell sandbox restart {name}: Ready again"
         io.sleep(poll)

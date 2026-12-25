@@ -37,20 +37,31 @@ def _run(args: list[str], timeout: float = 60) -> str:
 
 
 def _list() -> list[dict]:
-    return json.loads(_run(["sandbox", "list", "-o", "json"]) or "{}").get("sandboxes") or []
+    """Every sandbox on the product's gateway, in every workspace (the product's own and the SRE agent's `sre`)."""
+    return json.loads(_run(["sandbox", "list", "--all-workspaces", "-o", "json"]) or "{}").get("sandboxes") or []
 
 
-def _name(name: str) -> str:
-    if not NAME_RE.match(name) or name not in {s.get("name") for s in _list()}:
+def _ws(s: dict) -> str:
+    return str(s.get("workspace") or "default")
+
+
+def _find(name: str) -> tuple[str, str]:
+    """(workspace, name) for `name` or `workspace/name`; ambiguous plain names must be qualified."""
+    ws, _, nm = name.rpartition("/")
+    if not NAME_RE.match(nm) or (ws and not NAME_RE.match(ws)):
         raise podman_ro.UsageError(f"unknown sandbox {name!r} (see /v1/sandboxes)")
-    return name
+    hits = [s for s in _list() if s.get("name") == nm and (not ws or _ws(s) == ws)]
+    if len(hits) != 1:
+        raise podman_ro.UsageError(f"{'ambiguous' if hits else 'unknown'} sandbox {name!r}: use workspace/name "
+                                   "(see /v1/sandboxes)")
+    return _ws(hits[0]), nm
 
 
-def _get(name: str) -> dict:
-    text = _run(["sandbox", "get", name])
+def _get(name: str, workspace: str = "default") -> dict:
+    text = _run(["sandbox", "get", name, "--workspace", workspace])
     restarts = re.search(r"Restart count:\s+(\d+)", text)
     last = re.search(r"LastTermination: \S+ \((\w+)\) - (.*)", text)
-    return {"name": name,
+    return {"name": name, "workspace": workspace,
             "phase": (re.search(r"Phase:\s+(\S+)", text) or [None, "unknown"])[1],
             "restarts": int(restarts.group(1)) if restarts else 0,
             "last_termination": f"{last.group(1)}: {last.group(2).strip()}" if last else "",
@@ -58,7 +69,7 @@ def _get(name: str) -> dict:
 
 
 def cmd_sandboxes() -> str:
-    return podman_ro.redact(json.dumps([_get(s["name"]) for s in _list()], indent=1))
+    return podman_ro.redact(json.dumps([_get(s["name"], _ws(s)) for s in _list()], indent=1))
 
 
 def _since(since: str | None) -> str:
@@ -72,17 +83,19 @@ def _since(since: str | None) -> str:
 def cmd_logs(name: str, tail: str = "100", since: str | None = None) -> str:
     if not tail.isdigit() or not 1 <= int(tail) <= podman_ro.MAX_TAIL:
         raise podman_ro.UsageError(f"tail must be 1..{podman_ro.MAX_TAIL}")
-    lines = _run(["logs", _name(name), "--since", _since(since)], timeout=90).splitlines()
+    ws, nm = _find(name)
+    lines = _run(["logs", nm, "--since", _since(since), "--workspace", ws], timeout=90).splitlines()
     return podman_ro.redact("\n".join(lines[-int(tail):]) + "\n")
 
 
-def _denials(name: str, since: str) -> list[str]:
-    out = _run(["logs", name, "--since", since, "--source", "sandbox"], timeout=90)
+def _denials(name: str, since: str, workspace: str = "default") -> list[str]:
+    out = _run(["logs", name, "--since", since, "--source", "sandbox", "--workspace", workspace], timeout=90)
     return [ln for ln in out.splitlines() if " DENIED " in ln]
 
 
 def cmd_denials(name: str, since: str | None = None) -> str:
-    lines = _denials(_name(name), _since(since))
+    ws, nm = _find(name)
+    lines = _denials(nm, _since(since), ws)
     return podman_ro.redact("\n".join(lines[-podman_ro.MAX_TAIL:]) + "\n") if lines else "no denials\n"
 
 
@@ -94,11 +107,11 @@ def metrics() -> list[str]:
     out, up = [], 1
     try:
         for s in _list():
-            g = _get(s["name"])
-            lab = f'sandbox="{g["name"]}"'
+            g = _get(s["name"], _ws(s))
+            lab = f'sandbox="{g["name"]}",workspace="{g["workspace"]}"'
             out.append(f"__P__sandbox_ready{{{lab}}} {1 if g['phase'] == 'Ready' else 0}")
             out.append(f"__P__sandbox_restarts_total{{{lab}}} {g['restarts']}")
-            out.append(f"__P__sandbox_denials_15m{{{lab}}} {len(_denials(g['name'], '15m'))}")
+            out.append(f"__P__sandbox_denials_15m{{{lab}}} {len(_denials(g['name'], '15m', g['workspace']))}")
     except Exception:  # noqa: BLE001 — reported as __P__observer_openshell_up 0
         up = 0
     return [*out, f"__P__observer_openshell_up {up}"]

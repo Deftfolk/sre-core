@@ -317,11 +317,18 @@ class ScriptIO:
 
 def test_restart_workload_holds_the_deploy_lock_and_restarts_a_sandbox_and_its_running_pod(tmp_path):
     act = _mod("sre_actuator")
-    io = ScriptIO({"sandbox get": (0, "Phase: Ready"), "pod inspect": (0, "Running")})
+    listing = json.dumps({"sandboxes": [{"name": "hermes", "workspace": "default"}, {"name": "holmesgpt", "workspace": "sre"}]})
+    io = ScriptIO({"sandbox list": (0, listing), "sandbox get": (0, "Phase: Ready"), "pod inspect": (0, "Running")})
     status, detail = act.restart_workload(io, tmp_path / "deploy_lock.py", tmp_path / "deploy.lock", "hermes", "act-1",
                                           0, frozenset({"hermes"}), tmp_path / "os")
     assert status == "executed" and "Ready again" in detail and "Running again" in detail
     assert "acquire" in io.cmds[0] and "release" in io.cmds[-1]
+    assert any("sandbox stop hermes --workspace default" in c for c in io.cmds)        # its own workspace, not `sre`
+    twin = json.dumps({"sandboxes": [{"name": "hermes", "workspace": "default"}, {"name": "hermes", "workspace": "sre"}]})
+    io = ScriptIO({"sandbox list": (0, twin)})
+    status, detail = act.restart_workload(io, tmp_path / "l.py", tmp_path / "l", "hermes", "act-3", 0, frozenset({"hermes"}),
+                                          tmp_path / "os")
+    assert status == "failed" and "ambiguous" in detail and not any("sandbox stop" in c for c in io.cmds)
     io = ScriptIO({"acquire": (1, "held by a deploy")})
     assert act.restart_workload(io, tmp_path / "l.py", tmp_path / "l", "worker", "act-2", 0, frozenset(),
                                 tmp_path / "os")[0] == "failed"
