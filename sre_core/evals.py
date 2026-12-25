@@ -37,7 +37,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-NEGATION = re.compile(r"(?:\bnot\b|\bno\b|n't\b|\bruled out\b|\brather than\b|\binstead of\b|\bunrelated\b|\bnever\b"
+NEGATION = re.compile(r"(?:\bnot\b|\bno\b|n't\b|\brul(?:e|es|ed|ing) out\b|\brather than\b|\binstead of\b|\bunrelated\b|\bnever\b"
                       r"|\bwithout\b)[^.\n]{0,40}$", re.I)
 RESULT_DOMAIN = b"sre-core-eval-result-v1\n"
 _ROUTE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,60}$")

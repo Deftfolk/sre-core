@@ -181,3 +181,10 @@ def test_a_case_catalog_is_validated_and_without_one_the_packs_is_used():
     bad = {"name": "x", "catalog": {"actions": {"restart_container": {"targets": {"w": {"level": "AUTO-NOTIFY"}}}}}}
     with pytest.raises(guards.CatalogError, match="ceiling"):
         eval_runner.case_catalog(bad, sentinel)
+
+
+def test_every_form_of_rule_out_negates_a_competing_cause():
+    # a live answer (2026-12-25) scored as a failure: "... staying up 3 hours, rule out OOM ..."
+    for verb in ("rule out", "rules out", "ruled out", "ruling out"):
+        assert not evals.asserted(f"exit 1 and OOMKilled false, and the web staying up 3 hours, {verb} OOM and a restart.", r"\bOOM")
+    assert evals.asserted("The worker was killed by the OOM killer.", r"\bOOM")
