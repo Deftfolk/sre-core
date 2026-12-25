@@ -211,3 +211,17 @@
   delay: 5
   changed_when: false
   when: not ansible_check_mode
+
+# ── the bridge's trust for HolmesGPT behind the gateway (TLS with the gateway's own CA) ──
+- name: Public roots of the agent image (the bridge still talks to the chat server and GitHub over TLS)
+  ansible.builtin.command:
+    argv: [podman, run, --rm, --network, none, --entrypoint, cat, "{{ sre_image }}", /etc/ssl/certs/ca-certificates.crt]
+  register: sre_osh_public_roots
+  changed_when: false
+  check_mode: false
+
+- name: The bridge's CA bundle (the image's public roots plus the gateway CA)
+  ansible.builtin.set_fact:
+    sre_osh_ca_bundle: "{{ sre_osh_public_roots.stdout ~ '\n' ~ lookup('ansible.builtin.file', sre_osh_dir ~ '/tls/ca.crt') ~ '\n' }}"
+  when: not ansible_check_mode
+

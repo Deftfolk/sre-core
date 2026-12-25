@@ -10,6 +10,7 @@
      A Temporal message is never an approval (the worker re-checks the chat server). #}
 {% set sre_flow = (sre_p.flow | default({})) %}
 {% set sre_flow_on = sre_flow.enabled | default(false) %}
+{% set sre_via_gateway = sre_p.holmes.placement == 'sandbox' and (sre_osh_ca_bundle | default('')) %}
 apiVersion: v1
 kind: Pod
 metadata:
@@ -19,6 +20,11 @@ metadata:
     sre-core/spec-sha256: "{{ sre_spec_sha | default('') }}"
 spec:
   restartPolicy: Always
+{% if sre_via_gateway %}
+  hostAliases:                                # the gateway's service hostname -> the host, where the gateway listens
+    - ip: "{{ sre_p.integrations.openshell.host_gateway_ip | default(sre_osh.host_gateway_ip) }}"
+      hostnames: [default--holmesgpt--api.openshell.localhost]
+{% endif %}
   initContainers:
     - name: layout
       image: {{ sre_image }}
@@ -87,6 +93,9 @@ spec:
         - {name: HOLMES_URL, value: "{{ 'http://127.0.0.1:5050' if sre_p.holmes.placement == 'pod' else sre_holmes_url }}"}
         - {name: HOLMES_CONFIG_FILE, value: /etc/sre-agent/holmes/config.yaml}
         - {name: CHATOPS_CONVERSATIONS, value: "1"}
+{% if sre_via_gateway %}
+        - {name: SSL_CERT_FILE, value: /etc/sre-openshell/ca-bundle.pem}   # trusts the gateway in front of HolmesGPT
+{% endif %}
 {% if sre_p.integrations.alertmanager.mode == 'bundled' %}
         - {name: ALERTMANAGER_URL, value: "http://127.0.0.1:9093"}
 {% endif %}
@@ -130,6 +139,9 @@ spec:
         - {name: config, mountPath: /etc/sre-agent, readOnly: true}
         - {name: data, mountPath: /var/lib/ops-agent, subPath: bridge}
         - {name: bridge-tmp, mountPath: /tmp}
+{% if sre_via_gateway %}
+        - {name: openshell-ca, mountPath: /etc/sre-openshell, readOnly: true}
+{% endif %}
 {% if sre_p.integrations.prometheus.mode == 'bundled' %}
     - name: prometheus
       image: {{ sre_images.prometheus }}
@@ -276,6 +288,10 @@ spec:
       emptyDir: {medium: Memory}
     - name: bridge-tmp
       emptyDir: {medium: Memory}
+{% if sre_via_gateway %}
+    - name: openshell-ca
+      secret: {secretName: {{ sre_p.install.secret_prefix }}-openshell-ca, items: [{key: ca-bundle.pem, path: ca-bundle.pem}]}
+{% endif %}
 {% if sre_flow_on %}
 {% for v in ['temporal-pg-run', 'temporal-pg-tmp', 'temporal-setup-tmp', 'temporal-tmp'] + (['temporal-ui-tmp'] if sre_flow.ui_port | default(0) else []) %}
     - name: {{ v }}

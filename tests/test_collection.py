@@ -36,7 +36,7 @@ def test_the_filter_plugin_returns_the_cores_pack_and_render():
     assert f["sre_eval_ok"](str(V2), "")["ok"] is False
 
 
-def _render(name, placement="sandbox", signer="actuator", flow=None, toolset_env=None):
+def _render(name, placement="sandbox", signer="actuator", flow=None, toolset_env=None, ca=None):
     p = _filters()["sre_pack"](str(V2))
     p["holmes"]["placement"], p["actions"]["signer"] = placement, signer
     if flow is not None:
@@ -54,6 +54,7 @@ def _render(name, placement="sandbox", signer="actuator", flow=None, toolset_env
         sre_spec_sha="x", sre_images=json.loads((ROOT / "images.json").read_text()),
         sre_sec={"holmes_api_key": "h", "observer_token": "o", "actions_hmac_key": "K", "temporal_db_password": "T"},
         sre_flow_venv="/h/.deftfolk/sre/flow-venv", sre_toolset_env=toolset_env or {},
+        sre_osh_ca_bundle=ca or "", sre_osh=json.loads((ROOT / "openshell.json").read_text()),
         sre_ids={"approver_ids": ["a" * 26]}, sre_model_env={"OPENAI_API_BASE": "http://m", "OPENAI_API_KEY": "mk"})
 
 
@@ -260,3 +261,20 @@ def test_the_sandbox_runs_exactly_the_holmesgpt_image_sre_core_builds_from():
     base = _re.search(r"^FROM (\S+)", (ROOT / "image" / "Containerfile").read_text(), _re.M).group(1)
     assert json.loads((ROOT / "images.json").read_text())["holmes"] == base and "@sha256:" in base
     assert 'image: "{{ sre_images.holmes }}"' in (COLL / "roles" / "install" / "tasks" / "openshell_sandbox.yml").read_text()
+
+
+
+def test_a_sandboxed_agent_reaches_holmesgpt_through_the_gateway_with_its_ca():
+    ca = "-----BEGIN CERTIFICATE-----\nPUBLIC\n-----END CERTIFICATE-----\nGATEWAY-CA\n"
+    pod = yaml.safe_load(_render("pod.yaml.j2", "sandbox", ca=ca))
+    cs = {c["name"]: c for c in pod["spec"]["containers"]}
+    assert "holmes" not in cs                                                      # HolmesGPT is the sandbox
+    assert pod["spec"]["hostAliases"] == [{"ip": "192.168.127.254", "hostnames": ["default--holmesgpt--api.openshell.localhost"]}]
+    env = {e["name"]: e.get("value") for e in cs["bridge"]["env"]}
+    assert env["SSL_CERT_FILE"] == "/etc/sre-openshell/ca-bundle.pem" and env["HOLMES_URL"].startswith("https://default--holmesgpt--api")
+    assert {"name": "openshell-ca", "mountPath": "/etc/sre-openshell", "readOnly": True} in cs["bridge"]["volumeMounts"]
+    secret = next(d for d in yaml.safe_load_all(_render("secrets.yaml.j2", "sandbox", ca=ca))
+                  if d["metadata"]["name"].endswith("-openshell-ca"))
+    assert secret["stringData"]["ca-bundle.pem"] == ca
+    plain = yaml.safe_load(_render("pod.yaml.j2", "pod", ca=ca))                    # in-pod HolmesGPT: no gateway path
+    assert "hostAliases" not in plain["spec"] and "openshell-ca" not in _render("secrets.yaml.j2", "pod", ca=ca)
