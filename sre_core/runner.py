@@ -230,15 +230,7 @@ class Runner:
                     engine.audit(self.state_dir, "postcondition-ok", p, "the alert resolved", at=now)
                     report.append(f"{pid}: postcondition-ok")
                     continue
-                trig = p.get("trigger") or {}
-                why = (f"the triggering alert {trig.get('alertname') or ''} is still firing "
-                       f"{self.limits.postcondition_minutes} min after the action; nothing is retried")
-                engine.audit(self.state_dir, "postcondition-failed", p, why, at=now)
-                engine.audit(self.state_dir, "failed", p, f"postcondition failed: {why}", at=now)
-                st["pages"][pid] = {"root": w.get("post_id", ""), "text": (
-                    f"@channel :rotating_light: **Action failed its postcondition** (`{pid}`): "
-                    f"{self.cc.describe(p) if p.get('action') in self.cc.names else p.get('action')} ran, but {why}. "
-                    "Check the stack by hand.")}
+                st["pages"][pid] = {"root": w.get("post_id", ""), "text": self.postcondition_failed(p, now)}
                 report.append(f"{pid}: postcondition-failed")
         for pid, pg in list(st["pages"].items()):
             try:
@@ -276,36 +268,18 @@ class Runner:
             if qid and qid in seen:
                 done.append(qid)
                 continue
-            action, target = str(req.get("action") or ""), str(req.get("target") or "")
-            trig = {"kind": "alert", "alertname": str(req.get("alertname") or ""), "fingerprint": str(req.get("fingerprint") or "")}
-            try:
-                if self.killed():
-                    raise cards.PolicyError(f"kill switch present ({self.killed()}): no new proposals")
-                level = self.catalog.level(action, target)
-                if level not in guards.CEILING_LEVELS:
-                    raise cards.PolicyError(f"{action} on {target} is not approvable")
-                why = guards.breaker(self.guard_state(), action, target) or \
-                    guards.rate_limited(self.records(), action, target, now, self.limits)
-                if why:
-                    raise cards.PolicyError(why)
-                p = cards.new_proposal(self.key, self.signer, self.cc, action, {"target": target},
-                                       str(req.get("reason") or ""), None, cards.HOST_REQUESTER, now, TTL_MINUTES,
-                                       level=level, trigger=trig)
-            except cards.PolicyError as exc:
-                engine.audit(self.state_dir, "proposal-refused", {"action": action, "params": {"target": target}},
-                             str(exc), at=now)
-                report.append(f"proposal {action} {target}: refused — {exc}")
+            res = self.sign_and_post(req, post)
+            if res["status"] == "refused":
+                report.append(f"proposal {req.get('action')} {req.get('target')}: refused — {res['why']}")
                 if qid:
                     seen.append(qid)
                     done.append(qid)
                 continue
-            post_id = post(card_message(p, self.cc.describe, self.cc.approve_emoji), "",
-                           {self.pack["chat"]["proposal_prop"]: p["id"]})
-            if not engine.MM_ID.match(str(post_id or "")):
-                report.append(f"proposal {p['id']}: not posted (no card, nothing can approve it)")
+            if res["status"] != "posted":
+                report.append(f"proposal {res['proposal']['id']}: not posted (no card, nothing can approve it)")
                 continue
+            p, post_id = res["proposal"], res["post_id"]
             st[p["id"]] = {"proposal": p, "post_id": post_id}
-            engine.audit(self.state_dir, "proposed", p, f"card {post_id}", at=now)
             report.append(f"proposal {p['id']}: posted")
             if qid:
                 seen.append(qid)
@@ -317,6 +291,83 @@ class Runner:
         if ack and done:
             ack(done)
         return report
+
+    def sign_and_post(self, req: dict[str, Any], post) -> dict[str, Any]:
+        """One proposal request: re-check (kill switch, catalog ceiling, breaker, rate limit), sign, post its card.
+        {"status": "posted", "proposal", "post_id"} | {"status": "refused", "why"} | {"status": "unposted", "proposal"}.
+        Refusals and posted cards are audited."""
+        now = self.io.now()
+        action, target = str(req.get("action") or ""), str(req.get("target") or "")
+        trig = {"kind": "alert", "alertname": str(req.get("alertname") or ""), "fingerprint": str(req.get("fingerprint") or "")}
+        try:
+            if self.killed():
+                raise cards.PolicyError(f"kill switch present ({self.killed()}): no new proposals")
+            level = self.catalog.level(action, target)
+            if level not in guards.CEILING_LEVELS:
+                raise cards.PolicyError(f"{action} on {target} is not approvable")
+            why = guards.breaker(self.guard_state(), action, target) or \
+                guards.rate_limited(self.records(), action, target, now, self.limits)
+            if why:
+                raise cards.PolicyError(why)
+            p = cards.new_proposal(self.key, self.signer, self.cc, action, {"target": target},
+                                   str(req.get("reason") or ""), None, cards.HOST_REQUESTER, now, TTL_MINUTES,
+                                   level=level, trigger=trig)
+        except cards.PolicyError as exc:
+            engine.audit(self.state_dir, "proposal-refused", {"action": action, "params": {"target": target}},
+                         str(exc), at=now)
+            return {"status": "refused", "why": str(exc)}
+        post_id = post(card_message(p, self.cc.describe, self.cc.approve_emoji), "",
+                       {self.pack["chat"]["proposal_prop"]: p["id"]})
+        if not engine.MM_ID.match(str(post_id or "")):
+            return {"status": "unposted", "proposal": p}
+        engine.audit(self.state_dir, "proposed", p, f"card {post_id}", at=now)
+        return {"status": "posted", "proposal": p, "post_id": post_id}
+
+    def run_approved(self, p: dict[str, Any], decided_by: str, decided_at: str = "", watch: bool = True) -> tuple[str, str]:
+        """Run one approved action once: the kill switch again, `started` audited before acting, the executor,
+        the outcome audited. Never retried; an executor exception is `failed`. watch=False when the caller (the
+        Temporal Action workflow) checks the postcondition itself."""
+        now = self.io.now()
+        decided = {"decided_by": decided_by, "decided_at": decided_at}
+        stop = self.killed()
+        if stop:
+            detail = f"refused at execution time: kill switch present ({stop}): the agent is switched off, nothing runs"
+            engine.audit(self.state_dir, "refused", p, detail, at=now, **decided)
+            return "refused", detail
+        if self.mode == "dry-run":
+            detail = f"DRY-RUN (catalog.json mode): all gates open; would {self.cc.describe(p)}"
+            engine.audit(self.state_dir, "dry-run", p, detail, at=now, **decided)
+            return "dry-run", detail
+        engine.audit(self.state_dir, "started", p, "gates open", at=now, **decided)
+        try:
+            if watch:
+                status, detail = self.execute(self.io, None, self.cfg, self.state_dir, p, decided)
+            else:
+                status, detail = self.registry.executors[self.catalog.actions[p["action"]]["kind"]](self.ctx(), p)
+        except Exception as exc:  # noqa: BLE001 — record, never retry
+            status, detail = "failed", f"actuator error: {type(exc).__name__}: {exc}"
+        engine.audit(self.state_dir, status, p, detail, at=self.io.now(), **decided)
+        return status, detail
+
+    def still_firing(self, p: dict[str, Any]) -> bool | None:
+        """The action's triggering alert is still firing (None: Alertmanager cannot be read)."""
+        try:
+            firing = self.firing()
+        except RuntimeError:
+            return None
+        fp = (p.get("trigger") or {}).get("fingerprint")
+        return any(a.get("fingerprint") == fp for a in firing)
+
+    def postcondition_failed(self, p: dict[str, Any], now: dt.datetime) -> str:
+        """Audit a failed postcondition (`postcondition-failed`, then `failed`) and return the page's text."""
+        trig = p.get("trigger") or {}
+        why = (f"the triggering alert {trig.get('alertname') or ''} is still firing "
+               f"{self.limits.postcondition_minutes} min after the action; nothing is retried")
+        engine.audit(self.state_dir, "postcondition-failed", p, why, at=now)
+        engine.audit(self.state_dir, "failed", p, f"postcondition failed: {why}", at=now)
+        what = self.cc.describe(p) if p.get("action") in self.cc.names else p.get("action")
+        return (f"@channel :rotating_light: **Action failed its postcondition** (`{p.get('id')}`): {what} ran, "
+                f"but {why}. Check the stack by hand.")
 
     def queue_seen(self) -> list[str]:
         """The bridge queue IDs already recorded (posted or refused), newest last."""
@@ -345,6 +396,11 @@ def card_message(p: dict[str, Any], describe, approve_emoji) -> str:
             "The actuator re-checks every guard before it runs anything, once.")
 
 
+def outcome_text(pid: Any, status: Any, detail: Any) -> str:
+    """The outcome posted in a card's thread."""
+    return f"**{status}** (`{pid}`)\n```\n{str(detail or '')[:1500]}\n```"
+
+
 class LocalBridge:
     """The actuator's own open proposals (actuator-signed cards), in the engine's bridge shape: export() lists
     them, outcome() posts the result in the card's thread and retires it."""
@@ -359,8 +415,7 @@ class LocalBridge:
         st = self.r.open_state()
         rec = st.pop(o.get("id"), None)
         if rec:
-            self.post(f"**{o.get('status')}** (`{o.get('id')}`)\n```\n{str(o.get('detail') or '')[:1500]}\n```",
-                      rec["post_id"], {})
+            self.post(outcome_text(o.get("id"), o.get("status"), o.get("detail")), rec["post_id"], {})
             save(self.r.state_dir / "open.json", st)
         return True
 
