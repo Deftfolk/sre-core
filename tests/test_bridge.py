@@ -155,3 +155,17 @@ def test_posts_outside_the_critical_channel_go_through_the_bots_api_not_the_lock
     assert calls[-1][0] == "http://mm/hooks/secret" and "channel" not in calls[-1][1]
     assert paging.chat_post("page", channel=cfg.CRITICAL_CHANNEL, post=post)         # critical: the webhook too
     assert calls[-1][0] == "http://mm/hooks/secret"
+
+
+def test_an_incident_summary_with_a_proposal_points_to_the_card_not_to_itself(monkeypatch):
+    monkeypatch.setattr(cfg, "MM_WEBHOOK", "http://mm/hooks/secret")
+    posts = []
+    post = lambda url, body, token=None: posts.append(body) or 200            # noqa: E731
+    alert = {"labels": {"alertname": "SearxngDown", "severity": "warning"}}
+    run = {"result": "searxng exited", "tools": 3, "proposals": [{"action": "restart_container", "target": "searxng",
+                                                                  "status": "queued"}]}
+    incident.notify_incident(alert, 6, run, post=post)
+    text = posts[-1]["text"]
+    assert "**A fix was proposed** (`restart_container` on `searxng`)" in text and "Reactions on this post do nothing" in text
+    incident.notify_incident(alert, 6, {**run, "proposals": [{"action": "x", "target": "y", "status": "refused"}]}, post=post)
+    assert "A fix was proposed" not in posts[-1]["text"]

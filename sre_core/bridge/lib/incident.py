@@ -174,6 +174,13 @@ def notify_incident(alert: dict[str, Any], number: int, run: dict[str, Any], pos
                 f"Investigation: {github.issue_link(f'#{number}', number)}")
     else:                                   # no issue to open: the investigation itself, in chat
         text = f"{head}local issue #{number}{grounded}\n\n{common.chat_safe(run.get('result', ''))}"
+    queued = [x for x in run.get("proposals") or [] if x.get("status") == "queued"]
+    if queued:                              # people reacted here instead of on the card (live run, 2026-12-25)
+        q = queued[0]
+        text += (f"\n\n:point_right: **A fix was proposed** (`{common.chat_safe(str(q.get('action')), 60)}` on "
+                 f"`{common.chat_safe(str(q.get('target')), 60)}`). Approve or deny it on the :warning: "
+                 f"**Action proposed** card the actuator posts in ~{cfg.DECISIONS_CHANNEL}. Reactions on this post "
+                 "do nothing.")
     return paging.chat_post(text, post=post, props=paging.bridge_props("incident", run))
 
 
