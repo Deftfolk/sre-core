@@ -136,3 +136,22 @@ def test_without_github_incidents_live_in_the_data_volume_and_the_investigation_
     incident.incidents(gh, dry_run=False, state_path=state, holmes=holmes, now=NOW + dt.timedelta(minutes=5), alerts=[])
     assert json.loads((tmp_path / "issues.json").read_text())["issues"]["1"]["state"] == "closed"
     assert github.issue_link("#1", 1) == "#1 (local issue #1)"
+
+
+def test_posts_outside_the_critical_channel_go_through_the_bots_api_not_the_locked_webhook(monkeypatch):
+    # audit (2026-12-25): the webhook is channel-locked to the critical channel, so handoffs (engineering) and the
+    # digest (decisions) sent through it were rejected
+    from sre_core.bridge.lib import paging
+    monkeypatch.setattr(cfg, "MM_WEBHOOK", "http://mm/hooks/secret")
+    monkeypatch.setattr(cfg, "MM_BOT_TOKEN", "bot-token")
+    monkeypatch.setattr(cfg, "MM_URL", "http://mm")
+    monkeypatch.setattr(paging, "_channel_ids", {cfg.ENGINEERING_CHANNEL: "e" * 26})
+    calls = []
+    post = lambda url, body, token=None: calls.append((url, body, token)) or 201   # noqa: E731
+    assert paging.chat_post("handoff", channel=cfg.ENGINEERING_CHANNEL, post=post)
+    url, body, token = calls[-1]
+    assert url == "http://mm/api/v4/posts" and body["channel_id"] == "e" * 26 and token == "bot-token"
+    assert paging.chat_post("page", post=post)                                       # no channel: the webhook
+    assert calls[-1][0] == "http://mm/hooks/secret" and "channel" not in calls[-1][1]
+    assert paging.chat_post("page", channel=cfg.CRITICAL_CHANNEL, post=post)         # critical: the webhook too
+    assert calls[-1][0] == "http://mm/hooks/secret"

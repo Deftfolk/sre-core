@@ -4,6 +4,7 @@ severity="critical" alert paged once with @channel and once more when it is gone
 from __future__ import annotations
 
 import re
+import json
 import threading
 import urllib.error
 import urllib.parse
@@ -29,6 +30,37 @@ ACK_EMOJI = frozenset({"white_check_mark", "heavy_check_mark", "ballot_box_with_
 chat_lock = threading.Lock()          # guards chatops.json
 
 
+_channel_ids: dict[str, str] = {}
+
+
+def _channel_id(name: str) -> str:
+    """A channel's ID by name in the pack's team (the bridge bot's API), cached for the process."""
+    if name not in _channel_ids:
+        team = cfg.PACK["mattermost"]["team"]
+        req = urllib.request.Request(f"{cfg.MM_URL}/api/v4/teams/name/{team}/channels/name/{name}",
+                                     headers={"Authorization": f"Bearer {cfg.MM_BOT_TOKEN}"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            _channel_ids[name] = str(json.loads(resp.read() or b"{}").get("id") or "")
+    return _channel_ids[name]
+
+
+def bot_post(text: str, channel: str, post: Callable[..., int] | None = None, props: dict[str, str] | None = None,
+             priority: dict[str, str] | None = None) -> bool:
+    """One message in `channel` as the bridge's bot. The incoming webhook is locked to the critical channel (chat
+    setup), so every other channel is posted through the API. Never raises."""
+    try:
+        body: dict[str, Any] = {"channel_id": _channel_id(channel), "message": text, "props": props or {}}
+        if priority:
+            body["metadata"] = {"priority": priority}
+        (post or common.post_json)(f"{cfg.MM_URL}/api/v4/posts", body, cfg.MM_BOT_TOKEN)
+        return True
+    except urllib.error.HTTPError as exc:
+        common.log(f"mattermost bot post to {channel}: HTTP {exc.code}")
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError) as exc:
+        common.log(f"mattermost bot post to {channel} failed: {type(exc).__name__}")
+    return False
+
+
 def chat_post(text: str, channel: str | None = None, post: Callable[..., int] | None = None,
               props: dict[str, str] | None = None, priority: dict[str, str] | None = None,
               silent: bool = True) -> bool:
@@ -40,13 +72,14 @@ def chat_post(text: str, channel: str | None = None, post: Callable[..., int] | 
     `silent_notification`, so the post is in the channel but notifies nobody (no desktop, push or
     mention notification, whatever the reader's settings). Only what needs a human now passes
     silent=False: critical pages, decisions, answers to a person's own question."""
+    if channel and channel != cfg.CRITICAL_CHANNEL and cfg.MM_BOT_TOKEN and cfg.MM_URL:
+        return bot_post(text, channel, post, props, priority)     # the locked webhook would refuse another channel
     if not cfg.MM_WEBHOOK:
         return False
     body: dict[str, Any] = {"text": text}
     if silent:
         body["silent"] = True
-    if channel:
-        body["channel"] = channel
+
     if props:
         body["props"] = props
     if priority:
