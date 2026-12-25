@@ -102,6 +102,7 @@ class Runner:
     mode: str = "dry-run"
     limits: guards.Limits = guards.Limits()
     extra: dict[str, Any] = field(default_factory=dict)
+    kill_switches: tuple[Path, ...] = ()        # any of these files present: the agent is off and nothing runs
 
     def __post_init__(self) -> None:
         self.signer = cards.Signer(self.pack["id"])
@@ -112,6 +113,10 @@ class Runner:
         self.cfg = {"approver_ids": list(self.ids.get("approver_ids") or []),
                     "decisions_channel_id": str(self.ids.get("decisions_channel_id") or ""), "mode": self.mode,
                     "actions": {}}
+
+    def killed(self) -> str:
+        """The kill switch that is present, or "" (CONTRACT.md section 3.5: kill switches absent)."""
+        return next((str(k) for k in self.kill_switches if k.exists()), "")
 
     # state the guards keep next to the engine's ledger
     @property
@@ -157,6 +162,9 @@ class Runner:
         verdict, why, d = engine.approval(pair, cfg, key, now, mm, self.cards, self.texts)
         if verdict != "approved":
             return verdict, why, d
+        stop = self.killed()
+        if stop:                                    # checked after the approval, right before any other gate
+            return "refuse", f"kill switch present ({stop}): the agent is switched off, nothing runs", d
         p = pair["proposal"]
         try:
             params = self.cc.validate(str(p.get("action")), p.get("params"))
@@ -236,6 +244,8 @@ class Runner:
             action, target = str(req.get("action") or ""), str(req.get("target") or "")
             trig = {"kind": "alert", "alertname": str(req.get("alertname") or ""), "fingerprint": str(req.get("fingerprint") or "")}
             try:
+                if self.killed():
+                    raise cards.PolicyError(f"kill switch present ({self.killed()}): no new proposals")
                 level = self.catalog.level(action, target)
                 if level not in guards.CEILING_LEVELS:
                     raise cards.PolicyError(f"{action} on {target} is not approvable")
@@ -310,8 +320,12 @@ def save(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
-def from_files(pack_file: Path, secrets: Path, state: Path, mode: str, io=None, extra: dict | None = None) -> Runner:
-    """A Runner from the pack, its catalog and plugins, and the secrets directory."""
+def from_files(pack_file: Path, secrets: Path, state: Path, mode: str, io=None, extra: dict | None = None,
+               kill_switches: tuple[Path, ...] | None = None) -> Runner:
+    """A Runner from the pack, its catalog and plugins, and the secrets directory.
+
+    The kill switch defaults to `disabled` in the agent's config directory, the one the pack directory sits in and
+    the bridge reads as its own (the install role's layout: <config>/sre-pack/pack.json, <config>/disabled)."""
     p = packs.load(pack_file)
     if p["schema"] != packs.SCHEMA_V2:
         raise packs.PackError("the actuator needs an sre-pack/v2 pack")
@@ -326,4 +340,6 @@ def from_files(pack_file: Path, secrets: Path, state: Path, mode: str, io=None, 
                 raise guards.CatalogError(f"actions.{name}.gates: {g} is not registered by the pack's plugins")
     key = (secrets / "actions_hmac_key").read_bytes().strip()
     ids = json.loads((secrets / "ids.json").read_text())
-    return Runner(io or IO(), p, pack_dir, state, catalog, registry, key, ids, mode, extra=extra or {})
+    switches = tuple(kill_switches) if kill_switches is not None else (pack_dir.resolve().parent / "disabled",)
+    return Runner(io or IO(), p, pack_dir, state, catalog, registry, key, ids, mode, extra=extra or {},
+                  kill_switches=switches)

@@ -19,11 +19,13 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--bridge-container", required=True, help="the container the chat bridge runs in")
     a.add_argument("--bridge-script", required=True, help="the bridge entry point inside it")
     a.add_argument("--chat-url", required=True, help="the chat server as this host reaches it")
+    a.add_argument("--kill-switch", type=Path, action="append",
+                   help="a file whose presence switches the agent off (repeatable; default: <config>/disabled)")
     args = ap.parse_args(argv)
 
     from . import actuator as engine
     from . import runner
-    r = runner.from_files(args.pack, args.secrets, args.state, args.mode)
+    r = runner.from_files(args.pack, args.secrets, args.state, args.mode, kill_switches=args.kill_switch)
     with engine.run_lock(args.state) as got:
         if not got:
             print("another cycle is running", file=sys.stderr)

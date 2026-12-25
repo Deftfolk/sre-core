@@ -315,3 +315,50 @@ def test_the_core_action_playbooks_pass_syntax_check():
                              timeout=120, env={**os.environ, "ANSIBLE_LOCALHOST_WARNING": "False",
                                                "ANSIBLE_INVENTORY_UNPARSED_WARNING": "False"})
         assert out.returncode == 0, f.name + out.stdout + out.stderr
+
+
+# ── the kill switch (R0.1, #7) ──────────────────────────────────────────────────────────────────────────────
+
+def test_an_approved_card_is_refused_while_a_kill_switch_is_present(tmp_path):
+    r, ran = _runner(tmp_path, FakeIO())
+    stop = tmp_path / "config" / "disabled"
+    r.kill_switches = (stop,)
+    stop.parent.mkdir()
+    stop.write_text("")
+    p = _propose(r, level="APPROVE")
+    bridge = FakeBridge([{"proposal": p, "post_id": POST}])
+    report = r.cycle(bridge, FakeMM(r, p))
+    assert not ran and "refused" in report[0] and "kill switch present" in report[0]
+    events = [json.loads(x)["event"] for x in (r.state_dir / "audit.jsonl").read_text().splitlines()]
+    assert "started" not in events and events[-1] == "refused"
+    assert bridge.outcomes and bridge.outcomes[0]["status"] == "refused"       # posted back in the card's thread
+    stop.unlink()                                                              # a refused card never runs later
+    assert r.cycle(bridge, FakeMM(r, p)) == [] and not ran
+
+
+def test_intake_signs_nothing_while_a_kill_switch_is_present(tmp_path):
+    r, _ = _runner(tmp_path, FakeIO())
+    stop = tmp_path / "disabled"
+    stop.write_text("")
+    r.kill_switches = (stop,)
+    chat = ChatServer(FakeIO())
+    report = r.intake([{"action": "restart_container", "target": "searxng", "reason": "x", "alertname": "SearxngDown",
+                        "fingerprint": "abcdef12"}], chat.post)
+    assert "kill switch present" in report[0] and r.open_state() == {} and not chat.posts
+
+
+def test_the_kill_switch_defaults_to_the_config_directory_the_pack_sits_in(tmp_path):
+    pack_dir = tmp_path / "config" / "sre-pack"
+    shutil.copytree(V2, pack_dir)
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "actions_hmac_key").write_bytes(KEY)
+    (secrets / "ids.json").write_text(json.dumps({"approver_ids": [OWNER], "decisions_channel_id": CHANNEL}))
+    r = runner.from_files(pack_dir / "pack.json", secrets, tmp_path / "state", "dry-run", io=FakeIO())
+    assert r.kill_switches == ((tmp_path / "config" / "disabled").resolve(),) and r.killed() == ""
+    (tmp_path / "config" / "disabled").write_text("")
+    assert r.killed().endswith("disabled")
+    other = tmp_path / "off"
+    r = runner.from_files(pack_dir / "pack.json", secrets, tmp_path / "state", "dry-run", io=FakeIO(),
+                          kill_switches=(other,))
+    assert r.kill_switches == (other,) and r.killed() == ""
