@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from sre_core import cards, guards  # noqa: E402
 
-NOW = dt.datetime(2026, 12, 26, 15, 0, tzinfo=dt.UTC)
+NOW = dt.datetime(2026, 12, 26, 15, 0, tzinfo=dt.timezone.utc)
 
 
 def _at(minutes_ago: float) -> str:

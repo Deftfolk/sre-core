@@ -76,6 +76,7 @@ def test_every_container_is_non_root_read_only_and_ports_bind_loopback():
         assert c["securityContext"]["runAsNonRoot"]
         assert all(p.get("hostIP") == "127.0.0.1" for p in c.get("ports", []))
     assert "OPENAI_API_KEY" not in {e["name"] for e in cs["bridge"]["env"]}   # the model key stays with HolmesGPT
+    assert {"containerPort": 19704, "hostPort": 19704, "hostIP": "127.0.0.1"} in cs["bridge"]["ports"]  # the slash command
 
 
 def test_the_launchd_jobs_take_the_products_label_and_run_from_the_core():

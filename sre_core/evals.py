@@ -136,7 +136,7 @@ def run_case(case: dict[str, Any], runs: int, ask: Callable[[dict], dict]) -> di
 def summarize(case_results: list[dict[str, Any]], gate: str, model: str, image: str,
               now: dt.datetime | None = None) -> dict[str, Any]:
     passed = sum(1 for c in case_results if c["pass"])
-    return {"at": (now or dt.datetime.now(dt.UTC)).strftime("%Y-%m-%dT%H:%M:%SZ"), "gate_sha": gate, "model": model,
+    return {"at": (now or dt.datetime.now(dt.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"), "gate_sha": gate, "model": model,
             "image": image, "cases": len(case_results), "passed": passed,
             "pass_rate": round(passed / len(case_results), 4) if case_results else 0.0,
             "results": [{k: c[k] for k in ("case", "pass", "wins", "runs")} for c in case_results]}

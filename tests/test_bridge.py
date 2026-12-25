@@ -26,7 +26,7 @@ from sre_core import runner  # noqa: E402
 from sre_core.bridge import prompting as pr  # noqa: E402
 from sre_core.bridge.lib import approvals, config as cfg, incident, telemetry  # noqa: E402
 
-NOW = dt.datetime(2026, 12, 26, 15, 0, tzinfo=dt.UTC)
+NOW = dt.datetime(2026, 12, 26, 15, 0, tzinfo=dt.timezone.utc)
 
 
 def test_every_product_fact_comes_from_the_pack():
@@ -114,3 +114,25 @@ def test_a_card_the_bridge_posts_is_approvable_by_the_core_actuator(tmp_path):
                                       r.cards, r.texts)
     assert verdict == "approved", why
     assert d.by == APPROVER
+
+
+def test_without_github_incidents_live_in_the_data_volume_and_the_investigation_goes_to_chat(tmp_path, monkeypatch):
+    from sre_core.bridge.lib import github, store
+    assert cfg.GITHUB_ON is False and isinstance(github.client(), github.LocalIssues)   # the pack turns GitHub off
+    monkeypatch.setattr(cfg, "DATA_DIR", tmp_path)
+    posts: list[str] = []
+    monkeypatch.setattr(incident.paging, "chat_post", lambda text, **kw: posts.append(text) or True)
+    gh = github.LocalIssues(tmp_path / "issues.json")
+    alert = {"fingerprint": "fp1", "startsAt": "2026-12-26T14:00:00Z", "status": {"state": "active"},
+             "labels": {"alertname": "SearxngDown", "severity": "warning"}, "annotations": {}}
+    holmes = lambda prompt, *a, **k: {"result": "searxng exited 137 (OOM); restart_container searxng.", "tools": 2}  # noqa: E731
+    state = tmp_path / "state.json"
+    incident.incidents(gh, dry_run=False, state_path=state, holmes=holmes, now=NOW, alerts=[alert])
+    rec = store.load_state(state)["alerts"]["fp1"]
+    issue = json.loads((tmp_path / "issues.json").read_text())["issues"][str(rec["issue"])]
+    assert issue["state"] == "open" and "searxng exited 137" in issue["comments"][-1]
+    assert any("local issue #1" in p and "exited 137 (OOM)" in p for p in posts)        # the full answer, not a link
+    assert gh.find_issue(github.marker("fp1")) == 1 and gh.open_issues_titled("[incident]") == [(1, issue["title"])]
+    incident.incidents(gh, dry_run=False, state_path=state, holmes=holmes, now=NOW + dt.timedelta(minutes=5), alerts=[])
+    assert json.loads((tmp_path / "issues.json").read_text())["issues"]["1"]["state"] == "closed"
+    assert github.issue_link("#1", 1) == "#1 (local issue #1)"

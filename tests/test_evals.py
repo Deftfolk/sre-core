@@ -77,7 +77,7 @@ def test_fixtures_become_observer_files_and_the_alert_alertmanagers_answer(tmp_p
 
 def test_the_result_is_signed_and_tampering_is_detected():
     res = evals.summarize([{"case": "a", "pass": True, "wins": 3, "runs": 3}, {"case": "b", "pass": False, "wins": 1, "runs": 3}],
-                          "sha", "default", "img@sha256:x", dt.datetime(2026, 12, 26, tzinfo=dt.UTC))
+                          "sha", "default", "img@sha256:x", dt.datetime(2026, 12, 26, tzinfo=dt.timezone.utc))
     assert res["pass_rate"] == 0.5
     signed = evals.sign(b"k" * 32, res)
     assert evals.verify(b"k" * 32, signed)
