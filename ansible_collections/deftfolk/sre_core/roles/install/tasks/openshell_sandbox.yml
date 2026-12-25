@@ -21,7 +21,9 @@
     sre_osh_profiles: [sre-llm, sre-ops]
     sre_osh_providers: >-
       {{ [{'name': 'sre-llm', 'type': 'sre-llm', 'creds': {'OPENAI_API_KEY': sre_model_env.OPENAI_API_KEY}},
-          {'name': 'sre-ops', 'type': 'sre-ops', 'creds': {'OBSERVER_TOKEN': sre_sec.observer_token}}]
+          {'name': 'sre-ops', 'type': 'sre-ops', 'creds': {'OBSERVER_TOKEN': sre_sec.observer_token}
+            | combine({'ALERTMANAGER_BASIC': sre_sec.alertmanager_basic_b64 | default('')}
+                      if sre_p.integrations.alertmanager.auth | default(false) else {})}]
          + ([{'name': 'sre-toolsets', 'type': 'sre-toolsets', 'creds': sre_toolset_env | default({})}] if with_toolsets else []) }}
     sre_holmes_sandbox:
       name: holmesgpt

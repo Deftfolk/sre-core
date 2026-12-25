@@ -65,11 +65,13 @@ def _containers(placement, signer, flow=None, toolset_env=None):
 
 def test_the_bridge_never_holds_the_signing_key_when_the_actuator_signs():
     cs, _ = _containers("sandbox", "actuator")
-    assert "holmes" not in cs and "bridge" in cs                          # HolmesGPT is in its sandbox
+    assert "holmes" not in cs and "bridge" in cs                          # HolmesGPT is always its sandbox
     assert "ACTIONS_HMAC_KEY" not in {e["name"] for e in cs["bridge"]["env"]}
     assert "ACTIONS_HMAC_KEY" not in _render("secrets.yaml.j2", "sandbox", "actuator")
-    cs, _ = _containers("pod", "bridge")
-    assert "holmes" in cs and "ACTIONS_HMAC_KEY" in {e["name"] for e in cs["bridge"]["env"]}
+    cs, _ = _containers("sandbox", "bridge")
+    assert "holmes" not in cs and "ACTIONS_HMAC_KEY" in {e["name"] for e in cs["bridge"]["env"]}
+    secrets = _render("secrets.yaml.j2", "sandbox", "actuator")
+    assert "OPENAI_API_KEY" not in secrets and "observer-header" not in secrets   # the sandbox's are providers
 
 
 def test_every_container_is_non_root_read_only_and_ports_bind_loopback():
@@ -105,7 +107,7 @@ def test_the_playbooks_pass_ansible_syntax_check():
 
 def test_every_container_has_limits_and_a_liveness_probe_and_bundled_monitoring_is_in_the_pod():
     cs, pod = _containers("pod", "actuator")
-    assert {"holmes", "bridge", "prometheus", "alertmanager"} <= set(cs)
+    assert {"bridge", "prometheus", "alertmanager"} <= set(cs) and "holmes" not in cs
     for c in cs.values():
         assert c["resources"]["limits"]["memory"] and (c["livenessProbe"].get("httpGet") or c["livenessProbe"]["exec"])
     for name in ("prometheus", "alertmanager"):                 # no curl in these images: Podman's httpGet would always fail
@@ -165,20 +167,11 @@ def test_the_flow_worker_job_runs_the_worker_from_its_venv_on_temporals_loopback
 
 
 
-def test_toolset_credentials_reach_only_holmes_through_its_secret():
-    creds = {"SRE_TOOLSET_LOKI_KEY": "glsa-secret"}
-    cs, _ = _containers("pod", "actuator", toolset_env=creds)
-    holmes = {e["name"]: e for e in cs["holmes"]["env"]}
-    assert holmes["SRE_TOOLSET_LOKI_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "deftfolk-sre-holmes-env",
-                                                                           "key": "SRE_TOOLSET_LOKI_KEY"}
-    for name, c in cs.items():                              # the credential goes to HolmesGPT and nowhere else
-        if name != "holmes":
-            assert not any(e["name"].startswith("SRE_TOOLSET_") for e in c.get("env", []))
-    secret = next(d for d in yaml.safe_load_all(_render("secrets.yaml.j2", "pod", toolset_env=creds))
-                  if d["metadata"]["name"].endswith("-holmes-env"))
-    assert secret["stringData"]["SRE_TOOLSET_LOKI_KEY"] == "glsa-secret"
-    assert "glsa-secret" not in _render("pod.yaml.j2", "pod", toolset_env=creds)        # values only in the Secret
-    assert _render("pod.yaml.j2", "pod") == _render("pod.yaml.j2", "pod", toolset_env={})   # none: unchanged
+def test_toolset_credentials_never_reach_the_agent_pod():
+    creds = {"SRE_TOOLSET_LOKI_KEY": "glsa-secret"}                   # they go to the sandbox as provider placeholders
+    pod, secrets = _render("pod.yaml.j2", "sandbox", toolset_env=creds), _render("secrets.yaml.j2", "sandbox", toolset_env=creds)
+    assert "SRE_TOOLSET_LOKI_KEY" not in pod and "glsa-secret" not in pod and "glsa-secret" not in secrets
+    assert pod == _render("pod.yaml.j2", "sandbox", toolset_env={})
 
 
 # ── the bundled OpenShell platform (O1, #48) ────────────────────────────────────────────────────────────────
@@ -225,13 +218,15 @@ def test_the_holmes_sandbox_volumes_are_all_read_only():
     assert all(c["metadata"]["labels"]["openshell.ai/sandbox-attachable"] == "true" for c in claims.values())
 
 
-def _profile(name, base="https://llm.example.com:8443/v1/"):
+def _profile(name, base="https://llm.example.com:8443/v1/", am_auth=False):
     from urllib.parse import urlsplit
     p = _filters()["sre_pack"](str(V2))
+    p["integrations"]["alertmanager"]["auth"] = am_auth
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(COLL / "roles" / "install" / "templates")),
                              undefined=jinja2.StrictUndefined)
     import re as _re
     env.filters["regex_replace"] = lambda v, pat, rep: _re.sub(pat, rep, v)
+    env.filters["urlsplit"] = lambda url: urlsplit(url)
     return yaml.safe_load(env.get_template(f"openshell/profile-{name}.yaml.j2").render(sre_p=p, sre_llm_url=urlsplit(base)))
 
 
@@ -276,5 +271,17 @@ def test_a_sandboxed_agent_reaches_holmesgpt_through_the_gateway_with_its_ca():
     secret = next(d for d in yaml.safe_load_all(_render("secrets.yaml.j2", "sandbox", ca=ca))
                   if d["metadata"]["name"].endswith("-openshell-ca"))
     assert secret["stringData"]["ca-bundle.pem"] == ca
-    plain = yaml.safe_load(_render("pod.yaml.j2", "pod", ca=ca))                    # in-pod HolmesGPT: no gateway path
-    assert "hostAliases" not in plain["spec"] and "openshell-ca" not in _render("secrets.yaml.j2", "pod", ca=ca)
+    plan = yaml.safe_load(_render("pod.yaml.j2", "sandbox"))                       # --check: no CA read yet, no wiring
+    assert "hostAliases" not in plan["spec"] and "openshell-ca" not in _render("secrets.yaml.j2", "sandbox")
+
+
+
+def test_alertmanager_auth_is_a_placed_credential_in_the_ops_profile():
+    ops = _profile("ops", am_auth=True)
+    assert {"name": "alertmanager", "env_vars": ["ALERTMANAGER_BASIC"], "required": True, "auth_style": "header",
+            "header_name": "authorization"} in ops["credentials"]
+    am = [e for e in ops["endpoints"] if e["port"] == 19701]
+    assert am and am[0]["host"] == "host.openshell.internal" and all(r["allow"]["method"] == "GET" for r in am[0]["rules"])
+    assert len(_profile("ops")["credentials"]) == 1
+    script = (ROOT / "templates" / "openshell" / "holmes-start.sh").read_text()
+    assert 'printf \'Authorization: Basic %s\' "$ALERTMANAGER_BASIC"' in script

@@ -12,7 +12,7 @@ landlock:
 network_policies:
   sre-metrics:
     endpoints:
-      - host: host.openshell.internal
+      - host: @@PROMETHEUS_HOST@@
         port: @@PROMETHEUS_PORT@@
         protocol: rest
         enforcement: enforce
@@ -21,13 +21,7 @@ network_policies:
           - allow: {method: POST, path: "/api/v1/query"}
           - allow: {method: POST, path: "/api/v1/query_range"}
           - allow: {method: GET, path: "/-/healthy"}
-      - host: host.openshell.internal
-        port: @@ALERTMANAGER_PORT@@
-        protocol: rest
-        enforcement: enforce
-        rules:
-          - allow: {method: GET, path: "/api/v2/**"}
-          - allow: {method: GET, path: "/-/healthy"}
+@@ALERTMANAGER_ENDPOINT@@
 @@EXTRA_ENDPOINTS@@
     binaries:                       # OpenShell matches each connection to one of these executables (globs: one component)
       - {path: "/usr/local/bin/python3*"}

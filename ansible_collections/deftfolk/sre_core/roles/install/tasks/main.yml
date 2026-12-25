@@ -236,13 +236,11 @@
   changed_when: "'CREATED' in sre_volume.stdout"
   when: not ansible_check_mode
 
-- name: The product's own OpenShell platform (integrations.openshell.mode bundled)
+- name: The product's own OpenShell platform (mandatory; integrations.openshell.mode bundled)
   ansible.builtin.include_tasks: openshell.yml
-  when: (sre_p.integrations.openshell | default({})).mode | default('off') == 'bundled'
 
-- name: HolmesGPT in the product's OpenShell sandbox (holmes.placement sandbox on the bundled gateway)
+- name: HolmesGPT in the product's OpenShell sandbox (mandatory)
   ansible.builtin.include_tasks: openshell_sandbox.yml
-  when: (sre_p.integrations.openshell | default({})).mode | default('off') == 'bundled' and sre_p.holmes.placement == 'sandbox'
 
 - name: Pod secrets (in memory only)
   ansible.builtin.set_fact:

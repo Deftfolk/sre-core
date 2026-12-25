@@ -78,18 +78,31 @@ def values(pack: Any, eval_url: str | None = None) -> dict[str, str]:
         "TOOL_PREFIX": hm.get("tool_prefix", "sre"),
         "METRIC_PREFIX": pack["namespace"].get("metric_prefix", "sre"),
         "SKILLS_DIR": f"{CONFIG_DIR}/skills",
-        "PROMETHEUS_URL": f"http://{host}:{_port(prom)}" if sandboxed else prom.rstrip("/"),
-        "ALERTMANAGER_URL": f"http://{host}:{_port(am)}" if sandboxed else am.rstrip("/"),
+        # a sandbox reaches bundled monitoring on the host (its loopback ports, through the gateway's host alias) and
+        # external monitoring where the pack says it is
+        "PROMETHEUS_URL": (f"http://{host}:{_port(prom)}" if sandboxed and it["prometheus"]["mode"] == "bundled"
+                           else prom.rstrip("/")),
+        "ALERTMANAGER_URL": (f"http://{host}:{_port(am)}" if sandboxed and it["alertmanager"]["mode"] == "bundled"
+                             else am.rstrip("/")),
         "OBSERVER_URL": f"http://{host}:{it['observer']['port']}",
         "OBSERVER_HEADER": f"{secrets}/observer/header",
         "ALERTMANAGER_AUTH": f"-H @{secrets}/alertmanager/header " if it["alertmanager"].get("auth") else "",
         "PROMETHEUS_PORT": str(_port(it["prometheus"]["url"])),
         "ALERTMANAGER_PORT": str(_port(it["alertmanager"]["url"])),
+        "PROMETHEUS_HOST": "host.openshell.internal" if it["prometheus"]["mode"] == "bundled"
+                           else str(urlparse(it["prometheus"]["url"]).hostname),
+        "ALERTMANAGER_HOST": "host.openshell.internal" if it["alertmanager"]["mode"] == "bundled"
+                             else str(urlparse(it["alertmanager"]["url"]).hostname),
         "PRODUCT": pack["id"],
         "OBSERVER_PORT": str(it["observer"]["port"]),
         "ALERTMANAGER_TARGET": "127.0.0.1:9093" if it["alertmanager"]["mode"] == "bundled"
                                else f"{urlparse(it['alertmanager']['url']).hostname}:{_port(it['alertmanager']['url'])}",
     }
+    # without auth Alertmanager is a policy endpoint; with auth it is the sre-ops provider's (the credential is placed)
+    v["ALERTMANAGER_ENDPOINT"] = "" if it["alertmanager"].get("auth") else (
+        f"      - host: {v['ALERTMANAGER_HOST']}\n        port: {v['ALERTMANAGER_PORT']}\n        protocol: rest\n"
+        "        enforcement: enforce\n        rules:\n          - allow: {method: GET, path: \"/api/v2/**\"}\n"
+        "          - allow: {method: GET, path: \"/-/healthy\"}")
     v["PROMETHEUS_ENABLED"] = "true"
     if eval_url:
         v.update(OBSERVER_URL=eval_url.rstrip("/"), ALERTMANAGER_URL=eval_url.rstrip("/"), ALERTMANAGER_AUTH="",

@@ -100,9 +100,8 @@
       "enabled": false
     },
     "openshell": {
-      "mode": "external",
-      "gateway_port": 19705,
-      "cli": "openshell/os"
+      "mode": "bundled",
+      "gateway_port": 19705
     }
   },
   "install": {

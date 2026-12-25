@@ -74,29 +74,33 @@ def test_deftfolks_tool_names_are_rendered_with_its_prefix():
     assert DEFTFOLK_TOOLS <= set(_tools(render.render(*_pack())))
 
 
-def test_a_pod_placement_uses_the_packs_urls_and_no_sandbox_policy(tmp_path):
-    def pod(d):
-        d["holmes"]["placement"] = "pod"
+def test_the_sandbox_reaches_bundled_monitoring_on_the_host_and_alertmanager_auth_by_provider(tmp_path):
+    def auth(d):
         d["integrations"]["alertmanager"]["auth"] = True
         d["holmes"]["tool_prefix"] = "podman"
-    files = render.render(*_pack(pod, tmp_path))
-    assert "openshell/holmes-policy.yaml" not in files
+    files = render.render(*_pack(auth, tmp_path))
     tools = _tools(files)
-    assert "podman_logs" in tools and "http://host.containers.internal:19702/v1/logs/" in tools["podman_logs"]
-    # bundled in the same pod: reached in-pod
-    assert "-H @/var/lib/sre-secrets/alertmanager/header http://127.0.0.1:9093/api/v2/silences" in tools["alertmanager_silences"]
+    assert "http://host.openshell.internal:19702/v1/logs/" in tools["podman_logs"]
+    assert "-H @/tmp/sre-secrets/alertmanager/header http://host.openshell.internal:19701/api/v2/silences" in tools["alertmanager_silences"]
+    policy = yaml.safe_load(files["openshell/holmes-policy.yaml"])
+    hosts = [(e["host"], e["port"]) for e in policy["network_policies"]["sre-metrics"]["endpoints"]]
+    assert ("host.openshell.internal", 19700) in hosts and ("host.openshell.internal", 19701) not in hosts   # AM: provider
     assert "prometheus/prometheus.yml" in files and "alertmanager/alertmanager.yml" in files
+    files = render.render(*_pack(lambda d: None, tmp_path / "noauth"))
+    hosts = [e["host"] + ":" + str(e["port"]) for e in yaml.safe_load(files["openshell/holmes-policy.yaml"])["network_policies"]["sre-metrics"]["endpoints"]]
+    assert "host.openshell.internal:19701" in hosts                                          # no auth: a policy endpoint
 
 
-def test_external_monitoring_keeps_the_packs_urls_and_renders_no_bundled_config(tmp_path):
+def test_external_monitoring_keeps_the_packs_urls_and_the_sandbox_may_reach_them(tmp_path):
     def ext(d):
-        d["holmes"]["placement"] = "pod"
         d["integrations"]["prometheus"].update(mode="external", url="http://prom.example:9090")
         d["integrations"]["alertmanager"].update(mode="external", url="http://am.example:9093")
     files = render.render(*_pack(ext, tmp_path))
     assert "prometheus/prometheus.yml" not in files and "alertmanager/alertmanager.yml" not in files
     assert "http://am.example:9093/api/v2/silences" in _tools(files)["alertmanager_silences"]
     assert yaml.safe_load(files["holmes/config.yaml"])["toolsets"]["prometheus/metrics"]["config"]["prometheus_url"] == "http://prom.example:9090"
+    eps = yaml.safe_load(files["openshell/holmes-policy.yaml"])["network_policies"]["sre-metrics"]["endpoints"]
+    assert {("prom.example", 9090), ("am.example", 9093)} <= {(e["host"], e["port"]) for e in eps}
 
 
 def test_bundled_prometheus_scrapes_the_observer_and_the_bridge_and_loads_every_rule_file():

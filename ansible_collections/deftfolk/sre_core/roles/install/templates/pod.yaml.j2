@@ -1,7 +1,7 @@
 {# The SRE agent's pod (sre-core). Rendered by deftfolk.sre_core.install; secret values live only in the Secret
    documents (secrets.yaml.j2), piped to `podman kube play`, never written. No container mounts the Podman socket:
    container facts come from the host observer over HTTP.
-   - holmes: HolmesGPT, investigate-only, absent when it runs in an OpenShell sandbox (holmes.placement sandbox);
+   - HolmesGPT is not in this pod: it runs in the product's OpenShell sandbox (mandatory; tasks/openshell_sandbox.yml);
    - bridge: alerts -> investigations -> chat; never the model key; with actions.signer actuator never the signing
      key either (it queues proposals; the host actuator signs);
    - temporal-db, temporal-setup, temporal (+ temporal-ui): the Temporal backbone when the pack enables flow
@@ -10,7 +10,7 @@
      A Temporal message is never an approval (the worker re-checks the chat server). #}
 {% set sre_flow = (sre_p.flow | default({})) %}
 {% set sre_flow_on = sre_flow.enabled | default(false) %}
-{% set sre_via_gateway = sre_p.holmes.placement == 'sandbox' and (sre_osh_ca_bundle | default('')) %}
+{% set sre_via_gateway = (sre_osh_ca_bundle | default('')) | length > 0 %}
 apiVersion: v1
 kind: Pod
 metadata:
@@ -37,52 +37,6 @@ spec:
       volumeMounts:
         - {name: data, mountPath: /data}
   containers:
-{% if sre_p.holmes.placement == 'pod' %}
-    - name: holmes
-      image: {{ sre_image }}
-      command: ["python", "-u", "server.py"]
-      workingDir: /app
-      env:
-        - name: OPENAI_API_KEY
-          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-holmes-env, key: OPENAI_API_KEY}}
-        - name: OPENAI_API_BASE
-          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-holmes-env, key: OPENAI_API_BASE}}
-        - name: HOLMES_API_KEY
-          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-holmes-env, key: HOLMES_API_KEY}}
-        - name: SRE_MODEL                 # the model name, kept out of git by products that want it so (model.env)
-          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-holmes-env, key: SRE_MODEL}}
-{% for k in (sre_toolset_env | default({})).keys() %}
-        - name: {{ k }}                   # a read-only credential for a built-in toolset (holmes.builtin_toolsets)
-          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-holmes-env, key: {{ k }}}}
-{% endfor %}
-        - {name: ENABLED_BY_DEFAULT_TOOLSETS, value: ""}
-        - {name: ENABLE_TELEMETRY, value: "false"}
-        - {name: ROBUSTA_AI, value: "false"}
-        - {name: LITELLM_LOCAL_MODEL_COST_MAP, value: "True"}
-        - {name: HOME, value: /tmp}
-        - {name: HOLMES_CONFIGPATH_DIR, value: /etc/sre-agent/holmes}
-        - {name: MODEL_LIST_FILE_LOCATION, value: /etc/sre-agent/holmes/model_list.yaml}
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 65534
-        runAsGroup: 65534
-        readOnlyRootFilesystem: true
-        allowPrivilegeEscalation: false
-        capabilities: {drop: [ALL]}
-      resources: {limits: {memory: 2Gi, cpu: "2"}}
-      livenessProbe:
-        httpGet: {path: /healthz, port: 5050}
-        initialDelaySeconds: 60
-        periodSeconds: 60
-        failureThreshold: 3
-      volumeMounts:
-        - {name: config, mountPath: /etc/sre-agent, readOnly: true}
-        - {name: observer-header, mountPath: /var/lib/sre-secrets/observer, readOnly: true}
-{% if sre_p.integrations.alertmanager.auth | default(false) %}
-        - {name: alertmanager-header, mountPath: /var/lib/sre-secrets/alertmanager, readOnly: true}
-{% endif %}
-        - {name: holmes-tmp, mountPath: /tmp}
-{% endif %}
     - name: bridge
       image: {{ sre_image }}
       command: ["python", "-u", "{{ sre_image_core_dir }}/bin/sre-bridge", "--loop"]
@@ -90,7 +44,7 @@ spec:
         - {name: SRE_PACK_FILE, value: /etc/sre-agent/sre-pack/pack.json}
         - {name: OPS_CONFIG_DIR, value: /etc/sre-agent}
         - {name: OPS_DATA_DIR, value: /var/lib/ops-agent}
-        - {name: HOLMES_URL, value: "{{ 'http://127.0.0.1:5050' if sre_p.holmes.placement == 'pod' else sre_holmes_url }}"}
+        - {name: HOLMES_URL, value: "{{ sre_holmes_url }}"}       # HolmesGPT in its sandbox, behind the gateway
         - {name: HOLMES_CONFIG_FILE, value: /etc/sre-agent/holmes/config.yaml}
         - {name: CHATOPS_CONVERSATIONS, value: "1"}
 {% if sre_via_gateway %}
@@ -278,14 +232,6 @@ spec:
       persistentVolumeClaim: {claimName: {{ sre_p.install.volume }}}
     - name: config
       hostPath: {path: {{ sre_config_dir }}, type: Directory}
-    - name: observer-header
-      secret: {secretName: {{ sre_p.install.secret_prefix }}-holmes-files, items: [{key: observer-header, path: header}]}
-{% if sre_p.integrations.alertmanager.auth | default(false) %}
-    - name: alertmanager-header
-      secret: {secretName: {{ sre_p.install.secret_prefix }}-holmes-files, items: [{key: alertmanager-header, path: header}]}
-{% endif %}
-    - name: holmes-tmp
-      emptyDir: {medium: Memory}
     - name: bridge-tmp
       emptyDir: {medium: Memory}
 {% if sre_via_gateway %}

@@ -340,10 +340,13 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         _builtin_toolsets(p, hm)
     if hm and "tool_prefix" in hm and not (isinstance(hm["tool_prefix"], str) and re.fullmatch(r"[a-z][a-z0-9]{0,15}", hm["tool_prefix"])):
         p.append("holmes.tool_prefix: lowercase letters and digits (the <prefix>_ps, <prefix>_logs tool names)")
-    if hm and hm.get("placement") not in ("pod", "sandbox"):
-        p.append("holmes.placement: pod or sandbox")
-    if hm and hm.get("placement") == "sandbox" and (it or {}).get("openshell", {}).get("mode") not in ("external", "bundled"):
-        p.append("holmes.placement: sandbox needs integrations.openshell.mode bundled or external")
+    # OpenShell is mandatory (docs/BUILD-VS-ADOPT.md decision 10; CONTRACT.md section 1): HolmesGPT always runs in
+    # its product's own sandbox on the gateway the core provisions. Migration: docs/MIGRATION-1.0.md.
+    if hm and hm.get("placement") != "sandbox":
+        p.append("holmes.placement: sandbox (OpenShell is mandatory since sre-core 1.0: see docs/MIGRATION-1.0.md)")
+    if hm and (it or {}).get("openshell", {}).get("mode") != "bundled":
+        p.append("integrations.openshell: {mode: bundled, gateway_port: <host loopback port>} (the core provisions "
+                 "this product's own gateway since sre-core 1.0: see docs/MIGRATION-1.0.md)")
     if hm and not (isinstance(hm.get("model"), str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,100}", hm["model"])):
         p.append("holmes.model: a model_list key")
     if hm:

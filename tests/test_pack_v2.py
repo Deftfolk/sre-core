@@ -45,7 +45,7 @@ def _v2():
     (lambda d: d["integrations"]["alertmanager"].update(intake="push"), "intake"),
     (lambda d: d["integrations"]["chat"].update(kind="slack"), "chat.kind"),
     (lambda d: d["integrations"]["openshell"].update(mode="managed"), "openshell.mode"),
-    (lambda d: d["integrations"].pop("openshell"), "needs integrations.openshell.mode bundled or external"),
+    (lambda d: d["integrations"].pop("openshell"), "integrations.openshell: {mode: bundled"),
     (lambda d: d["holmes"].update(toolsets=["/etc/passwd"]), "relative to the pack"),
     (lambda d: d["holmes"].update(model_list="../secrets.yaml"), "relative to the pack"),
     (lambda d: d["routing"].update(skill_by_alert=[["(", "x"]]), "bad regex"),
@@ -122,8 +122,6 @@ def test_builtin_toolsets_are_allowlisted_and_their_credentials_never_live_in_th
     d["holmes"]["builtin_toolsets"] = {"elasticsearch/data": {"config": {"api_url": "https://es:9200",
                                                                          "password": "{{ env.SRE_TOOLSET_ES_PW }}"}}}
     assert any("password cannot be placed by the sandbox yet" in x for x in pack.validate(d))
-    d["holmes"]["placement"] = "pod"
-    assert pack.validate(d) == []                                                     # a pod uses the env directly
     d["holmes"]["builtin_toolsets"] = LOKI
     assert pack.toolset_env(d["holmes"]) == ["SRE_TOOLSET_LOKI_KEY"]
     for bad, problem in [
@@ -144,7 +142,7 @@ def test_builtin_toolsets_render_into_holmes_config_but_not_into_an_eval(tmp_pat
     f = tmp_path / "p" / "pack.json"
     before = render.gate_sha(pack.load(f), f.parent)
     d = json.loads(f.read_text())
-    d["holmes"]["placement"], d["holmes"]["builtin_toolsets"] = "pod", LOKI
+    d["holmes"]["builtin_toolsets"] = LOKI
     f.write_text(json.dumps(d))
     p = pack.load(f)
     cfg = yaml.safe_load(render.render(p, f.parent)["holmes/config.yaml"])
@@ -157,16 +155,22 @@ def test_builtin_toolsets_render_into_holmes_config_but_not_into_an_eval(tmp_pat
 
 def test_openshell_bundled_mode_and_the_cli_the_observer_and_actuator_share():
     d = _v2()
-    d["integrations"]["openshell"] = {"mode": "bundled", "gateway_port": 19705}
-    assert pack.validate(d) == []
+    assert d["integrations"]["openshell"] == {"mode": "bundled", "gateway_port": 19705} and pack.validate(d) == []
     root = Path(d["namespace"]["state_root"]).expanduser()
     assert pack.openshell_cli(d) == root / "sre" / "openshell" / "os"
     d["integrations"]["openshell"]["cli"] = "openshell/os"
     assert any("not with mode bundled" in x for x in pack.validate(d))
-    d["integrations"]["openshell"] = {"mode": "external", "gateway_port": 19705, "cli": "openshell/os"}
-    assert pack.validate(d) == [] and pack.openshell_cli(d) == root / "openshell/os"
     d["integrations"]["openshell"] = {"mode": "bundled", "gateway_port": 19705, "host_gateway_ip": "999.1.1.1"}
     assert any("host_gateway_ip" in x for x in pack.validate(d))
+
+
+def test_openshell_is_mandatory_since_1_0():
+    d = _v2()
+    d["holmes"]["placement"] = "pod"
+    assert any("holmes.placement: sandbox (OpenShell is mandatory since sre-core 1.0" in x for x in pack.validate(d))
+    d = _v2()
+    d["integrations"]["openshell"] = {"mode": "external", "gateway_port": 19705, "cli": "openshell/os"}
+    assert any("integrations.openshell: {mode: bundled" in x and "MIGRATION-1.0" in x for x in pack.validate(d))
 
 
 

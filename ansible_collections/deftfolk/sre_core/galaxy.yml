@@ -1,6 +1,6 @@
 namespace: deftfolk
 name: sre_core
-version: 0.3.0
+version: 1.0.0
 readme: README.md
 authors: [Deftfolk]
 description: Install, converge, test and remove a product's SRE agent (sre-core) from its product pack.

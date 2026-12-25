@@ -7,6 +7,9 @@ umask 077
 S=/tmp/sre-secrets
 mkdir -p "$S/observer" /tmp/.holmes
 printf 'Authorization: Bearer %s' "$OBSERVER_TOKEN" > "$S/observer/header"
+if [ -n "${ALERTMANAGER_BASIC:-}" ]; then          # only when the pack's Alertmanager needs auth (a placeholder too)
+  mkdir -p "$S/alertmanager"; printf 'Authorization: Basic %s' "$ALERTMANAGER_BASIC" > "$S/alertmanager/header"
+fi
 cp /etc/sre-agent/holmes/config.yaml /tmp/.holmes/config.yaml
 cd /app
 exec python -u server.py
