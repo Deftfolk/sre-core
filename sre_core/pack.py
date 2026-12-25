@@ -213,7 +213,10 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
     it = _keys(p, "integrations", d.get("integrations"), {"prometheus", "alertmanager", "observer", "bridge", "chat"},
                frozenset({"github", "openshell"}))
     for k in ("prometheus", "alertmanager"):
-        sec = _keys(p, f"integrations.{k}", it.get(k), {"mode", "url"}, frozenset({"intake"} if k == "alertmanager" else set())) if it else {}
+        sec = _keys(p, f"integrations.{k}", it.get(k), {"mode", "url"},
+                    frozenset({"intake", "auth"} if k == "alertmanager" else set())) if it else {}
+        if k == "alertmanager" and sec and "auth" in sec and not isinstance(sec["auth"], bool):
+            p.append("integrations.alertmanager.auth: true (the agent sends a header file) or false")
         if sec and sec.get("mode") not in ("bundled", "external"):
             p.append(f"integrations.{k}.mode: bundled or external")
         if sec and not (isinstance(sec.get("url"), str) and _URL.match(sec["url"])):
@@ -245,7 +248,9 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         if osh and osh.get("mode") == "external":
             _port(p, "integrations.openshell.gateway_port", osh.get("gateway_port"))
 
-    hm = _keys(p, "holmes", d.get("holmes"), {"placement", "model", "toolsets", "model_list"})
+    hm = _keys(p, "holmes", d.get("holmes"), {"placement", "model", "toolsets", "model_list"}, frozenset({"tool_prefix"}))
+    if hm and "tool_prefix" in hm and not (isinstance(hm["tool_prefix"], str) and re.fullmatch(r"[a-z][a-z0-9]{0,15}", hm["tool_prefix"])):
+        p.append("holmes.tool_prefix: lowercase letters and digits (the <prefix>_ps, <prefix>_logs tool names)")
     if hm and hm.get("placement") not in ("pod", "sandbox"):
         p.append("holmes.placement: pod or sandbox")
     if hm and hm.get("placement") == "sandbox" and (it or {}).get("openshell", {}).get("mode") != "external":

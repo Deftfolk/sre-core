@@ -1,0 +1,86 @@
+# sre-core: the agent's core read-only toolsets, rendered from the product pack. Rules (tests/test_render.py):
+# - tagged core (the HolmesGPT server never loads `cli` toolsets);
+# - GET only: every command is `curl -sS --fail-with-body` with no -X, -d or --data other than -G query encoding;
+# - HolmesGPT shell-quotes each {{ parameter }}, so parameters sit OUTSIDE quotes, next to quoted URL parts;
+# - the observer token is read from a file at run time (curl -H @file), never shown to the model or logged.
+toolsets:
+  @@TOOL_PREFIX@@/observer:
+    description: >-
+      Read-only view of this product's containers through the host observer: state, restarts, exit codes, logs,
+      resource use. Other projects on the same host are invisible. Env values and secrets are redacted.
+    tags: [core]
+    prerequisites:
+      - command: >-
+          curl -sf --max-time 5 -o /dev/null -H @@@OBSERVER_HEADER@@ @@OBSERVER_URL@@/v1/ps
+    tools:
+      - name: @@TOOL_PREFIX@@_ps
+        description: List the product's containers with pod, state, status, restarts and exit code.
+        command: >-
+          curl -sS --fail-with-body --max-time 30 -H @@@OBSERVER_HEADER@@ @@OBSERVER_URL@@/v1/ps
+      - name: @@TOOL_PREFIX@@_inspect
+        description: Inspect one container by its full name - state, OOMKilled, exit code, restart count, mounts, image. Env values are redacted.
+        command: >-
+          curl -sS --fail-with-body --max-time 30 -H @@@OBSERVER_HEADER@@ '@@OBSERVER_URL@@/v1/inspect/'{{ container }}
+      - name: @@TOOL_PREFIX@@_logs
+        description: Last N log lines (N between 1 and 300) of one container by its full name, secrets redacted.
+        command: >-
+          curl -sS --fail-with-body --max-time 60 -H @@@OBSERVER_HEADER@@ '@@OBSERVER_URL@@/v1/logs/'{{ container }}'?tail='{{ tail }}
+      - name: @@TOOL_PREFIX@@_logs_since
+        description: Last N log lines (N <= 300) of one container within a window like 30m or 6h (<= 24h).
+        command: >-
+          curl -sS --fail-with-body --max-time 60 -H @@@OBSERVER_HEADER@@ '@@OBSERVER_URL@@/v1/logs/'{{ container }}'?tail='{{ tail }}'&since='{{ since }}
+      - name: @@TOOL_PREFIX@@_stats
+        description: One-shot CPU and memory (bytes used and limit) of the product's containers.
+        command: >-
+          curl -sS --fail-with-body --max-time 60 -H @@@OBSERVER_HEADER@@ @@OBSERVER_URL@@/v1/stats
+      - name: deploy_history
+        description: The last 40 lines of the product's deploy history (what was deployed when).
+        command: >-
+          curl -sS --fail-with-body --max-time 30 -H @@@OBSERVER_HEADER@@ @@OBSERVER_URL@@/v1/deploy/history
+      - name: deploy_latest_test_report
+        description: The latest post-deploy test report (redacted).
+        command: >-
+          curl -sS --fail-with-body --max-time 30 -H @@@OBSERVER_HEADER@@ @@OBSERVER_URL@@/v1/deploy/test-report
+
+  @@TOOL_PREFIX@@/sandboxes:
+    description: >-
+      Read-only view of the product's OpenShell agent sandboxes through the host observer - phase, restarts, last
+      termination, the supervisor's log lines and the requests the sandbox policy DENIED. Secrets redacted. Never
+      starts, stops or changes a sandbox.
+    tags: [core]
+    prerequisites:
+      - command: >-
+          curl -sf --max-time 10 -o /dev/null -H @@@OBSERVER_HEADER@@ @@OBSERVER_URL@@/v1/sandboxes
+    tools:
+      - name: openshell_sandboxes
+        description: Every sandbox with its phase (Ready / Starting / ...), restart count and last termination.
+        command: >-
+          curl -sS --fail-with-body --max-time 30 -H @@@OBSERVER_HEADER@@ @@OBSERVER_URL@@/v1/sandboxes
+      - name: openshell_sandbox_logs
+        description: Last N log lines (N between 1 and 300) of one sandbox within a window like 30m or 6h (<= 24h).
+        command: >-
+          curl -sS --fail-with-body --max-time 90 -H @@@OBSERVER_HEADER@@ '@@OBSERVER_URL@@/v1/sandbox-logs/'{{ sandbox }}'?tail='{{ tail }}'&since='{{ since }}
+      - name: openshell_sandbox_denials
+        description: Only the policy decisions that DENIED a request in one sandbox within a window like 1h (<= 24h).
+        command: >-
+          curl -sS --fail-with-body --max-time 90 -H @@@OBSERVER_HEADER@@ '@@OBSERVER_URL@@/v1/sandbox-denials/'{{ sandbox }}'?since='{{ since }}
+
+  alertmanager/readonly:
+    description: Read-only Alertmanager v2 API (firing alerts and silences). GET only.
+    tags: [core]
+    prerequisites:
+      - command: >-
+          curl -sf --max-time 5 -o /dev/null @@ALERTMANAGER_AUTH@@@@ALERTMANAGER_URL@@/-/healthy
+    tools:
+      - name: alertmanager_firing_alerts
+        description: All active (firing, not silenced) alerts with labels, annotations and start time.
+        command: >-
+          curl -sS --fail-with-body --max-time 10 @@ALERTMANAGER_AUTH@@'@@ALERTMANAGER_URL@@/api/v2/alerts?active=true&silenced=false&inhibited=false'
+      - name: alertmanager_alerts_named
+        description: Active alerts with one alertname.
+        command: >-
+          curl -sS --fail-with-body -G --max-time 10 @@ALERTMANAGER_AUTH@@@@ALERTMANAGER_URL@@/api/v2/alerts --data-urlencode 'filter=alertname='{{ alertname }}
+      - name: alertmanager_silences
+        description: Current silences (read-only).
+        command: >-
+          curl -sS --fail-with-body --max-time 10 @@ALERTMANAGER_AUTH@@@@ALERTMANAGER_URL@@/api/v2/silences

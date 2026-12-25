@@ -1,0 +1,130 @@
+"""The renderer (docs/PLAN.md B2): the agent's config from the pack, read-only toolsets, the eval gate."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from sre_core import pack, render  # noqa: E402
+
+V2 = ROOT / "tests" / "fixtures" / "deftfolk-v2"
+yaml = pytest.importorskip("yaml")
+# Deftfolk's tool names today (deploy/sre/holmes/toolsets.yaml): its skills and eval cases cite them, so the core
+# must render the same names for Deftfolk (its product-only tool, deftfolk_state, stays in its pack toolset).
+DEFTFOLK_TOOLS = {"deftfolk_ps", "deftfolk_inspect", "deftfolk_logs", "deftfolk_logs_since", "deftfolk_stats",
+                  "openshell_sandboxes", "openshell_sandbox_logs", "openshell_sandbox_denials",
+                  "alertmanager_firing_alerts", "alertmanager_alerts_named", "alertmanager_silences"}
+
+
+def _pack(mutate=None, tmp_path=None):
+    if mutate is None:
+        return pack.load(V2 / "pack.json"), V2
+    shutil.copytree(V2, tmp_path / "p")
+    d = json.loads((tmp_path / "p" / "pack.json").read_text())
+    mutate(d)
+    (tmp_path / "p" / "pack.json").write_text(json.dumps(d))
+    return pack.load(tmp_path / "p" / "pack.json"), tmp_path / "p"
+
+
+def _tools(files):
+    out = {}
+    for rel, text in files.items():
+        if rel.startswith("holmes/toolsets/"):
+            for ts in (yaml.safe_load(text) or {}).get("toolsets", {}).values():
+                for t in ts.get("tools", []):
+                    out[t["name"]] = t["command"]
+    return out
+
+
+def test_the_rendered_config_lists_the_core_and_product_toolsets_and_parses():
+    files = render.render(*_pack())
+    cfg = yaml.safe_load(files["holmes/config.yaml"])
+    assert cfg["model"] == "default" and cfg["custom_toolsets"] == [
+        "/etc/sre-agent/holmes/toolsets/core.yaml", "/etc/sre-agent/holmes/toolsets/deftfolk.yaml"]
+    assert cfg["toolsets"]["prometheus/metrics"]["config"]["prometheus_url"] == "http://host.openshell.internal:19700"
+    assert cfg["toolsets"]["bash"] == {"enabled": False}
+    for rel, text in files.items():
+        if rel.endswith(".yaml"):
+            yaml.safe_load(text)
+
+
+def test_core_toolsets_are_read_only_and_keep_parameters_outside_quotes():
+    files = render.render(*_pack())
+    core = yaml.safe_load(files["holmes/toolsets/core.yaml"])["toolsets"]
+    for name, ts in core.items():
+        assert ts["tags"] == ["core"], name
+        for t in ts["tools"]:
+            cmd = t["command"]
+            assert cmd.startswith("curl -sS --fail-with-body"), t["name"]
+            assert not re.search(r"\s-X\b|\s(-d|--data)\s", cmd), t["name"]
+            quoted = cmd.split("'")[1::2]                                    # the single-quoted segments
+            assert not any("{{" in q for q in quoted), t["name"]               # {{ param }} never inside quotes
+            assert "Authorization" not in cmd and "Bearer" not in cmd, t["name"]
+
+
+def test_deftfolks_tool_names_are_rendered_with_its_prefix():
+    assert DEFTFOLK_TOOLS <= set(_tools(render.render(*_pack())))
+
+
+def test_a_pod_placement_uses_the_packs_urls_and_no_sandbox_policy(tmp_path):
+    def pod(d):
+        d["holmes"]["placement"] = "pod"
+        d["integrations"]["alertmanager"]["auth"] = True
+        d["holmes"]["tool_prefix"] = "podman"
+    files = render.render(*_pack(pod, tmp_path))
+    assert "openshell/holmes-policy.yaml" not in files
+    tools = _tools(files)
+    assert "podman_logs" in tools and "http://host.containers.internal:19702/v1/logs/" in tools["podman_logs"]
+    assert "-H @/var/lib/sre-secrets/alertmanager/header http://127.0.0.1:19701/api/v2/silences" in tools["alertmanager_silences"]
+
+
+def test_the_sandbox_policy_opens_only_the_metrics_ports_and_read_only_extras():
+    pol = yaml.safe_load(render.render(*_pack())["openshell/holmes-policy.yaml"])
+    eps = pol["network_policies"]["sre-metrics"]["endpoints"]
+    assert [e["port"] for e in eps] == [19700, 19701, 19706]
+    assert {r["allow"]["method"] for r in eps[2]["rules"]} == {"GET"}
+    assert all(r["allow"]["method"] in ("GET", "POST") for e in eps for r in e["rules"])
+    assert "/tmp" in pol["filesystem_policy"]["read_write"] and "/" not in pol["filesystem_policy"]["read_write"]
+
+
+def test_unsafe_values_and_clashing_toolset_names_are_refused(tmp_path):
+    p, d = _pack()
+    bad = copy.deepcopy(json.loads((V2 / "pack.json").read_text()))
+    bad["holmes"]["model"] = "x y"
+    with pytest.raises(render.RenderError, match="MODEL"):
+        render.values(bad)
+    (tmp_path / "x").mkdir()
+    shutil.copytree(V2, tmp_path / "q")
+    (tmp_path / "q" / "core.yaml").write_text("toolsets: {}\n")
+    d = json.loads((tmp_path / "q" / "pack.json").read_text())
+    d["holmes"]["toolsets"] = ["toolsets/deftfolk.yaml", "core.yaml"]
+    (tmp_path / "q" / "pack.json").write_text(json.dumps(d))
+    with pytest.raises(render.RenderError, match="core.yaml"):
+        render.render(pack.load(tmp_path / "q" / "pack.json"), tmp_path / "q")
+
+
+def test_the_gate_checksum_moves_with_anything_the_model_reads(tmp_path):
+    p, d = _pack(lambda x: None, tmp_path)
+    base = render.gate_sha(p, d)
+    (d / "skills" / "searxng-down" / "SKILL.md").write_text("changed\n")
+    assert render.gate_sha(p, d) != base
+    base = render.gate_sha(p, d)
+    (d / "toolsets" / "deftfolk.yaml").write_text("toolsets: {x: {}}\n")
+    assert render.gate_sha(p, d) != base
+
+
+def test_the_eval_gate_needs_a_matching_checksum_and_the_floor(tmp_path):
+    p, d = _pack()
+    sha = render.gate_sha(p, d)
+    assert render.eval_ok(p, d, None)[0] is False
+    assert render.eval_ok(p, d, {"gate_sha": "x", "pass_rate": 1})[0] is False
+    assert render.eval_ok(p, d, {"gate_sha": sha, "pass_rate": 0.79})[0] is False
+    assert render.eval_ok(p, d, {"gate_sha": sha, "pass_rate": 0.8})[0] is True

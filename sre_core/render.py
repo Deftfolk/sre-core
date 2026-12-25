@@ -1,0 +1,139 @@
+"""Render the agent's configuration from the product pack (docs/PLAN.md B2). Pure: pack in, text out.
+
+One renderer for every user: the install roles, lint and the evals. It writes:
+  holmes/config.yaml               model, Prometheus, skills path, the toolset files
+  holmes/toolsets/core.yaml        observer, sandboxes, deploy history, Alertmanager (read-only, GET only)
+  holmes/toolsets/<file>           each of the pack's own toolset files, as they are
+  holmes/model_list.yaml           the pack's model list, as it is
+  openshell/holmes-policy.yaml     only with holmes.placement sandbox: the HolmesGPT sandbox policy
+None of the files holds a secret: tokens are read from header files at run time.
+
+gate_sha() is the eval gate's checksum: everything the model reasons with (templates, rendered toolsets, prompts,
+skills, eval cases, the catalog, the model). A change to any of them needs a new passing eval.
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+CORE = Path(__file__).resolve().parent.parent
+TEMPLATES = CORE / "templates"
+SKILLS = CORE / "skills"
+PROMPTS = CORE / "templates" / "prompts"
+CONFIG_DIR = "/etc/sre-agent"                    # where the pod/sandbox mounts the rendered files
+EVAL_FLOOR = 0.8
+SAFE_VALUE = re.compile(r"^[A-Za-z0-9._~:/?&=%+@,-]*$")      # a value placed in YAML: one plain scalar
+
+
+class RenderError(ValueError):
+    """A refused input; the message names the field, never a value."""
+
+
+def _port(url: str) -> int:
+    u = urlparse(url)
+    return u.port or (443 if u.scheme == "https" else 80)
+
+
+def values(pack: Any) -> dict[str, str]:
+    """Every placeholder value, from the pack. In a sandbox the agent reaches host ports through the gateway's
+    host alias; in a pod, at the URLs the pack states."""
+    it, hm = pack["integrations"], pack["holmes"]
+    sandboxed = hm["placement"] == "sandbox"
+    prom, am = it["prometheus"]["url"], it["alertmanager"]["url"]
+    host = "host.openshell.internal" if sandboxed else "host.containers.internal"
+    secrets = "/tmp/sre-secrets" if sandboxed else "/var/lib/sre-secrets"
+    v = {
+        "MODEL": hm["model"],
+        "TOOL_PREFIX": hm.get("tool_prefix", "sre"),
+        "SKILLS_DIR": f"{CONFIG_DIR}/skills",
+        "PROMETHEUS_URL": f"http://{host}:{_port(prom)}" if sandboxed else prom.rstrip("/"),
+        "ALERTMANAGER_URL": f"http://{host}:{_port(am)}" if sandboxed else am.rstrip("/"),
+        "OBSERVER_URL": f"http://{host}:{it['observer']['port']}",
+        "OBSERVER_HEADER": f"{secrets}/observer/header",
+        "ALERTMANAGER_AUTH": f"-H @{secrets}/alertmanager/header " if it["alertmanager"].get("auth") else "",
+        "PROMETHEUS_PORT": str(_port(prom)),
+        "ALERTMANAGER_PORT": str(_port(am)),
+    }
+    for k in ("MODEL", "PROMETHEUS_URL", "ALERTMANAGER_URL", "OBSERVER_URL", "OBSERVER_HEADER"):
+        if not SAFE_VALUE.match(v[k]):
+            raise RenderError(f"{k} cannot be placed safely in YAML")
+    return v
+
+
+def _fill(text: str, v: dict[str, str], where: str) -> str:
+    out = re.sub(r"@@([A-Z_]+)@@", lambda m: v[m.group(1)] if m.group(1) in v else m.group(0), text)
+    left = sorted(set(re.findall(r"@@([A-Z_]+)@@", out)))
+    if left:
+        raise RenderError(f"unset placeholders in {where}: {', '.join(left)}")
+    return out
+
+
+def _extra_endpoints(pack: Any) -> str:
+    out = []
+    for e in (pack.get("sandbox") or {}).get("extra_endpoints", ()):
+        rules = "\n".join(f'          - allow: {{method: {m}, path: "/**"}}' for m in e["methods"])
+        out.append(f"      - host: {e['host']}\n        port: {e['port']}\n        protocol: rest\n"
+                   f"        enforcement: enforce\n        rules:\n{rules}")
+    return "\n".join(out)
+
+
+def render(pack: Any, pack_dir: Path) -> dict[str, str]:
+    """{relative path: text} of every rendered file."""
+    v = values(pack)
+    product = [Path(f).name for f in pack["holmes"]["toolsets"]]
+    if "core.yaml" in product or len(set(product)) != len(product):
+        raise RenderError("holmes.toolsets: file names must be unique and not core.yaml")
+    toolset_files = ["core.yaml", *product]
+    v["CUSTOM_TOOLSETS"] = "\n".join(f"  - {CONFIG_DIR}/holmes/toolsets/{f}" for f in toolset_files)
+    files = {
+        "holmes/config.yaml": _fill((TEMPLATES / "holmes" / "config.yaml").read_text(), v, "holmes/config.yaml"),
+        "holmes/toolsets/core.yaml": _fill((TEMPLATES / "holmes" / "toolsets" / "core.yaml").read_text(), v, "core.yaml"),
+        "holmes/model_list.yaml": (pack_dir / pack["holmes"]["model_list"]).read_text(),
+    }
+    for rel in pack["holmes"]["toolsets"]:
+        files[f"holmes/toolsets/{Path(rel).name}"] = (pack_dir / rel).read_text()
+    if pack["holmes"]["placement"] == "sandbox":
+        v["EXTRA_ENDPOINTS"] = _extra_endpoints(pack)
+        files["openshell/holmes-policy.yaml"] = _fill((TEMPLATES / "openshell" / "holmes-policy.yaml").read_text(), v,
+                                                      "holmes-policy.yaml")
+    return files
+
+
+def _tree(h, base: Path, label: str) -> None:
+    if base.is_file():
+        h.update(f"{label}\0".encode() + base.read_bytes())
+        return
+    for p in sorted(base.rglob("*")) if base.is_dir() else []:
+        if p.is_file() and "__pycache__" not in p.parts:
+            h.update(f"{label}/{p.relative_to(base)}\0".encode() + p.read_bytes())
+
+
+def gate_sha(pack: Any, pack_dir: Path) -> str:
+    """The eval gate's checksum over everything the model reasons with."""
+    h = hashlib.sha256(pack["holmes"]["model"].encode())
+    for rel, text in sorted(render(pack, pack_dir).items()):
+        h.update(f"rendered/{rel}\0{text}".encode())
+    _tree(h, PROMPTS, "core-prompts")
+    _tree(h, SKILLS, "core-skills")
+    _tree(h, pack_dir / pack["paths"]["skills"], "pack-skills")
+    _tree(h, pack_dir / pack["eval"]["cases"], "pack-cases")
+    _tree(h, pack_dir / pack["actions"]["catalog"], "catalog")
+    return h.hexdigest()
+
+
+def eval_ok(pack: Any, pack_dir: Path, last: dict | None) -> tuple[bool, str]:
+    """The gate: the last full eval must match this checksum and reach the pack's pass rate (never below 0.8)."""
+    if not isinstance(last, dict) or not last:
+        return False, "no eval result: run the eval"
+    if last.get("gate_sha") != gate_sha(pack, pack_dir):
+        return False, "skills, prompts, toolsets, cases, the catalog or the model changed since the last eval"
+    need = max(EVAL_FLOOR, float(pack["eval"]["min_pass_rate"]))
+    rate = float(last.get("pass_rate") or 0)
+    if rate < need:
+        return False, f"the last eval passed {rate:.0%} of cases, below {need:.0%}"
+    return True, f"eval passed {rate:.0%}"

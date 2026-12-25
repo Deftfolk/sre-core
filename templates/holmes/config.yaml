@@ -1,0 +1,29 @@
+# sre-core: HolmesGPT server config, rendered from the product pack (sre_core.render). Never edit the rendered
+# copy. Investigate-only: Prometheus plus read-only custom toolsets; every other built-in toolset is off and the
+# pod also sets ENABLED_BY_DEFAULT_TOOLSETS="".
+model: @@MODEL@@
+max_steps: 20
+custom_skill_paths:
+  - @@SKILLS_DIR@@
+custom_toolsets:
+@@CUSTOM_TOOLSETS@@
+toolsets:
+  prometheus/metrics:
+    enabled: true
+    subtype: prometheus
+    config:
+      prometheus_url: @@PROMETHEUS_URL@@
+  bash: {enabled: false}
+  internet: {enabled: false}
+  connectivity_check: {enabled: false}
+  robusta: {enabled: false}
+  kubernetes/core: {enabled: false}
+  kubernetes/logs: {enabled: false}
+  kubernetes/live-metrics: {enabled: false}
+  kubernetes/kube-prometheus-stack: {enabled: false}
+  helm/core: {enabled: false}
+  openshift/core: {enabled: false}
+  openshift/logs: {enabled: false}
+  openshift/security: {enabled: false}
+  openshift/live-metrics: {enabled: false}
+  docker/core: {enabled: false}

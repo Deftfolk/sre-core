@@ -1,0 +1,32 @@
+# sre-core: the HolmesGPT sandbox policy, rendered from the product pack. Deny by default: the model endpoint
+# and the observer come only from their providers (the agent holds placeholders; the supervisor adds the real
+# key or token on those endpoints only). Prometheus and Alertmanager are read with GET (and PromQL POST) only;
+# a product's extra endpoints (pack sandbox.extra_endpoints) are GET/HEAD only. No shell, no write but /tmp.
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/bin, /sbin, /usr, /lib, /etc, /app, /venv, /proc, /dev/urandom, /sys/fs/cgroup]
+  read_write: [/sandbox, /tmp, /dev/null]
+landlock:
+  compatibility: best_effort
+network_policies:
+  sre-metrics:
+    endpoints:
+      - host: host.openshell.internal
+        port: @@PROMETHEUS_PORT@@
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: {method: GET, path: "/api/v1/**"}
+          - allow: {method: POST, path: "/api/v1/query"}
+          - allow: {method: POST, path: "/api/v1/query_range"}
+          - allow: {method: GET, path: "/-/healthy"}
+      - host: host.openshell.internal
+        port: @@ALERTMANAGER_PORT@@
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: {method: GET, path: "/api/v2/**"}
+          - allow: {method: GET, path: "/-/healthy"}
+@@EXTRA_ENDPOINTS@@
+    binaries: ["/usr/local/bin/python3*", "/venv/bin/python*", "/usr/bin/curl"]

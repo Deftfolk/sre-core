@@ -119,7 +119,8 @@
     "toolsets": [
       "toolsets/deftfolk.yaml"
     ],
-    "model_list": "model_list.yaml"
+    "model_list": "model_list.yaml",
+    "tool_prefix": "deftfolk"
   },
   "budgets": {
     "daily_cap": 50,
