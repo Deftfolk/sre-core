@@ -9,7 +9,7 @@ with conformance tests.
 
 - **HolmesGPT investigates and proposes.** Read-only toolsets only (bash, internet, kubernetes, docker and
   every write-capable toolset explicitly off); no write credential, no container-runtime socket, no HMAC key.
-  It always runs in an OpenShell sandbox on the stack's own gateway (since 1.0): credentials only as
+  It always runs in an OpenShell sandbox, in the `sre` workspace of the stack's gateway (since 1.0): credentials only as
   placeholders, egress deny-by-default and allow-listed per binary, a read-only filesystem but /tmp. It may veto
   an automatic action; it never authorizes one.
 - **A deterministic actuator acts.** The only component that changes anything: it re-checks every gate at

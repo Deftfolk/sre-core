@@ -261,21 +261,25 @@ from API posts). The exception is Shared Channels.
    single host.
 8. **Autonomy stays APPROVE-only** until the R1 guards exist. `CONTRACT.md` is unchanged.
 9. **The safety defects D1–D4 are fixed in the current code first,** because released images already run it.
-10. **OpenShell is mandatory (the owner's decision, 2026-12-25).** In production, HolmesGPT always runs in an
-    OpenShell sandbox:
+10. **OpenShell is mandatory (the owner's decision, 2026-12-25; revised the same day after reading OpenShell's
+    docs).** In production, HolmesGPT always runs in an OpenShell sandbox:
     - non-root, Landlock, a deny-by-default egress policy per binary;
     - credentials only as placeholders, which the supervisor swaps for the real value on the allowed endpoints only.
 
-    How it's delivered:
-    - **Gateway modes.** `integrations.openshell.mode: bundled` (the default) has the core provision an isolated
-      gateway per product: one privileged k3s pod, the pinned Agent Sandbox controller and the signed OpenShell
-      Helm chart. Podman `kube play` can't host OpenShell's driver, which needs a Kubernetes API. `external`
-      uses a gateway the product already runs. Products never share a gateway, because a gateway holds its
-      products' credentials.
-    - **What the core converges:** the pinned CLI, provider profiles and providers (the model key, the
-      observer, Alertmanager and built-in toolset credentials), the HolmesGPT sandbox (policy, start script,
-      read-only config, the API exposed with bearer passthrough), and the bridge's TLS path through the gateway.
-    - **The one exception:** the eval keeps running HolmesGPT as a plain, read-only, capability-free container,
-      because it replays fixtures and holds no product data or credentials beyond the model key.
-    - **Order:** the capability lands first. Refusing `holmes.placement: pod` lands last, as a major release, with
-      `CONTRACT.md` updated ("where the stack supports it" becomes "always").
+    **One gateway per product, with the SRE agent in its own `sre` workspace.** A workspace is OpenShell's isolation
+    unit: its own sandboxes, providers, profiles and policies, and on Kubernetes its own namespace.
+    - **`external`:** a product that already runs a gateway gives the core its CLI wrapper and CA. The core converges
+      the `sre` workspace on it.
+    - **`bundled`:** for a product without a gateway, the core provisions one (one k3s pod, the pinned Agent Sandbox
+      controller, the signed chart). It becomes the product's gateway, and other agents can use it in their own
+      workspaces.
+    - Products never share a gateway.
+
+    **Config by upload.** HolmesGPT's rendered config and skills reach the sandbox with `openshell sandbox upload` (to
+    `/sandbox/sre-agent`), never through host mounts. That's identical on a Podman k3s, on Kubernetes and on OpenShift
+    (4.19+, no privileged SCC).
+
+    **Evals.** The eval keeps a plain, capability-free container, because it replays fixtures only.
+
+    **What changed.** Pod placement is refused since 1.0 (`CONTRACT.md` section 1). 1.1 adds `external` and the
+    workspace.

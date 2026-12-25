@@ -1,8 +1,8 @@
 # Migrating a product to sre-core 1.0 (OpenShell is mandatory)
 
-sre-core 1.0 always runs HolmesGPT in an OpenShell sandbox, on a gateway the core provisions for each product
+sre-core 1.0 always runs HolmesGPT in an OpenShell sandbox, in the `sre` workspace of the product's gateway
 (docs/BUILD-VS-ADOPT.md decision 10; CONTRACT.md section 1). A pack that still says `holmes.placement: pod`, or that
-names no bundled OpenShell gateway, is refused when it loads, with a pointer to this page.
+names no gateway, is refused when it loads, with a pointer to this page.
 
 ## What changes in the pack
 
@@ -16,8 +16,12 @@ names no bundled OpenShell gateway, is refused when it loads, with a pointer to 
 - **`gateway_port`:** a free port on the host's loopback. The gateway is published there and nowhere else.
 - **`host_gateway_ip` (optional):** the host as sandboxes reach it. The default, `192.168.127.254`, is the Podman
   machine's gvproxy address on macOS. Set it for another runtime.
-- **`integrations.openshell.cli`:** remove it. The core installs the pinned CLI at `<state_root>/sre/openshell/os`.
-  The observer and the actuator use it there.
+- **A product that already runs a gateway** (1.1): use `{"mode": "external", "gateway_port": <its port>, "cli":
+  "<its CLI wrapper>", "ca_file": "<its CA>", "node_container": "<its k3s container>"}`. The paths are relative to the
+  state root, and `node_container` is optional (it only pre-pulls the image). The core converges the `sre` workspace
+  there.
+- **With `bundled`, remove `integrations.openshell.cli`.** The core installs the pinned CLI at
+  `<state_root>/sre/openshell/os`, and the observer and the actuator use it there.
 - **`holmes.builtin_toolsets`:** these keep working. Each needs an `api_url` (Datadog and New Relic have defaults),
   and credentials can be an API key or token only. Basic auth and custom header maps are refused in the sandbox for
   now.
@@ -29,8 +33,9 @@ names no bundled OpenShell gateway, is refused when it loads, with a pointer to 
    lays down the Agent Sandbox controller and the signed OpenShell chart, and installs the pinned CLI.
 2. Imports the provider profiles and creates the providers: the model key from `model.env`, the observer token, and
    any toolset and Alertmanager credentials. The sandbox only ever sees placeholders.
-3. Creates the `holmesgpt` sandbox from the pinned upstream HolmesGPT image, with the rendered policy and read-only
-   config and history. It is exposed through the gateway with bearer passthrough.
+3. Creates the `holmesgpt` sandbox in the `sre` workspace from the pinned upstream HolmesGPT image and the rendered
+   policy. It uploads the rendered config and skills to `/sandbox/sre-agent`, and exposes the API through the gateway
+   with bearer passthrough, at `https://sre--holmesgpt--api.openshell.localhost:<gateway_port>`.
 4. Recreates the agent pod without its `holmes` container. The bridge reaches HolmesGPT through the gateway, using the
    gateway's CA.
 
