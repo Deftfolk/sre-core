@@ -102,7 +102,9 @@ def test_every_container_has_limits_and_a_liveness_probe_and_bundled_monitoring_
     cs, pod = _containers("pod", "actuator")
     assert {"holmes", "bridge", "prometheus", "alertmanager"} <= set(cs)
     for c in cs.values():
-        assert c["resources"]["limits"]["memory"] and c["livenessProbe"]["httpGet"]["path"]
+        assert c["resources"]["limits"]["memory"] and (c["livenessProbe"].get("httpGet") or c["livenessProbe"]["exec"])
+    for name in ("prometheus", "alertmanager"):                 # no curl in these images: Podman's httpGet would always fail
+        assert cs[name]["livenessProbe"]["exec"]["command"][0] == "wget"
     assert cs["prometheus"]["image"].split("@")[1].startswith("sha256:")
     assert {"name": "ALERTMANAGER_URL", "value": "http://127.0.0.1:9093"} in cs["bridge"]["env"]
     assert cs["prometheus"]["ports"][0] == {"containerPort": 9090, "hostPort": 19700, "hostIP": "127.0.0.1"}

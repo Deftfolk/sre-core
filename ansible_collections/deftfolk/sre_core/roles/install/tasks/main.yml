@@ -209,9 +209,9 @@
     argv: [podman, pod, start, "{{ sre_p.install.pod }}"]
   when: not (sre_pod_recreate | bool) and sre_pod_state != 'Running'
 
-- name: History (a recreate or an overridden eval gate)
+- name: History (a recreate; EVAL-SKIPPED when the gate was overridden for it)
   ansible.builtin.shell:
     cmd: >-
       printf '%s install spec=%s%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" '{{ sre_spec_sha[:12] }}'
       '{{ "" if sre_gate.ok else " EVAL-SKIPPED" }}' >> '{{ sre_state }}/history.log'
-  when: not ansible_check_mode and ((sre_pod_recreate | bool) or not sre_gate.ok)
+  when: not ansible_check_mode and (sre_pod_recreate | bool)       # the spec hash covers config: no recreate, nothing new ran
