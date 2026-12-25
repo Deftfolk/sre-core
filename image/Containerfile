@@ -1,0 +1,21 @@
+# sre-core: the SRE agent's image. HolmesGPT (the pinned upstream base both products already use) plus the core:
+# the bridge, observer and actuator code, templates, generic skills, rules and eval cases, and the Ansible
+# collection products install it with. Built and attested by .github/workflows/release.yml from main only.
+FROM docker.io/robustadev/holmes@sha256:4003351d21897f36d0b30b68a69574683f944246e018415bf90a600992de5a9a
+
+LABEL org.opencontainers.image.source="https://github.com/Deftfolk/sre-core" \
+      org.opencontainers.image.description="Product-agnostic SRE agent core on HolmesGPT" \
+      org.opencontainers.image.licenses="MIT"
+
+COPY --chmod=0755 bin/ /opt/sre-core/bin/
+COPY sre_core/ /opt/sre-core/sre_core/
+COPY templates/ /opt/sre-core/templates/
+COPY skills/ /opt/sre-core/skills/
+COPY rules/ /opt/sre-core/rules/
+COPY evals/ /opt/sre-core/evals/
+COPY ansible_collections/ /opt/sre-core/ansible_collections/
+COPY dist/ /opt/sre-core/dist/
+COPY CONTRACT.md LICENSE README.md /opt/sre-core/
+
+ENV PYTHONPATH=/opt/sre-core
+RUN python -c "import sre_core.pack, sre_core.cards, sre_core.actuator, sre_core.runner, sre_core.bridge.catalog; print('sre-core ok')"

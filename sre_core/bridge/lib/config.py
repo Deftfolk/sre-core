@@ -45,8 +45,9 @@ def _pack_file() -> str:
     return str(f) if f.is_file() else ""
 
 
-PACK_FILE = Path(_pack_file())
-PACK = sre_pack.load(PACK_FILE)
+_PACK_PATH = _pack_file()
+PACK = sre_pack.load(_PACK_PATH)        # no pack: PackError "no pack file" (the bridge never starts without one)
+PACK_FILE = Path(_PACK_PATH)
 _V2 = PACK["schema"] == sre_pack.SCHEMA_V2
 _IT = PACK["integrations"] if _V2 else {}
 _CARDS = None
