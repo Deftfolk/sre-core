@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sre-core"
-version = "1.1.1"
+version = "1.1.2"
 description = "Product-agnostic SRE agent core: product packs, signed approval cards, the actuator engine"
 readme = "README.md"
 license = {text = "MIT"}
