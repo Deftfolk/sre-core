@@ -52,3 +52,19 @@
   ansible.builtin.command:
     argv: [curl, -sf, --max-time, "10", --cacert, "{{ ca }}", --resolve, "{{ host }}:127.0.0.1", "https://{{ host }}/healthz"]
   changed_when: false
+
+- name: The bridge reaches HolmesGPT the way it investigates (from its container, through the gateway, with its key)
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - "{{ sre_p.install.pod }}-bridge"
+      - python
+      - -c
+      - |
+        import os, urllib.request as u
+        r = u.Request(os.environ["HOLMES_URL"] + "/api/model", headers={"X-API-Key": os.environ["HOLMES_API_KEY"]})
+        print(u.urlopen(r, timeout=20).status)
+  register: sre_bridge_holmes
+  changed_when: false
+  failed_when: sre_bridge_holmes.stdout | trim != '200'

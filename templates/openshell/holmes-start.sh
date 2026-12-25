@@ -6,7 +6,11 @@
 set -eu
 umask 077
 C=/sandbox/sre-agent
-until [ -f "$C/.uploaded" ]; do sleep 2; done
+i=0
+until [ -f "$C/.uploaded" ]; do                    # no config after 10 min: exit, so the restart loop shows it
+  i=$((i + 1)); [ "$i" -le 300 ] || { echo "no config uploaded to $C after 10 min: re-run the install" >&2; exit 1; }
+  sleep 2
+done
 S=/tmp/sre-secrets
 mkdir -p "$S/observer" /tmp/.holmes
 printf 'Authorization: Bearer %s' "$OBSERVER_TOKEN" > "$S/observer/header"
