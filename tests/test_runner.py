@@ -310,7 +310,8 @@ def test_the_core_action_playbooks_pass_syntax_check():
     if not sh.which("ansible-playbook"):
         pytest.skip("ansible not installed")
     for f in sorted(ex.CORE_PLAYBOOKS.glob("*.yml")):
-        out = subprocess.run(["ansible-playbook", "--syntax-check", str(f)], capture_output=True, text=True, timeout=120,
-                             env={"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "HOME": str(Path.home()),
-                                  "ANSIBLE_LOCALHOST_WARNING": "False", "ANSIBLE_INVENTORY_UNPARSED_WARNING": "False"})
+        import os
+        out = subprocess.run([sh.which("ansible-playbook"), "--syntax-check", str(f)], capture_output=True, text=True,
+                             timeout=120, env={**os.environ, "ANSIBLE_LOCALHOST_WARNING": "False",
+                                               "ANSIBLE_INVENTORY_UNPARSED_WARNING": "False"})
         assert out.returncode == 0, f.name + out.stdout + out.stderr

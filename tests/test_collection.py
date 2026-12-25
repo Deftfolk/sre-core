@@ -88,8 +88,8 @@ def test_the_launchd_jobs_take_the_products_label_and_run_from_the_core():
 @pytest.mark.skipif(not shutil.which("ansible-playbook"), reason="ansible not installed")
 def test_the_playbooks_pass_ansible_syntax_check():
     for pb in ("install", "down", "test"):
-        out = subprocess.run(["ansible-playbook", "--syntax-check", str(COLL / "playbooks" / f"{pb}.yml")],
-                             env={"ANSIBLE_COLLECTIONS_PATH": str(ROOT), "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-                                  "HOME": str(Path.home()), "ANSIBLE_LOCALHOST_WARNING": "False"},
+        import os
+        out = subprocess.run([shutil.which("ansible-playbook"), "--syntax-check", str(COLL / "playbooks" / f"{pb}.yml")],
+                             env={**os.environ, "ANSIBLE_COLLECTIONS_PATH": str(ROOT), "ANSIBLE_LOCALHOST_WARNING": "False"},
                              capture_output=True, text=True, timeout=120)
         assert out.returncode == 0, out.stdout + out.stderr
