@@ -27,6 +27,8 @@ from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlparse
 
+from . import pack as pack_mod
+
 CORE = Path(__file__).resolve().parent.parent
 TEMPLATES = CORE / "templates"
 SKILLS = CORE / "skills"
@@ -115,6 +117,75 @@ def _extra_endpoints(pack: Any) -> str:
     return "\n".join(out)
 
 
+# How each built-in toolset (pack.BUILTIN_TOOLSETS) reaches its backend from the OpenShell sandbox: where each
+# credential goes (the supervisor swaps the placeholder in that header only, on these endpoints only), the read
+# paths beyond GET (their search APIs are POSTs) and a default host when the toolset has one. New Relic's NerdGraph
+# is GraphQL, which can mutate: queries only (OpenShell's graphql protocol with the read-only preset).
+SANDBOX_TOOLSETS: dict[str, dict[str, Any]] = {
+    "grafana/loki": {"creds": {"api_key": ("bearer", "authorization")}},
+    "grafana/tempo": {"creds": {"api_key": ("bearer", "authorization")}},
+    "grafana/dashboards": {"creds": {"api_key": ("bearer", "authorization")}},
+    "victorialogs": {"creds": {"bearer_token": ("bearer", "authorization")}, "post": ["/select/logsql/**"]},
+    "elasticsearch/data": {"creds": {"api_key": ("header", "authorization")}, "post": ["/_search", "/**/_search", "/**/_count"]},
+    "elasticsearch/cluster": {"creds": {"api_key": ("header", "authorization")}},
+    "datadog/logs": {"creds": {"api_key": ("header", "dd-api-key"), "app_key": ("header", "dd-application-key")},
+                     "post": ["/api/v2/logs/events/search"], "default": "https://api.datadoghq.com"},
+    "datadog/metrics": {"creds": {"api_key": ("header", "dd-api-key"), "app_key": ("header", "dd-application-key")},
+                        "default": "https://api.datadoghq.com"},
+    "datadog/traces": {"creds": {"api_key": ("header", "dd-api-key"), "app_key": ("header", "dd-application-key")},
+                       "post": ["/api/v2/spans/events/search", "/api/v2/spans/analytics/aggregate"],
+                       "default": "https://api.datadoghq.com"},
+    "newrelic": {"creds": {"api_key": ("header", "api-key")}, "graphql": "/graphql"},
+}
+
+
+def sandbox_toolset_endpoints(pack: Any) -> list[dict[str, Any]]:
+    """[{name, host, port, rules, graphql, creds: [(env var, auth_style, header)]}] for the pack's built-in toolsets,
+    as the sandbox reaches them (pack.validate refuses one whose host cannot be known)."""
+    out = []
+    for name, spec in sorted((pack["holmes"].get("builtin_toolsets") or {}).items()):
+        how, cfg = SANDBOX_TOOLSETS[name], spec["config"]
+        if name == "newrelic":
+            url = urlparse("https://api.eu.newrelic.com" if cfg.get("is_eu_datacenter") else "https://api.newrelic.com")
+        else:
+            url = urlparse(str(cfg.get("api_url") or how.get("default") or ""))
+        creds = []
+        for key, (style, header) in how["creds"].items():
+            m = pack_mod.TOOLSET_ENV.match(str(cfg.get(key) or ""))
+            if m:
+                creds.append((m.group(1), style, header))
+        out.append({"name": name, "host": url.hostname, "port": url.port or (443 if url.scheme == "https" else 80),
+                    "rules": [("GET", "/**")] + [("POST", p) for p in how.get("post", [])],
+                    "graphql": how.get("graphql"), "creds": creds})
+    return out
+
+
+def _endpoint_yaml(e: dict[str, Any], indent: str) -> str:
+    if e["graphql"]:
+        return (f"{indent}- host: {e['host']}\n{indent}  port: {e['port']}\n{indent}  path: {e['graphql']}\n"
+                f"{indent}  protocol: graphql\n{indent}  access: read-only\n{indent}  enforcement: enforce")
+    rules = "\n".join(f'{indent}    - allow: {{method: {m}, path: "{p}"}}' for m, p in e["rules"])
+    return (f"{indent}- host: {e['host']}\n{indent}  port: {e['port']}\n{indent}  protocol: rest\n"
+            f"{indent}  enforcement: enforce\n{indent}  rules:\n{rules}")
+
+
+def toolsets_profile(pack: Any) -> str:
+    """The sre-toolsets provider profile: every built-in toolset that carries a credential (placeholders only)."""
+    eps = [e for e in sandbox_toolset_endpoints(pack) if e["creds"]]
+    if not eps:
+        return ""
+    creds = sorted({c for e in eps for c in e["creds"]})
+    lines = ["# Managed by sre-core: credentials of the pack's built-in toolsets (holmes.builtin_toolsets). The sandbox",
+             "# holds placeholders; the supervisor adds each real value only in its header, only on these endpoints.",
+             "id: sre-toolsets", 'display_name: "SRE agent built-in data sources"', "category: other", "credentials:"]
+    lines += [f"  - {{name: {env.lower().replace('_', '-')}, env_vars: [{env}], required: true, auth_style: {style}, "
+              f"header_name: {header}}}" for env, style, header in creds]
+    lines.append("endpoints:")
+    lines += [_endpoint_yaml(e, "  ") for e in eps]
+    lines.append('binaries: [{path: "/usr/local/bin/python3*"}, {path: "/venv/bin/python*"}]')
+    return "\n".join(lines) + "\n"
+
+
 def render(pack: Any, pack_dir: Path, eval_url: str | None = None) -> dict[str, str]:
     """{relative path: text} of every rendered file; with eval_url, the eval rendering (see values())."""
     v = values(pack, eval_url)
@@ -151,7 +222,10 @@ def render(pack: Any, pack_dir: Path, eval_url: str | None = None) -> dict[str, 
     if (pack.get("flow") or {}).get("enabled") and not eval_url:       # the Temporal backbone's server config
         files["temporal/dynamicconfig.yaml"] = (TEMPLATES / "temporal" / "dynamicconfig.yaml").read_text()
     if pack["holmes"]["placement"] == "sandbox" and not eval_url:
-        v["EXTRA_ENDPOINTS"] = _extra_endpoints(pack)
+        v["EXTRA_ENDPOINTS"] = "\n".join(filter(None, [_extra_endpoints(pack)] + [
+            _endpoint_yaml(e, "      ") for e in sandbox_toolset_endpoints(pack) if not e["creds"]]))
+        if toolsets_profile(pack):
+            files["openshell/profile-toolsets.yaml"] = toolsets_profile(pack)
         files["openshell/holmes-policy.yaml"] = _fill((TEMPLATES / "openshell" / "holmes-policy.yaml").read_text(), v,
                                                       "holmes-policy.yaml")
     return files

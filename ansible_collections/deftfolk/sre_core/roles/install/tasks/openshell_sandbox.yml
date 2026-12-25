@@ -8,13 +8,21 @@
 #   sandbox    holmesgpt: the pinned upstream HolmesGPT image (images.json holmes), the rendered policy, the core's start script, the rendered config and
 #              history read-only; deleted and recreated only when its spec hash changes; its API exposed through
 #              the gateway with bearer passthrough (HolmesGPT's own key check stays in force)
+- name: Does the pack's built-in toolsets need a credential profile (rendered by the core)?
+  ansible.builtin.stat:
+    path: "{{ sre_config_dir }}/openshell/profile-toolsets.yaml"
+  register: sre_osh_toolsets_profile
+
 - name: Sandbox inputs
+  vars:
+    with_toolsets: "{{ sre_osh_toolsets_profile.stat.exists }}"
   ansible.builtin.set_fact:
     sre_llm_url: "{{ sre_model_env.OPENAI_API_BASE | urlsplit }}"
     sre_osh_profiles: [sre-llm, sre-ops]
-    sre_osh_providers:
-      - {name: sre-llm, type: sre-llm, creds: {OPENAI_API_KEY: "{{ sre_model_env.OPENAI_API_KEY }}"}}
-      - {name: sre-ops, type: sre-ops, creds: {OBSERVER_TOKEN: "{{ sre_sec.observer_token }}"}}
+    sre_osh_providers: >-
+      {{ [{'name': 'sre-llm', 'type': 'sre-llm', 'creds': {'OPENAI_API_KEY': sre_model_env.OPENAI_API_KEY}},
+          {'name': 'sre-ops', 'type': 'sre-ops', 'creds': {'OBSERVER_TOKEN': sre_sec.observer_token}}]
+         + ([{'name': 'sre-toolsets', 'type': 'sre-toolsets', 'creds': sre_toolset_env | default({})}] if with_toolsets else []) }}
     sre_holmes_sandbox:
       name: holmesgpt
       image: "{{ sre_images.holmes }}"          # upstream HolmesGPT as is: no sre-core code in the investigator
@@ -22,7 +30,7 @@
       start: "{{ sre_core_dir }}/templates/openshell/holmes-start.sh"
       cpu: "2"
       memory: 2Gi
-      providers: [sre-llm, sre-ops]
+      providers: "{{ ['sre-llm', 'sre-ops'] + (['sre-toolsets'] if with_toolsets else []) }}"
       driver_config:
         kubernetes:
           volumes:
@@ -76,6 +84,25 @@
   when: >-
     not ansible_check_mode and item.checksum is defined
     and item.checksum != lookup('ansible.builtin.file', sre_osh_dir ~ '/state/profiles/' ~ item.item ~ '.applied', errors='ignore') | default('', true)
+
+- name: The built-in toolsets' credential profile (rendered by the core from the pack)
+  ansible.builtin.shell:
+    cmd: >-
+      set -eu;
+      f="{{ sre_config_dir }}/openshell/profile-toolsets.yaml"; sum="$(shasum -a 256 "$f" | cut -d' ' -f1)";
+      [ "$sum" = "$(cat "{{ sre_osh_dir }}/state/profiles/sre-toolsets.applied" 2>/dev/null || true)" ] && exit 0;
+      if "{{ sre_osh_os }}" profile describe sre-toolsets >/dev/null 2>&1; then
+        rv="$("{{ sre_osh_os }}" profile export sre-toolsets | awk '/^resource_version:/ {print $2; exit}')"; [ -n "$rv" ];
+        tdir="$(mktemp -d)"; trap 'rm -rf "$tdir"' EXIT;
+        awk -v rv="$rv" '{print} /^id:/ && !done {print "resource_version: " rv; done=1}' "$f" > "$tdir/p.yaml";
+        "{{ sre_osh_os }}" profile update sre-toolsets -f "$tdir/p.yaml";
+      else
+        "{{ sre_osh_os }}" profile import -f "$f";
+      fi;
+      mkdir -p "{{ sre_osh_dir }}/state/profiles"; printf '%s' "$sum" > "{{ sre_osh_dir }}/state/profiles/sre-toolsets.applied"; echo APPLIED
+  register: sre_osh_toolsets_apply
+  changed_when: "'APPLIED' in sre_osh_toolsets_apply.stdout"
+  when: sre_osh_toolsets_profile.stat.exists and not ansible_check_mode
 
 # ── providers: created when missing, credentials updated when their hash changes ──
 - name: Existing providers

@@ -209,8 +209,7 @@ def _builtin_toolsets(p: list[str], hm: dict) -> None:
     if not isinstance(bt, dict):
         p.append("holmes.builtin_toolsets: an object {name: {config: {...}}}")
         return
-    if bt and hm.get("placement") != "pod":
-        p.append("holmes.builtin_toolsets: needs holmes.placement pod (a sandbox has no egress to them yet)")
+    sandboxed = hm.get("placement") == "sandbox"
     for name, spec in bt.items():
         where = f"holmes.builtin_toolsets.{name}"
         if name not in BUILTIN_TOOLSETS:
@@ -220,6 +219,16 @@ def _builtin_toolsets(p: list[str], hm: dict) -> None:
         if not isinstance(cfg, dict) or not cfg:
             p.append(f"{where}.config: a non-empty object")
             continue
+        if sandboxed:                               # the sandbox reaches it by host, with placed credentials only
+            placeable = {"grafana/loki": {"api_key"}, "grafana/tempo": {"api_key"}, "grafana/dashboards": {"api_key"},
+                         "victorialogs": {"bearer_token"}, "elasticsearch/data": {"api_key"},
+                         "elasticsearch/cluster": {"api_key"}, "newrelic": {"api_key"}}.get(name, {"api_key", "app_key"})
+            unplaced = sorted(k for k in cfg if k in SECRET_KEYS and k not in placeable)
+            if unplaced:
+                p.append(f"{where}.config: {', '.join(unplaced)} cannot be placed by the sandbox yet (use {', '.join(sorted(placeable))})")
+            if name != "newrelic" and not name.startswith("datadog/") and not (
+                    isinstance(cfg.get("api_url"), str) and re.match(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?(/|$)", cfg["api_url"])):
+                p.append(f"{where}.config.api_url: an http(s) URL (the sandbox's egress rule is its host and port)")
         for k, v in cfg.items():
             if k in SECRET_KEYS:
                 vals = v.values() if isinstance(v, dict) else [v]

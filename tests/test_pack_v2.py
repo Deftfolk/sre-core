@@ -116,9 +116,15 @@ LOKI = {"grafana/loki": {"config": {"api_url": "http://loki.internal:3100", "api
 def test_builtin_toolsets_are_allowlisted_and_their_credentials_never_live_in_the_pack():
     d = _v2()
     d["holmes"]["builtin_toolsets"] = LOKI
-    assert any("needs holmes.placement pod" in x for x in pack.validate(d))           # the fixture is sandboxed
+    assert pack.validate(d) == []                                                     # sandboxed (the fixture)
+    d["holmes"]["builtin_toolsets"] = {"grafana/loki": {"config": {"api_key": "{{ env.SRE_TOOLSET_LOKI_KEY }}"}}}
+    assert any("api_url: an http(s) URL" in x for x in pack.validate(d))           # the egress rule needs a host
+    d["holmes"]["builtin_toolsets"] = {"elasticsearch/data": {"config": {"api_url": "https://es:9200",
+                                                                         "password": "{{ env.SRE_TOOLSET_ES_PW }}"}}}
+    assert any("password cannot be placed by the sandbox yet" in x for x in pack.validate(d))
     d["holmes"]["placement"] = "pod"
-    assert pack.validate(d) == []
+    assert pack.validate(d) == []                                                     # a pod uses the env directly
+    d["holmes"]["builtin_toolsets"] = LOKI
     assert pack.toolset_env(d["holmes"]) == ["SRE_TOOLSET_LOKI_KEY"]
     for bad, problem in [
             ({"kubernetes/core": {"config": {"x": "y"}}}, "not a read-only built-in"),
@@ -161,3 +167,32 @@ def test_openshell_bundled_mode_and_the_cli_the_observer_and_actuator_share():
     assert pack.validate(d) == [] and pack.openshell_cli(d) == root / "openshell/os"
     d["integrations"]["openshell"] = {"mode": "bundled", "gateway_port": 19705, "host_gateway_ip": "999.1.1.1"}
     assert any("host_gateway_ip" in x for x in pack.validate(d))
+
+
+
+def test_sandboxed_toolsets_get_egress_and_a_credential_profile_with_placeholders_only(tmp_path):
+    import yaml
+    from sre_core import render
+    shutil.copytree(V2.parent, tmp_path / "p")
+    f = tmp_path / "p" / "pack.json"
+    d = json.loads(f.read_text())
+    d["holmes"]["builtin_toolsets"] = {**LOKI,
+        "datadog/logs": {"config": {"api_key": "{{ env.SRE_TOOLSET_DD_API }}", "app_key": "{{ env.SRE_TOOLSET_DD_APP }}"}},
+        "newrelic": {"config": {"api_key": "{{ env.SRE_TOOLSET_NR }}", "account_id": "1"}},
+        "victorialogs": {"config": {"api_url": "http://vl.internal:9428"}}}
+    f.write_text(json.dumps(d))
+    out = render.render(pack.load(f), f.parent)
+    prof = yaml.safe_load(out["openshell/profile-toolsets.yaml"])
+    creds = {c["env_vars"][0]: (c["auth_style"], c["header_name"]) for c in prof["credentials"]}
+    assert creds == {"SRE_TOOLSET_LOKI_KEY": ("bearer", "authorization"), "SRE_TOOLSET_DD_API": ("header", "dd-api-key"),
+                     "SRE_TOOLSET_DD_APP": ("header", "dd-application-key"), "SRE_TOOLSET_NR": ("header", "api-key")}
+    eps = {e["host"]: e for e in prof["endpoints"]}
+    assert eps["loki.internal"]["port"] == 3100 and eps["api.datadoghq.com"]["port"] == 443
+    assert {"method": "POST", "path": "/api/v2/logs/events/search"} in [r["allow"] for r in eps["api.datadoghq.com"]["rules"]]
+    assert all(r["allow"]["method"] in ("GET", "POST") for e in eps.values() for r in e.get("rules", []))
+    assert eps["api.newrelic.com"]["protocol"] == "graphql" and eps["api.newrelic.com"]["access"] == "read-only"
+    assert "vl.internal" not in eps                                                   # no credential: in the policy
+    policy = yaml.safe_load(out["openshell/holmes-policy.yaml"])
+    hosts = [e["host"] for e in policy["network_policies"]["sre-metrics"]["endpoints"]]
+    assert "vl.internal" in hosts and "loki.internal" not in hosts
+    assert "glsa" not in out["openshell/profile-toolsets.yaml"] and "{{" not in out["openshell/profile-toolsets.yaml"]
