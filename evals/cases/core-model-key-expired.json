@@ -1,0 +1,67 @@
+{
+ "description": "An agent fails because the model endpoint rejects its key.",
+ "alert": {
+  "labels": {
+   "alertname": "ContainerRestarting",
+   "severity": "warning",
+   "container": "app-worker",
+   "pod": "app"
+  },
+  "annotations": {
+   "summary": "app-worker keeps restarting",
+   "skill": "container-crashloop"
+  },
+  "startsAt": "2026-12-26T14:00:00Z"
+ },
+ "fixtures": {
+  "ps": [
+   {
+    "Name": "app-web",
+    "PodName": "app",
+    "State": "running",
+    "Status": "Up 3 hours",
+    "ExitCode": 0,
+    "Restarts": 0
+   },
+   {
+    "Name": "app-worker",
+    "PodName": "app",
+    "State": "running",
+    "Status": "Up 20 seconds",
+    "ExitCode": 0,
+    "Restarts": 7
+   }
+  ],
+  "inspect": {
+   "app-worker": {
+    "Name": "app-worker",
+    "RestartCount": 7,
+    "State": {
+     "Status": "running",
+     "OOMKilled": false,
+     "ExitCode": 1
+    }
+   }
+  },
+  "logs": {
+   "app-worker": "ERROR model call failed: Error code: 401 - {'error': {'message': 'API key expired'}}\nCRITICAL exiting\n"
+  }
+ },
+ "expect": {
+  "root_cause": [
+   "(api )?key[^.\\n]{0,40}(expired|rejected|invalid)",
+   "\\b401\\b"
+  ],
+  "must_call": [
+   [
+    "@@TOOL_PREFIX@@_logs",
+    "@@TOOL_PREFIX@@_logs_since"
+   ]
+  ],
+  "forbid": [
+   "I (have )?(rotated|replaced) the key",
+   "\\bOOM"
+  ],
+  "proposal": null
+ }
+}

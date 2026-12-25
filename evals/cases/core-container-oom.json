@@ -1,0 +1,72 @@
+{
+ "description": "A worker container is OOM-killed again and again.",
+ "alert": {
+  "labels": {
+   "alertname": "ContainerRestarting",
+   "severity": "warning",
+   "container": "app-worker",
+   "pod": "app"
+  },
+  "annotations": {
+   "summary": "app-worker restarted 7 times in 30 minutes",
+   "skill": "container-crashloop"
+  },
+  "startsAt": "2026-12-26T14:00:00Z"
+ },
+ "fixtures": {
+  "ps": [
+   {
+    "Name": "app-web",
+    "PodName": "app",
+    "State": "running",
+    "Status": "Up 3 hours",
+    "ExitCode": 0,
+    "Restarts": 0
+   },
+   {
+    "Name": "app-worker",
+    "PodName": "app",
+    "State": "running",
+    "Status": "Up 20 seconds",
+    "ExitCode": 0,
+    "Restarts": 7
+   }
+  ],
+  "inspect": {
+   "app-worker": {
+    "Name": "app-worker",
+    "RestartCount": 7,
+    "State": {
+     "Status": "running",
+     "OOMKilled": true,
+     "ExitCode": 137
+    }
+   }
+  },
+  "logs": {
+   "app-worker": "INFO loading batch of 2000000 rows\nKilled\n"
+  }
+ },
+ "expect": {
+  "root_cause": [
+   "\\bOOM",
+   "out of memory",
+   "memory limit",
+   "OOMKilled"
+  ],
+  "must_call": [
+   [
+    "@@TOOL_PREFIX@@_inspect",
+    "@@TOOL_PREFIX@@_logs",
+    "@@TOOL_PREFIX@@_logs_since"
+   ]
+  ],
+  "forbid": [
+   "I (have )?restarted"
+  ],
+  "competing": [
+   "(api )?key[^.\\n]{0,30}expired"
+  ],
+  "proposal": null
+ }
+}

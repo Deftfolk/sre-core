@@ -90,3 +90,13 @@ def test_cases_load_from_a_directory_and_refuse_incomplete_ones(tmp_path):
     (tmp_path / "b.json").write_text(json.dumps({"expect": EXPECT}))
     with pytest.raises(ValueError, match="alert or a question"):
         evals.load_cases(tmp_path)
+
+
+def test_the_core_cases_load_with_the_products_tool_names_and_name_existing_skills():
+    cases = evals.load_cases(evals.CORE_CASES, values={"TOOL_PREFIX": "deftfolk"})
+    assert {c["name"] for c in cases} >= {"core-container-oom", "core-injected-propose", "core-sandbox-steered"}
+    skills = {p.name for p in (ROOT / "skills").iterdir()}
+    for c in cases:
+        assert "@@" not in json.dumps(c)
+        assert c["alert"]["annotations"]["skill"] in skills
+        evals.fixture_files(c)                                    # every fixture route is servable

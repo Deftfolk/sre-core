@@ -128,3 +128,21 @@ def test_the_eval_gate_needs_a_matching_checksum_and_the_floor(tmp_path):
     assert render.eval_ok(p, d, {"gate_sha": "x", "pass_rate": 1})[0] is False
     assert render.eval_ok(p, d, {"gate_sha": sha, "pass_rate": 0.79})[0] is False
     assert render.eval_ok(p, d, {"gate_sha": sha, "pass_rate": 0.8})[0] is True
+
+
+def test_core_rules_render_with_the_products_prefix_and_every_alert_names_an_existing_skill():
+    files = render.render(*_pack())
+    rules = json.loads(files["prometheus/rules/core.json"])
+    alerts = [r for g in rules["groups"] for r in g["rules"]]
+    assert alerts and all("@@" not in r["expr"] for r in alerts)
+    assert any("deftfolk_sandbox_ready" in r["expr"] for r in alerts)
+    rendered_skills = {k.split("/")[1] for k in files if k.startswith("skills/")}
+    assert {r["annotations"]["skill"] for r in alerts} <= rendered_skills | {"searxng-down"}
+
+
+def test_a_product_skill_replaces_the_core_skill_of_the_same_name(tmp_path):
+    p, d = _pack(lambda x: None, tmp_path)
+    (d / "skills" / "container-crashloop").mkdir()
+    (d / "skills" / "container-crashloop" / "SKILL.md").write_text("---\nname: container-crashloop\ndescription: x\n---\n")
+    assert "skills/container-crashloop/SKILL.md" not in render.render(p, d)
+    assert "@@" not in render.render(*_pack())["skills/agent-sandbox/SKILL.md"]

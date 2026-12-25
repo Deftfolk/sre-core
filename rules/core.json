@@ -1,0 +1,219 @@
+{
+ "groups": [
+  {
+   "name": "sre-core.containers",
+   "rules": [
+    {
+     "alert": "ContainerRestarting",
+     "expr": "increase(@@METRIC_PREFIX@@_container_restarts_total[30m]) >= 3",
+     "labels": {
+      "severity": "warning",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "{{ $labels.container }} restarted 3+ times in 30 minutes",
+      "skill": "container-crashloop"
+     }
+    },
+    {
+     "alert": "ContainerMemoryNearLimit",
+     "expr": "@@METRIC_PREFIX@@_container_memory_bytes / (@@METRIC_PREFIX@@_container_memory_limit_bytes > 0) > 0.9",
+     "labels": {
+      "severity": "warning",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "{{ $labels.container }} uses over 90% of its memory limit",
+      "skill": "container-crashloop"
+     },
+     "for": "15m"
+    }
+   ]
+  },
+  {
+   "name": "sre-core.host",
+   "rules": [
+    {
+     "alert": "HostJobFailing",
+     "expr": "@@METRIC_PREFIX@@_host_job_last_exit_status != 0 or @@METRIC_PREFIX@@_host_job_loaded == 0",
+     "labels": {
+      "severity": "warning",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "host job {{ $labels.label }} failed or is not loaded",
+      "skill": "host-job-failing"
+     },
+     "for": "15m"
+    },
+    {
+     "alert": "HostJobStale",
+     "expr": "time() - @@METRIC_PREFIX@@_host_job_last_success_timestamp_seconds > @@METRIC_PREFIX@@_host_job_stale_after_seconds and time() > @@METRIC_PREFIX@@_host_job_busy_until_timestamp_seconds",
+     "labels": {
+      "severity": "warning",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "host job {{ $labels.label }} has not completed a cycle in time",
+      "skill": "host-job-failing"
+     },
+     "for": "5m"
+    }
+   ]
+  },
+  {
+   "name": "sre-core.sandboxes",
+   "rules": [
+    {
+     "alert": "SandboxNotReady",
+     "expr": "@@METRIC_PREFIX@@_sandbox_ready == 0",
+     "labels": {
+      "severity": "critical",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "sandbox {{ $labels.sandbox }} is not Ready",
+      "skill": "agent-sandbox"
+     },
+     "for": "10m"
+    },
+    {
+     "alert": "SandboxRestarting",
+     "expr": "increase(@@METRIC_PREFIX@@_sandbox_restarts_total[30m]) >= 3",
+     "labels": {
+      "severity": "warning",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "sandbox {{ $labels.sandbox }} restarted 3+ times in 30 minutes",
+      "skill": "agent-sandbox"
+     }
+    },
+    {
+     "alert": "SandboxPolicyDenials",
+     "expr": "@@METRIC_PREFIX@@_sandbox_denials_15m > 20",
+     "labels": {
+      "severity": "warning",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "sandbox {{ $labels.sandbox }} keeps hitting its policy",
+      "skill": "agent-sandbox"
+     },
+     "for": "45m"
+    },
+    {
+     "alert": "OpenShellUnreachable",
+     "expr": "@@METRIC_PREFIX@@_observer_openshell_up == 0",
+     "labels": {
+      "severity": "critical",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "the OpenShell gateway does not answer the observer",
+      "skill": "agent-sandbox"
+     },
+     "for": "10m"
+    }
+   ]
+  },
+  {
+   "name": "sre-core.agent",
+   "rules": [
+    {
+     "alert": "ObserverDown",
+     "expr": "@@METRIC_PREFIX@@_observer_podman_up == 0",
+     "labels": {
+      "severity": "warning",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "the observer cannot read podman",
+      "skill": "sre-self-health"
+     },
+     "for": "5m"
+    },
+    {
+     "alert": "SreBridgeStalled",
+     "expr": "time() - @@METRIC_PREFIX@@_bridge_last_tick_timestamp_seconds > 600",
+     "labels": {
+      "severity": "warning",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "the SRE bridge has not completed a loop in 10 minutes",
+      "skill": "sre-self-health"
+     },
+     "for": "5m"
+    },
+    {
+     "alert": "SreInvestigationsFailing",
+     "expr": "increase(@@METRIC_PREFIX@@_bridge_investigations_total{outcome=\"error\"}[1h]) >= 3",
+     "labels": {
+      "severity": "warning",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "HolmesGPT failed 3+ investigations in an hour",
+      "skill": "sre-self-health"
+     }
+    },
+    {
+     "alert": "SreDailyCapReached",
+     "expr": "@@METRIC_PREFIX@@_bridge_daily_cap_reached == 1",
+     "labels": {
+      "severity": "info",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "today's investigation budget is used up",
+      "skill": "sre-self-health"
+     }
+    },
+    {
+     "alert": "SreActionFailed",
+     "expr": "increase(@@METRIC_PREFIX@@_action_outcomes{outcome=~\"failed|interrupted\"}[1h]) > 0",
+     "labels": {
+      "severity": "warning",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "an approved action failed or was interrupted",
+      "skill": "sre-self-health"
+     }
+    }
+   ]
+  },
+  {
+   "name": "sre-core.probes",
+   "rules": [
+    {
+     "alert": "SyntheticProbeFailing",
+     "expr": "probe_success{workload!=\"model-endpoint\"} == 0",
+     "labels": {
+      "severity": "warning",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "probe of {{ $labels.workload }} is failing",
+      "skill": "synthetic-probe-failing"
+     },
+     "for": "5m"
+    },
+    {
+     "alert": "ModelEndpointUnreachable",
+     "expr": "probe_success{workload=\"model-endpoint\"} == 0",
+     "labels": {
+      "severity": "critical",
+      "team": "sre"
+     },
+     "annotations": {
+      "summary": "the model endpoint does not answer",
+      "skill": "model-endpoint-troubleshooting"
+     },
+     "for": "10m"
+    }
+   ]
+  }
+ ]
+}

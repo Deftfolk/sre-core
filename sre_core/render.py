@@ -5,6 +5,10 @@ One renderer for every user: the install roles, lint and the evals. It writes:
   holmes/toolsets/core.yaml        observer, sandboxes, deploy history, Alertmanager (read-only, GET only)
   holmes/toolsets/<file>           each of the pack's own toolset files, as they are
   holmes/model_list.yaml           the pack's model list, as it is
+  prometheus/rules/core.json       the core's generic alert rules (agent self-health, sandboxes, host jobs,
+                                   containers, probes), each with its skill annotation and the product's prefix
+  skills/<name>/SKILL.md           the core's generic skills, with the product's tool and metric names (a pack
+                                   skill of the same name replaces the core one)
   openshell/holmes-policy.yaml     only with holmes.placement sandbox: the HolmesGPT sandbox policy
 None of the files holds a secret: tokens are read from header files at run time.
 
@@ -50,6 +54,7 @@ def values(pack: Any) -> dict[str, str]:
     v = {
         "MODEL": hm["model"],
         "TOOL_PREFIX": hm.get("tool_prefix", "sre"),
+        "METRIC_PREFIX": pack["namespace"].get("metric_prefix", "sre"),
         "SKILLS_DIR": f"{CONFIG_DIR}/skills",
         "PROMETHEUS_URL": f"http://{host}:{_port(prom)}" if sandboxed else prom.rstrip("/"),
         "ALERTMANAGER_URL": f"http://{host}:{_port(am)}" if sandboxed else am.rstrip("/"),
@@ -97,6 +102,11 @@ def render(pack: Any, pack_dir: Path) -> dict[str, str]:
     }
     for rel in pack["holmes"]["toolsets"]:
         files[f"holmes/toolsets/{Path(rel).name}"] = (pack_dir / rel).read_text()
+    files["prometheus/rules/core.json"] = _fill((CORE / "rules" / "core.json").read_text(), v, "rules/core.json")
+    own = pack_dir / pack["paths"]["skills"]
+    for d in sorted(SKILLS.iterdir()) if SKILLS.is_dir() else []:
+        if d.is_dir() and not (own / d.name).is_dir():           # a product skill of the same name replaces it
+            files[f"skills/{d.name}/SKILL.md"] = _fill((d / "SKILL.md").read_text(), v, f"skills/{d.name}")
     if pack["holmes"]["placement"] == "sandbox":
         v["EXTRA_ENDPOINTS"] = _extra_endpoints(pack)
         files["openshell/holmes-policy.yaml"] = _fill((TEMPLATES / "openshell" / "holmes-policy.yaml").read_text(), v,
@@ -120,6 +130,7 @@ def gate_sha(pack: Any, pack_dir: Path) -> str:
         h.update(f"rendered/{rel}\0{text}".encode())
     _tree(h, PROMPTS, "core-prompts")
     _tree(h, SKILLS, "core-skills")
+    _tree(h, CORE / "evals" / "cases", "core-cases")
     _tree(h, pack_dir / pack["paths"]["skills"], "pack-skills")
     if "prompts" in pack["paths"]:
         _tree(h, pack_dir / pack["paths"]["prompts"], "pack-prompts")

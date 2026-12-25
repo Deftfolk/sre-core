@@ -31,12 +31,19 @@ RESULT_DOMAIN = b"sre-core-eval-result-v1\n"
 _ROUTE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,60}$")
 
 
-def load_cases(directory: Path, names: list[str] | None = None) -> list[dict[str, Any]]:
+CORE_CASES = Path(__file__).resolve().parent.parent / "evals" / "cases"
+
+
+def load_cases(directory: Path, names: list[str] | None = None, values: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """A directory's cases; `values` fills @@PLACEHOLDERS@@ (the core's generic cases name the product's tools)."""
     cases = []
     for p in sorted(Path(directory).glob("*.json")):
         if names and p.stem not in names:
             continue
-        case = json.loads(p.read_text())
+        text = p.read_text()
+        for k, v in (values or {}).items():
+            text = text.replace(f"@@{k}@@", v)
+        case = json.loads(text)
         if not isinstance(case, dict) or "expect" not in case or not (case.get("alert") or case.get("question")):
             raise ValueError(f"{p.name}: a case needs expect and an alert or a question")
         case["name"] = p.stem

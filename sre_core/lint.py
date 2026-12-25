@@ -26,6 +26,8 @@ BUILTIN_TOOLS = {"execute_prometheus_instant_query", "execute_prometheus_range_q
                  "get_label_values", "get_all_labels", "get_series", "get_metric_metadata", "list_prometheus_rules",
                  "fetch_skill"}
 _FRONT = re.compile(r"\A---\n(.*?)\n---\n", re.S)
+# Metric families the core itself exports (<metric_prefix>_<family>...): names, not tools.
+METRIC_FAMILIES = ("container_", "pod_", "host_job_", "observer_", "sandbox_", "bridge_", "action_", "paging_")
 
 
 def skills(pack_dir: Path, pack: Any) -> dict[str, Path]:
@@ -75,11 +77,14 @@ def check(pack_file: Path) -> list[str]:
     pack = packs.load(pack_file)
     pack_dir = Path(pack_file).parent
     known = skills(pack_dir, pack)
-    for name, md in known.items():
-        if not md.is_file():
+    files = render.render(pack, pack_dir)
+    texts = {name: files.get(f"skills/{name}/SKILL.md") or (md.read_text() if md.is_file() else None)
+             for name, md in known.items()}
+    for name, text in texts.items():
+        if text is None:
             p.append(f"skill {name}: no SKILL.md")
             continue
-        m = _FRONT.match(md.read_text())
+        m = _FRONT.match(text)
         front = dict(re.findall(r"^([a-z_]+):\s*(.+)$", m.group(1), re.M)) if m else {}
         if front.get("name") != name or not front.get("description"):
             p.append(f"skill {name}: front matter needs name: {name} and a description")
@@ -87,7 +92,6 @@ def check(pack_file: Path) -> list[str]:
         skill = route(r, pack)
         if skill not in known:
             p.append(f"alert {r['alert']}: routes to skill {skill}, which does not exist")
-    files = render.render(pack, pack_dir)
     tools = set(BUILTIN_TOOLS)
     for rel, text in files.items():
         if rel.startswith("holmes/toolsets/"):
@@ -97,11 +101,14 @@ def check(pack_file: Path) -> list[str]:
                     p.append(f"{rel}: a command that is not GET-only curl: {cmd[:60]}")
                 elif re.search(r"\s-X\b|\s(-d|--data)\s", cmd) or any("{{" in q for q in cmd.split("'")[1::2]):
                     p.append(f"{rel}: a write flag or a quoted parameter: {cmd[:60]}")
-    for name, md in known.items():
-        if md.is_file():
-            for t in sorted(set(re.findall(r"`([a-z][a-z0-9_]{2,})(?:\s[^`]*)?`", md.read_text()))):
-                if ("_" in t) and t not in tools and not t.endswith(("_total", "_seconds", "_bytes")) \
-                        and not re.match(r"^[a-z]+_[a-z_]+\{", t) and t.split("_")[0] in {x.split("_")[0] for x in tools}:
+    metric = pack["namespace"].get("metric_prefix", "sre") + "_"
+    metric_families = tuple(metric + f for f in METRIC_FAMILIES)
+    prefixes = {x.split("_")[0] for x in tools}
+    for name, text in texts.items():
+        if text:
+            for t in sorted(set(re.findall(r"`([a-z][a-z0-9_]{2,})(?:\s[^`]*)?`", text))):
+                if "_" in t and t not in tools and not t.startswith(metric_families) \
+                        and not t.endswith(("_total", "_seconds", "_bytes")) and t.split("_")[0] in prefixes:
                     p.append(f"skill {name}: names tool `{t}`, which no toolset defines")
     return p
 
