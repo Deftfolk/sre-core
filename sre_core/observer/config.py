@@ -22,10 +22,11 @@ TOKEN_FILE = STATE_ROOT / "observer" / "token"
 SELF_LABEL = ""
 EXTRA_REDACTIONS: list[tuple[re.Pattern, str]] = []
 FIXTURES: Path | None = None
+COLLECTORS: dict = {}                  # product plugins' read-only views, served at /v1/<name>
 
 
 def configure(pack: Any, *, token_file: Path | None = None, expected_jobs: tuple[str, ...] = (),
-              fixtures: Path | None = None, state_root: Path | None = None) -> None:
+              fixtures: Path | None = None, state_root: Path | None = None, pack_dir: Path | None = None) -> None:
     """Read every product fact the observer needs from a v2 pack."""
     global PODS, LABEL_PREFIX, METRIC_PREFIX, STATE_ROOT, TEXTFILE_DIR, EXPECTED_JOBS, OPENSHELL_CLI
     global DEPLOY_HISTORY, TEST_REPORT, PORT, TOKEN_FILE, SELF_LABEL, EXTRA_REDACTIONS, FIXTURES
@@ -47,3 +48,11 @@ def configure(pack: Any, *, token_file: Path | None = None, expected_jobs: tuple
     EXTRA_REDACTIONS = [(re.compile(x), "[REDACTED]") if isinstance(x, str) else (re.compile(x["pattern"]), x["replace"])
                         for x in ob.get("redact", ())]
     FIXTURES = fixtures
+    global COLLECTORS
+    COLLECTORS = {}
+    plugins = (pack.get("actions") or {}).get("plugins") if hasattr(pack, "get") else None
+    if pack_dir is not None and plugins:
+        from .. import executors
+        reg = executors.Registry()
+        executors.load_plugins(Path(pack_dir), plugins, reg)
+        COLLECTORS = dict(reg.collectors)

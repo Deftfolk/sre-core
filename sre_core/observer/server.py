@@ -80,6 +80,11 @@ def route(path: str, query: dict[str, list[str]]) -> tuple[int, str]:
             return 200, openshell_ro.cmd_logs(parts[2], q.get("tail", "100"), q.get("since") or None)
         if len(parts) == 3 and parts[:2] == ["v1", "sandbox-denials"]:
             return 200, openshell_ro.cmd_denials(parts[2], q.get("since") or None)
+        if len(parts) == 2 and parts[0] == "v1" and parts[1] in config.COLLECTORS:
+            import json as _json
+            data = config.COLLECTORS[parts[1]]()
+            text = data if isinstance(data, str) else _json.dumps(data, indent=1, sort_keys=True, default=str)
+            return 200, podman_ro.redact(text)
         if parts == ["v1", "deploy", "history"]:
             hist = config.DEPLOY_HISTORY
             lines = hist.read_text().splitlines()[-HISTORY_LINES:] if hist and hist.exists() else ["no deploy history"]
@@ -146,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fixtures", type=Path, help="serve /v1 from this directory (evals), never the live host")
     args = ap.parse_args(argv)
     config.configure(packs.load(args.pack), token_file=args.token_file, fixtures=args.fixtures,
-                     expected_jobs=tuple(j for j in args.expected_jobs.split(",") if j))
+                     expected_jobs=tuple(j for j in args.expected_jobs.split(",") if j), pack_dir=args.pack.parent)
     token = config.TOKEN_FILE.read_text().strip() if config.TOKEN_FILE.exists() else ""
     if len(token) < 32:
         sys.stderr.write(f"ops-observer: token file {config.TOKEN_FILE} missing or too short; refusing to start\n")

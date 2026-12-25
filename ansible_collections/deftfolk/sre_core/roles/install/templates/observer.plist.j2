@@ -13,6 +13,9 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>PYTHONPATH</key><string>{{ sre_core_dir }}</string>
+{% for k, v in (sre_extra_env | default({})).items() %}
+    <key>{{ k }}</key><string>{{ v }}</string>
+{% endfor %}
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
   </dict>
   <key>RunAtLoad</key><true/>

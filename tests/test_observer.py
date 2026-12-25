@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import threading
 import urllib.error
@@ -105,3 +106,17 @@ def test_the_http_layer_needs_the_token_for_v1_and_is_read_only():
         assert e.value.code == 405
     finally:
         httpd.shutdown()
+
+
+def test_a_products_collector_is_served_read_only_and_redacted(tmp_path):
+    pack_dir = tmp_path / "pack"
+    shutil.copytree(V2.parent, pack_dir)
+    (pack_dir / "plugins.py").write_text(
+        "def register(r):\n    r.collector('deftfolk', lambda: {'stop_switch': {'on': True}, 'token': 'token=hunter2'})\n")
+    d = json.loads((pack_dir / "pack.json").read_text())
+    d["actions"]["plugins"] = "plugins.py"
+    (pack_dir / "pack.json").write_text(json.dumps(d))
+    config.configure(pack.load(pack_dir / "pack.json"), token_file=tmp_path / "t", state_root=tmp_path, pack_dir=pack_dir)
+    code, body = server.route("/v1/deftfolk", {})
+    assert code == 200 and '"on": true' in body and "hunter2" not in body
+    assert server.route("/v1/other", {})[0] == 404

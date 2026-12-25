@@ -8,3 +8,4 @@ sre_python: /usr/bin/python3      # the host's Python for the observer and the a
 sre_actuator_mode: dry-run        # dry-run | execute
 skip_eval: false                  # emergency only; recorded in the history
 sre_image_core_dir: /opt/sre-core # where the core sits inside sre_image
+sre_extra_env: {}                 # the product's own environment for its plugins in the host jobs (no secrets)

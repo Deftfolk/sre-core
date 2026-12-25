@@ -37,6 +37,8 @@ spec:
           valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-holmes-env, key: OPENAI_API_BASE}}
         - name: HOLMES_API_KEY
           valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-holmes-env, key: HOLMES_API_KEY}}
+        - name: SRE_MODEL                 # the model name, kept out of git by products that want it so (model.env)
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-holmes-env, key: SRE_MODEL}}
         - {name: ENABLED_BY_DEFAULT_TOOLSETS, value: ""}
         - {name: ENABLE_TELEMETRY, value: "false"}
         - {name: ROBUSTA_AI, value: "false"}

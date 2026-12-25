@@ -109,8 +109,8 @@ def render(pack: Any, pack_dir: Path) -> dict[str, str]:
         "holmes/toolsets/core.yaml": _fill((TEMPLATES / "holmes" / "toolsets" / "core.yaml").read_text(), v, "core.yaml"),
         "holmes/model_list.yaml": (pack_dir / pack["holmes"]["model_list"]).read_text(),
     }
-    for rel in pack["holmes"]["toolsets"]:
-        files[f"holmes/toolsets/{Path(rel).name}"] = (pack_dir / rel).read_text()
+    for rel in pack["holmes"]["toolsets"]:          # the product's own toolsets may use the core's placeholders
+        files[f"holmes/toolsets/{Path(rel).name}"] = _fill((pack_dir / rel).read_text(), v, rel)
     files["prometheus/rules/core.json"] = _fill((CORE / "rules" / "core.json").read_text(), v, "rules/core.json")
     rules_dir = pack_dir / pack["paths"]["rules"]
     for f in sorted(rules_dir.glob("*")) if rules_dir.is_dir() else []:

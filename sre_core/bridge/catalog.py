@@ -19,15 +19,7 @@ EMOJI_GLYPH = {"white_check_mark": "✅", "x": "❌", "rewind": "⏪", "arrow_fo
                "double_vertical_bar": "⏸️", "warning": "⚠️"}
 
 
-class CardRegistry(ex.Registry):
-    """A plugin registry that also collects card lines (the bridge uses only those)."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.card_lines: dict[str, Any] = {}
-
-    def card_line(self, action: str, fn) -> None:
-        self.card_lines[action] = fn
+CardRegistry = ex.Registry          # the bridge uses only the card lines a product's plugins register
 
 
 def load(pack: Any, pack_dir: Path) -> SimpleNamespace:

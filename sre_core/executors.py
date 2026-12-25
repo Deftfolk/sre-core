@@ -45,6 +45,18 @@ class Context:
 class Registry:
     executors: dict[str, Executor] = field(default_factory=dict)
     gates: dict[str, Gate] = field(default_factory=dict)
+    collectors: dict[str, Callable[[], Any]] = field(default_factory=dict)   # observer: read-only /v1/<name>
+    card_lines: dict[str, Callable[[dict], str]] = field(default_factory=dict)
+
+    def collector(self, name: str, fn: Callable[[], Any]) -> None:
+        """A read-only view of the product's own state, served by the observer at /v1/<name> (redacted)."""
+        import re as _re
+        if not _re.fullmatch(r"[a-z][a-z0-9-]{1,30}", name) or name in self.collectors:
+            raise ValueError(f"collector name {name!r} is invalid or already registered")
+        self.collectors[name] = fn
+
+    def card_line(self, action: str, fn: Callable[[dict], str]) -> None:
+        self.card_lines[action] = fn
 
     def executor(self, kind: str, fn: Executor) -> None:
         if kind in self.executors:
