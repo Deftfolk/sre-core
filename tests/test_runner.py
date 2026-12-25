@@ -362,3 +362,63 @@ def test_the_kill_switch_defaults_to_the_config_directory_the_pack_sits_in(tmp_p
     r = runner.from_files(pack_dir / "pack.json", secrets, tmp_path / "state", "dry-run", io=FakeIO(),
                           kill_switches=(other,))
     assert r.kill_switches == (other,) and r.killed() == ""
+
+
+# ── what the CLI's runner is given (R0.2, #8) ───────────────────────────────────────────────────────────────
+
+def _pack_copy(tmp_path, catalog=None, auth=None, plugin=None):
+    pack_dir = tmp_path / "config" / "sre-pack"
+    shutil.copytree(V2, pack_dir)
+    pk = json.loads((pack_dir / "pack.json").read_text())
+    if auth is not None:
+        pk["integrations"]["alertmanager"]["auth"] = auth
+    if plugin:
+        (pack_dir / "plugins.py").write_text(plugin)
+        pk["actions"]["plugins"] = "plugins.py"
+    (pack_dir / "pack.json").write_text(json.dumps(pk))
+    if catalog:
+        (pack_dir / "catalog.json").write_text(json.dumps(catalog))
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "actions_hmac_key").write_bytes(KEY)
+    (secrets / "ids.json").write_text(json.dumps({"approver_ids": [OWNER], "decisions_channel_id": CHANNEL}))
+    return pack_dir, secrets
+
+
+RESTART = {"actions": {"restart_pod": {"kind": "restart_workload", "targets": {"app-pod": {"level": "APPROVE"}}}}}
+LOCK_PLUGIN = ("def register(r):\n    r.setting('lock_program', '/opt/app/deploy_lock.py')\n"
+               "    r.setting('lock', '/var/lib/app/deploy.lock')\n")
+
+
+def test_restart_workload_without_a_deploy_lock_is_refused_when_the_catalog_loads(tmp_path):
+    pack_dir, secrets = _pack_copy(tmp_path, catalog=RESTART)
+    with pytest.raises(guards.CatalogError, match="lock_program, lock"):
+        runner.from_files(pack_dir / "pack.json", secrets, tmp_path / "state", "dry-run", io=FakeIO())
+
+
+def test_the_plugin_gives_the_deploy_lock_and_the_pack_gives_the_openshell_cli(tmp_path):
+    pack_dir, secrets = _pack_copy(tmp_path, catalog=RESTART, plugin=LOCK_PLUGIN)
+    r = runner.from_files(pack_dir / "pack.json", secrets, tmp_path / "state", "execute", io=FakeIO())
+    assert r.extra["lock_program"] == "/opt/app/deploy_lock.py" and r.extra["openshell_cli"] == pack_dir / "openshell/os"
+    io = FakeIO({"podman pod inspect": (0, "Running")})
+    r.io = io
+    p = {"id": "act-0123456789abcdef", "action": "restart_pod", "params": {"target": "app-pod"}}
+    status, _ = ex.restart_workload(r.ctx(), p)                            # the real CLI's path: no KeyError
+    assert "deploy_lock.py acquire --lock /var/lib/app/deploy.lock" in io.cmds[0] and status in ("executed", "failed")
+    assert any("deploy_lock.py release" in c for c in io.cmds)
+
+
+def test_alertmanager_auth_comes_from_the_secrets_directory_and_fails_closed(tmp_path):
+    pack_dir, secrets = _pack_copy(tmp_path, auth=True)
+    with pytest.raises(Exception, match="alertmanager_basic_b64"):
+        runner.from_files(pack_dir / "pack.json", secrets, tmp_path / "state", "dry-run", io=FakeIO())
+    (secrets / "alertmanager_basic_b64").write_text("dTpw\n")
+    seen = []
+
+    class AuthIO(FakeIO):
+        def http(self, method, url, token=None, body=None, headers=None, timeout=15):
+            seen.append(headers)
+            return []
+
+    r = runner.from_files(pack_dir / "pack.json", secrets, tmp_path / "state", "dry-run", io=AuthIO())
+    assert r.firing() == [] and seen == [{"Authorization": "Basic dTpw"}]

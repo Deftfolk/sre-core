@@ -320,6 +320,30 @@ def save(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def runner_extra(p: Any, pack_dir: Path, secrets: Path, registry: ex.Registry, catalog: guards.Catalog,
+                 given: dict | None = None) -> dict[str, Any]:
+    """What executors and guards need beyond the pack: the plugin's settings, the Alertmanager auth header (when
+    the pack says Alertmanager needs auth: the same `alertmanager_basic_b64` secret the agent pod uses) and the
+    OpenShell CLI. Fails at load, never mid-action: a catalog that uses `restart_workload` needs the deploy lock."""
+    extra: dict[str, Any] = {**registry.settings, **(given or {})}
+    am = p["integrations"]["alertmanager"]
+    if am.get("auth") and "alertmanager_headers" not in extra:
+        f = secrets / "alertmanager_basic_b64"
+        b64 = f.read_text().strip() if f.is_file() else ""
+        if not b64:
+            raise packs.PackError(f"integrations.alertmanager.auth is true but {f} is missing or empty")
+        extra["alertmanager_headers"] = {"Authorization": f"Basic {b64}"}
+    cli = (p["integrations"].get("openshell") or {}).get("cli")
+    if cli and "openshell_cli" not in extra:
+        extra["openshell_cli"] = pack_dir / cli
+    if any(a["kind"] == "restart_workload" for a in catalog.actions.values()):
+        missing = [k for k in ex.RESTART_WORKLOAD_SETTINGS if not extra.get(k)]
+        if missing:
+            raise guards.CatalogError(f"restart_workload needs {', '.join(missing)}: register them in the pack's "
+                                      "plugin (registry.setting)")
+    return extra
+
+
 def from_files(pack_file: Path, secrets: Path, state: Path, mode: str, io=None, extra: dict | None = None,
                kill_switches: tuple[Path, ...] | None = None) -> Runner:
     """A Runner from the pack, its catalog and plugins, and the secrets directory.
@@ -340,6 +364,7 @@ def from_files(pack_file: Path, secrets: Path, state: Path, mode: str, io=None, 
                 raise guards.CatalogError(f"actions.{name}.gates: {g} is not registered by the pack's plugins")
     key = (secrets / "actions_hmac_key").read_bytes().strip()
     ids = json.loads((secrets / "ids.json").read_text())
+    extra = runner_extra(p, pack_dir, secrets, registry, catalog, extra)
     switches = tuple(kill_switches) if kill_switches is not None else (pack_dir.resolve().parent / "disabled",)
-    return Runner(io or IO(), p, pack_dir, state, catalog, registry, key, ids, mode, extra=extra or {},
+    return Runner(io or IO(), p, pack_dir, state, catalog, registry, key, ids, mode, extra=extra,
                   kill_switches=switches)

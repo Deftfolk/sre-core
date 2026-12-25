@@ -48,6 +48,13 @@ class Registry:
     collectors: dict[str, Callable[[], Any]] = field(default_factory=dict)   # observer: read-only /v1/<name>
     card_lines: dict[str, Callable[[dict], str]] = field(default_factory=dict)
     metrics: dict[str, Any] = field(default_factory=dict)                      # observer: product gauges
+    settings: dict[str, Any] = field(default_factory=dict)                     # executor settings (product facts)
+
+    def setting(self, name: str, value: Any) -> None:
+        """A product fact an executor needs (e.g. `restart_workload`'s deploy lock), given by the pack's plugin."""
+        if name in self.settings:
+            raise ValueError(f"setting {name} is already registered")
+        self.settings[name] = value
 
     def collector(self, name: str, fn: Callable[[], Any]) -> None:
         """A read-only view of the product's own state, served by the observer at /v1/<name> (redacted)."""
@@ -123,13 +130,22 @@ def ansible_playbook(ctx: Context, p: dict[str, Any]) -> tuple[str, str]:
     return ("executed" if run.returncode == 0 else "failed"), f"{play.name} exit {run.returncode}\n{_tail(run.stdout + run.stderr)}"
 
 
+RESTART_WORKLOAD_SETTINGS = ("lock_program", "lock")     # the product's deploy lock: its program and lock file
+
+
 def restart_workload(ctx: Context, p: dict[str, Any]) -> tuple[str, str]:
     from . import actuator                          # the engine's lock-held restart
     if ctx.mode != "execute":
         return "dry-run", f"DRY-RUN: would restart {target_of(p)}"
     x = ctx.extra
-    return actuator.restart_workload(ctx.io, x["lock_program"], x["lock"], target_of(p), p["id"], x.get("poll", 3.0),
-                                     frozenset(x.get("sandboxed") or ()), x["openshell_cli"])
+    missing = [k for k in RESTART_WORKLOAD_SETTINGS if not x.get(k)]
+    if missing:                                     # from_files refuses such a catalog; never a KeyError mid-action
+        return "refused", f"restart_workload is not configured: {', '.join(missing)} (the pack's plugin sets them)"
+    sandboxed = frozenset(x.get("sandboxed") or ())
+    if target_of(p) in sandboxed and not x.get("openshell_cli"):
+        return "refused", "a sandboxed target needs integrations.openshell.cli in the pack"
+    return actuator.restart_workload(ctx.io, Path(x["lock_program"]), Path(x["lock"]), target_of(p), p["id"],
+                                     x.get("poll", 3.0), sandboxed, x.get("openshell_cli"))
 
 
 def container_exec_json(container: str, argv: list[str], ok_codes: dict[int, str] | None = None) -> Executor:
