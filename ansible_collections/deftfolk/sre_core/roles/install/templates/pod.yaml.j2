@@ -1,0 +1,119 @@
+{# The SRE agent's pod (sre-core). Rendered by deftfolk.sre_core.install; secret values live only in the Secret
+   documents (secrets.yaml.j2), piped to `podman kube play`, never written. No container mounts the Podman socket:
+   container facts come from the host observer over HTTP.
+   - holmes: HolmesGPT, investigate-only, absent when it runs in an OpenShell sandbox (holmes.placement sandbox);
+   - bridge: alerts -> investigations -> chat; never the model key; with actions.signer actuator never the signing
+     key either (it queues proposals; the host actuator signs). #}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ sre_p.install.pod }}
+  labels:
+    app: {{ sre_p.install.pod }}
+    sre-core/spec-sha256: "{{ sre_spec_sha | default('') }}"
+spec:
+  restartPolicy: Always
+  initContainers:
+    - name: layout
+      image: {{ sre_image }}
+      command: ["python", "-c", "import os\nfor d in ('bridge',):\n  p='/data/'+d; os.makedirs(p, mode=0o700, exist_ok=True); os.chown(p, 65534, 65534)"]
+      securityContext:
+        runAsUser: 0
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL], add: [CHOWN, DAC_OVERRIDE]}
+      volumeMounts:
+        - {name: data, mountPath: /data}
+  containers:
+{% if sre_p.holmes.placement == 'pod' %}
+    - name: holmes
+      image: {{ sre_image }}
+      command: ["python", "-u", "server.py"]
+      workingDir: /app
+      env:
+        - name: OPENAI_API_KEY
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-holmes-env, key: OPENAI_API_KEY}}
+        - name: OPENAI_API_BASE
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-holmes-env, key: OPENAI_API_BASE}}
+        - name: HOLMES_API_KEY
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-holmes-env, key: HOLMES_API_KEY}}
+        - {name: ENABLED_BY_DEFAULT_TOOLSETS, value: ""}
+        - {name: ENABLE_TELEMETRY, value: "false"}
+        - {name: ROBUSTA_AI, value: "false"}
+        - {name: LITELLM_LOCAL_MODEL_COST_MAP, value: "True"}
+        - {name: HOME, value: /tmp}
+        - {name: HOLMES_CONFIGPATH_DIR, value: /etc/sre-agent/holmes}
+        - {name: MODEL_LIST_FILE_LOCATION, value: /etc/sre-agent/holmes/model_list.yaml}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      resources: {limits: {memory: 2Gi, cpu: "2"}}
+      volumeMounts:
+        - {name: config, mountPath: /etc/sre-agent, readOnly: true}
+        - {name: observer-header, mountPath: /var/lib/sre-secrets/observer, readOnly: true}
+{% if sre_p.integrations.alertmanager.auth | default(false) %}
+        - {name: alertmanager-header, mountPath: /var/lib/sre-secrets/alertmanager, readOnly: true}
+{% endif %}
+        - {name: holmes-tmp, mountPath: /tmp}
+{% endif %}
+    - name: bridge
+      image: {{ sre_image }}
+      command: ["python", "-u", "{{ sre_image_core_dir }}/bin/sre-bridge", "--loop"]
+      env:
+        - {name: SRE_PACK_FILE, value: /etc/sre-agent/sre-pack/pack.json}
+        - {name: OPS_CONFIG_DIR, value: /etc/sre-agent}
+        - {name: OPS_DATA_DIR, value: /var/lib/ops-agent}
+        - {name: HOLMES_URL, value: "{{ 'http://127.0.0.1:5050' if sre_p.holmes.placement == 'pod' else sre_holmes_url }}"}
+        - {name: HOLMES_CONFIG_FILE, value: /etc/sre-agent/holmes/config.yaml}
+        - {name: CHATOPS_CONVERSATIONS, value: "1"}
+        - name: HOLMES_API_KEY
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-bridge-env, key: HOLMES_API_KEY}}
+        - name: MATTERMOST_BOT_TOKEN
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-bridge-env, key: MATTERMOST_BOT_TOKEN}}
+        - name: MATTERMOST_WEBHOOK_URL
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-bridge-env, key: MATTERMOST_WEBHOOK_URL}}
+        - name: MATTERMOST_SLASH_TOKEN
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-bridge-env, key: MATTERMOST_SLASH_TOKEN}}
+        - name: ACTIONS_APPROVER_IDS
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-bridge-env, key: ACTIONS_APPROVER_IDS}}
+        - name: CHATOPS_OWNER_IDS
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-bridge-env, key: CHATOPS_OWNER_IDS}}
+        - name: CHATOPS_OPERATOR_IDS
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-bridge-env, key: CHATOPS_OPERATOR_IDS}}
+{% if sre_p.actions.signer == 'bridge' %}
+        - name: ACTIONS_HMAC_KEY
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-bridge-env, key: ACTIONS_HMAC_KEY}}
+{% endif %}
+      ports:
+        - {containerPort: 9110, hostPort: {{ sre_p.integrations.bridge.metrics_port }}, hostIP: 127.0.0.1}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      resources: {limits: {memory: 256Mi}}
+      volumeMounts:
+        - {name: config, mountPath: /etc/sre-agent, readOnly: true}
+        - {name: data, mountPath: /var/lib/ops-agent, subPath: bridge}
+        - {name: bridge-tmp, mountPath: /tmp}
+  volumes:
+    - name: data
+      persistentVolumeClaim: {claimName: {{ sre_p.install.volume }}}
+    - name: config
+      hostPath: {path: {{ sre_config_dir }}, type: Directory}
+    - name: observer-header
+      secret: {secretName: {{ sre_p.install.secret_prefix }}-holmes-files, items: [{key: observer-header, path: header}]}
+{% if sre_p.integrations.alertmanager.auth | default(false) %}
+    - name: alertmanager-header
+      secret: {secretName: {{ sre_p.install.secret_prefix }}-holmes-files, items: [{key: alertmanager-header, path: header}]}
+{% endif %}
+    - name: holmes-tmp
+      emptyDir: {medium: Memory}
+    - name: bridge-tmp
+      emptyDir: {medium: Memory}

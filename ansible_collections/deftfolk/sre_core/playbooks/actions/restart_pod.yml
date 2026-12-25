@@ -1,0 +1,39 @@
+# sre-core action: restart one pod (volumes kept). --check first; verify; rollback = start; never retried.
+- name: Restart one pod (SRE actuator only)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    action_target: ""
+    action_container: "{{ action_target }}"
+    verify_retries: 24
+    verify_delay: 5
+  tasks:
+    - name: The pod exists
+      ansible.builtin.command:
+        argv: [podman, pod, inspect, "{{ action_container }}", --format, "{{ '{{.State}}' }}"]
+      changed_when: false
+      check_mode: false
+
+    - name: Restart it, and verify it runs again
+      when: not ansible_check_mode
+      block:
+        - name: podman pod restart
+          ansible.builtin.command:
+            argv: [podman, pod, restart, "{{ action_container }}"]
+        - name: Running again
+          ansible.builtin.command:
+            argv: [podman, pod, inspect, "{{ action_container }}", --format, "{{ '{{.State}}' }}"]
+          register: after
+          until: after.stdout | trim == 'Running'
+          retries: "{{ verify_retries }}"
+          delay: "{{ verify_delay }}"
+          changed_when: false
+      rescue:
+        - name: Start it again (rollback)
+          ansible.builtin.command:
+            argv: [podman, pod, start, "{{ action_container }}"]
+          failed_when: false
+        - name: Report the failure
+          ansible.builtin.fail:
+            msg: "pod {{ action_container }} did not run again; started it again; nothing is retried"

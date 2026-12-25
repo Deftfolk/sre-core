@@ -1,0 +1,7 @@
+# deftfolk.sre_core.test (see the collection README). Inputs: sre_pack_file, sre_secrets_dir, sre_core_dir[, sre_image].
+- name: SRE agent (test)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  roles:
+    - deftfolk.sre_core.test

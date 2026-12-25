@@ -1,0 +1,19 @@
+# sre-core action: restart one host job (launchd). The target is the job's launchd label. --check first.
+- name: Restart one host job (SRE actuator only)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    action_target: ""
+    action_container: "{{ action_target }}"
+  tasks:
+    - name: The job is loaded
+      ansible.builtin.shell:
+        cmd: launchctl print "gui/$(id -u)/{{ action_container | quote }}" >/dev/null
+      changed_when: false
+      check_mode: false
+
+    - name: kickstart -k (stop and start it now)
+      ansible.builtin.shell:
+        cmd: launchctl kickstart -k "gui/$(id -u)/{{ action_container | quote }}"
+      when: not ansible_check_mode

@@ -1,0 +1,10 @@
+# Inputs (the product's playbook sets the first four).
+sre_pack_file: ""                 # the product pack (sre-pack/v2), next to its catalog, plugins, skills, rules
+sre_secrets_dir: ""               # 0600 files, outside any repo: model.env (OPENAI_API_BASE, OPENAI_API_KEY) from the
+                                  # product; the rest generated here or by chat setup
+sre_image: ""                     # ghcr.io/deftfolk/sre-core@sha256:... (the bridge and HolmesGPT run from it)
+sre_core_dir: ""                  # the core's tree on the host (extracted from sre_image): the host jobs run from it
+sre_python: /usr/bin/python3      # the host's Python for the observer and the actuator
+sre_actuator_mode: dry-run        # dry-run | execute
+skip_eval: false                  # emergency only; recorded in the history
+sre_image_core_dir: /opt/sre-core # where the core sits inside sre_image

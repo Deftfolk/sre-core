@@ -75,11 +75,21 @@ def target_of(p: dict[str, Any]) -> str:
 
 # ── built-ins ───────────────────────────────────────────────────────────────────────────────────────────────
 
+CORE_PLAYBOOKS = Path(__file__).resolve().parent.parent / "ansible_collections" / "deftfolk" / "sre_core" / "playbooks" / "actions"
+
+
 def ansible_playbook(ctx: Context, p: dict[str, Any]) -> tuple[str, str]:
+    """The pack's playbook for the action, else the core's generic one (restart_container, restart_pod,
+    restart_host_job). A catalog target may name its real container/pod/label (`container`)."""
     play = ctx.pack_dir / ctx.pack["paths"]["playbooks"] / f"{p['action']}.yml"
     if not play.is_file():
-        return "refused", f"no playbook {play.name} in the pack"
-    extra = json.dumps({"action_id": p["id"], "action_target": target_of(p), "action_params": p.get("params") or {}})
+        play = CORE_PLAYBOOKS / f"{p['action']}.yml"
+    if not play.is_file():
+        return "refused", f"no playbook for {p['action']} in the pack or the core"
+    target = target_of(p)
+    spec = ctx.catalog.target(p["action"], target) if ctx.catalog is not None else {}
+    extra = json.dumps({"action_id": p["id"], "action_target": target, "action_container": spec.get("container") or target,
+                        "action_params": p.get("params") or {}})
     argv = ["ansible-playbook", str(play), "--extra-vars", extra]
     inventory = ctx.extra.get("inventory")
     if inventory:

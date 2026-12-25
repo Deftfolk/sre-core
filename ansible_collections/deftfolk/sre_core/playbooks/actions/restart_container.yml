@@ -1,0 +1,45 @@
+# sre-core action: restart one container. Run only by the actuator after an approved, signed card, always with
+# --check first (the preconditions run in check mode too). Volumes and data are never touched.
+#   precondition  the container exists
+#   change        podman restart (a stopped container is started)
+#   verify        it runs again within verify_retries x verify_delay seconds
+#   rollback      if not: start it again and fail; nothing is retried
+- name: Restart one container (SRE actuator only)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    action_target: ""
+    action_container: "{{ action_target }}"
+    verify_retries: 24
+    verify_delay: 5
+  tasks:
+    - name: The container exists
+      ansible.builtin.command:
+        argv: [podman, container, inspect, "{{ action_container }}", --format, "{{ '{{.State.Status}}' }}"]
+      register: before
+      changed_when: false
+      check_mode: false
+
+    - name: Restart it, and verify it runs again
+      when: not ansible_check_mode
+      block:
+        - name: podman restart
+          ansible.builtin.command:
+            argv: [podman, restart, "{{ action_container }}"]
+        - name: Running again
+          ansible.builtin.command:
+            argv: [podman, container, inspect, "{{ action_container }}", --format, "{{ '{{.State.Status}}' }}"]
+          register: after
+          until: after.stdout | trim == 'running'
+          retries: "{{ verify_retries }}"
+          delay: "{{ verify_delay }}"
+          changed_when: false
+      rescue:
+        - name: Start it again (rollback)
+          ansible.builtin.command:
+            argv: [podman, start, "{{ action_container }}"]
+          failed_when: false
+        - name: Report the failure
+          ansible.builtin.fail:
+            msg: "{{ action_container }} did not run again after the restart; started it again; nothing is retried"

@@ -288,3 +288,29 @@ def test_intake_refuses_a_request_a_guard_blocks(tmp_path):
     report = r.intake([{"action": "restart_container", "target": "searxng", "reason": "x", "alertname": "SearxngDown",
                         "fingerprint": "abcdef12"}], ChatServer(FakeIO()).post)
     assert "refused" in report[0] and "loop breaker" in report[0] and r.open_state() == {}
+
+
+def test_the_executor_falls_back_to_the_cores_playbook_and_passes_the_mapped_container(tmp_path):
+    from sre_core import pack
+    io = FakeIO()
+    cat = guards.Catalog({"restart_container": {"kind": "ansible_playbook", "targets": {
+        "searxng": {"level": "APPROVE", "container": "deftfolk-searxng"}}}})
+    ctx = ex.Context(io, pack.load(V2 / "pack.json"), cat, V2, tmp_path, "execute")
+    p = _p()
+    (V2 / "playbooks" / "restart_container.yml").rename(tmp_path / "moved.yml")
+    try:
+        assert ex.ansible_playbook(ctx, p)[0] == "executed"
+    finally:
+        (tmp_path / "moved.yml").rename(V2 / "playbooks" / "restart_container.yml")
+    assert "playbooks/actions/restart_container.yml" in io.cmds[0] and '"action_container": "deftfolk-searxng"' in io.cmds[0]
+
+
+def test_the_core_action_playbooks_pass_syntax_check():
+    import shutil as sh
+    if not sh.which("ansible-playbook"):
+        pytest.skip("ansible not installed")
+    for f in sorted(ex.CORE_PLAYBOOKS.glob("*.yml")):
+        out = subprocess.run(["ansible-playbook", "--syntax-check", str(f)], capture_output=True, text=True, timeout=120,
+                             env={"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "HOME": str(Path.home()),
+                                  "ANSIBLE_LOCALHOST_WARNING": "False", "ANSIBLE_INVENTORY_UNPARSED_WARNING": "False"})
+        assert out.returncode == 0, f.name + out.stdout + out.stderr

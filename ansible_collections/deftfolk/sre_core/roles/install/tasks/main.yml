@@ -1,0 +1,206 @@
+# deftfolk.sre_core.install: day 0 install and day 1/2 converge of a product's SRE agent, from its pack.
+# Idempotent: a re-run with the same inputs reports changed=0.
+#
+#   inputs     the pack (validated by the core), the product's secrets dir (model.env from the product)
+#   secrets    holmes_api_key, observer_token, actions_hmac_key generated once (0600, never printed); chat
+#              tokens and ids.json come from chat setup (python -m sre_core.chatops via the product, or the D1 API)
+#   eval gate  refuses unless the last eval result matches this release's checksum (override: -e skip_eval=true)
+#   files      <state>/config: rendered HolmesGPT config, toolsets, rules, core skills + the pack's (no secrets)
+#   host jobs  launchd <label prefix>ops-observer and <label prefix>sre-actuator, reloaded only when their plist changed
+#   pod        <install.pod>, recreated only when its spec hash changes; its data volume is created once, never removed
+- name: Inputs are set
+  ansible.builtin.assert:
+    that:
+      - "sre_pack_file | length > 0"
+      - "sre_secrets_dir | length > 0"
+      - "sre_image is search('@sha256:[0-9a-f]{64}$')"
+      - "sre_core_dir | length > 0"
+    fail_msg: "set sre_pack_file, sre_secrets_dir, sre_core_dir and sre_image (pinned by digest)"
+    quiet: true
+
+- name: The product pack (validated by the core)
+  ansible.builtin.set_fact:
+    sre_p: "{{ sre_pack_file | deftfolk.sre_core.sre_pack }}"
+  environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
+
+- name: Paths
+  ansible.builtin.set_fact:
+    sre_state: "{{ sre_p.namespace.state_root | expanduser }}/sre"
+    sre_config_dir: "{{ sre_p.namespace.state_root | expanduser }}/sre/config"
+    sre_chat_host_url: "{{ sre_p.integrations.chat.host_url | default(sre_p.integrations.chat.url) }}"
+    sre_holmes_url: "https://default--holmesgpt--api.openshell.localhost:{{ sre_p.integrations.openshell.gateway_port | default(0) }}"
+    sre_launch_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/Library/LaunchAgents"
+
+- name: Directories (owner only)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  loop: ["{{ sre_secrets_dir }}", "{{ sre_state }}", "{{ sre_state }}/actuator", "{{ sre_state }}/eval"]
+
+# ── secrets: generated once, never printed ──
+- name: Generated secrets (only the missing ones)
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      umask 077
+      for f in holmes_api_key observer_token actions_hmac_key; do
+        [ -s "{{ sre_secrets_dir }}/$f" ] || { python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "{{ sre_secrets_dir }}/$f"; echo "$f"; }
+      done
+  register: sre_generated
+  changed_when: sre_generated.stdout | length > 0
+  when: not ansible_check_mode
+  no_log: true
+
+- name: Read the secrets (in memory only)
+  ansible.builtin.set_fact:
+    sre_sec: >-
+      {%- set out = {} -%}
+      {%- for f in ['holmes_api_key', 'observer_token', 'actions_hmac_key', 'sre_chat_token', 'critical_webhook_url', 'slash_token', 'alertmanager_basic_b64'] -%}
+      {%-   set v = lookup('ansible.builtin.file', sre_secrets_dir ~ '/' ~ f, errors='ignore') -%}
+      {%-   if v -%}{%- set _ = out.update({f: v | trim}) -%}{%- endif -%}
+      {%- endfor -%}{{ out }}
+    sre_ids: "{{ lookup('ansible.builtin.file', sre_secrets_dir ~ '/ids.json', errors='ignore') | default('{}', true) | from_json }}"
+    sre_model_env: >-
+      {%- set out = {} -%}
+      {%- for line in (lookup('ansible.builtin.file', sre_secrets_dir ~ '/model.env', errors='ignore') or '').splitlines() -%}
+      {%-   if '=' in line and not line.startswith('#') -%}{%- set _ = out.update({line.split('=', 1)[0].strip(): line.split('=', 1)[1].strip()}) -%}{%- endif -%}
+      {%- endfor -%}{{ out }}
+  no_log: true
+
+- name: The model endpoint is configured (model.env from the product)
+  ansible.builtin.assert:
+    that:
+      - "sre_model_env.OPENAI_API_BASE | default('') | length > 0"
+      - "sre_model_env.OPENAI_API_KEY | default('') | length > 0"
+    fail_msg: "need OPENAI_API_BASE and OPENAI_API_KEY in {{ sre_secrets_dir }}/model.env"
+    quiet: true
+  when: not ansible_check_mode
+
+# ── eval gate ──
+- name: Read the eval gate
+  ansible.builtin.set_fact:
+    sre_gate: "{{ sre_pack_file | deftfolk.sre_core.sre_eval_ok(lookup('ansible.builtin.file', sre_state ~ '/eval/last.json', errors='ignore')) }}"
+  environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
+
+- name: Eval gate
+  ansible.builtin.assert:
+    that: sre_gate.ok or (skip_eval | bool) or ansible_check_mode
+    fail_msg: "refusing: {{ sre_gate.why }} (emergency override -e skip_eval=true, recorded)"
+    success_msg: "eval gate: {{ 'ok' if sre_gate.ok else ('SKIPPED' if skip_eval | bool else 'REFUSES (plan only)') }} - {{ sre_gate.why }}"
+
+# ── config: the core's renderer, the pack itself, its skills ──
+- name: Rendered files (in memory)
+  ansible.builtin.set_fact:
+    sre_files: "{{ sre_pack_file | deftfolk.sre_core.sre_render }}"
+  environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
+
+- name: Config directories
+  ansible.builtin.file:
+    path: "{{ sre_config_dir }}/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop: "{{ (sre_files.keys() | map('dirname') | unique | list) + ['', 'sre-pack', 'skills'] }}"
+
+- name: Rendered config (no secrets)
+  ansible.builtin.copy:
+    dest: "{{ sre_config_dir }}/{{ item.key }}"
+    content: "{{ item.value }}"
+    mode: "0644"
+  loop: "{{ sre_files | dict2items }}"
+  loop_control: {label: "{{ item.key }}"}
+  register: sre_config_files
+
+- name: The pack (catalog, plugins, prompts, owners map) for the bridge, and its own skills
+  ansible.builtin.command:
+    argv: "{{ ['rsync', '-rlt', '--itemize-changes', '--exclude=__pycache__', '--exclude=*.pyc'] + item.extra
+              + (['--dry-run'] if ansible_check_mode else []) + [item.src, item.dest] }}"
+  loop:
+    - {src: "{{ sre_pack_file | dirname }}/", dest: "{{ sre_config_dir }}/sre-pack/", extra: [--delete]}
+    - {src: "{{ sre_pack_file | dirname }}/{{ sre_p.paths.skills }}/", dest: "{{ sre_config_dir }}/skills/", extra: []}
+  loop_control: {label: "{{ item.dest }}"}
+  register: sre_pack_copy
+  changed_when: sre_pack_copy.stdout | length > 0
+  check_mode: false
+
+# ── host jobs ──
+- name: Observer and actuator launchd jobs (no secrets in the plists)
+  ansible.builtin.template:
+    src: "{{ item }}.plist.j2"
+    dest: "{{ sre_launch_dir }}/{{ sre_p.namespace.label_prefix }}{{ 'ops-observer' if item == 'observer' else 'sre-actuator' }}.plist"
+    mode: "0644"
+  loop: [observer, actuator]
+  register: sre_plists
+
+- name: (Re)load a host job whose plist changed or that is not loaded
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      label="{{ sre_p.namespace.label_prefix }}{{ 'ops-observer' if item.item == 'observer' else 'sre-actuator' }}"
+      job="gui/$(id -u)/$label"
+      if [ "{{ item.changed }}" = True ]; then
+        launchctl bootout "$job" >/dev/null 2>&1 || true
+        launchctl bootstrap "gui/$(id -u)" "{{ item.dest }}"; echo RELOADED
+      elif ! launchctl print "$job" >/dev/null 2>&1; then
+        launchctl bootstrap "gui/$(id -u)" "{{ item.dest }}"; echo LOADED
+      fi
+  loop: "{{ sre_plists.results }}"
+  loop_control: {label: "{{ item.item }}"}
+  register: sre_loads
+  changed_when: sre_loads.stdout | length > 0
+  when: not ansible_check_mode
+
+# ── the pod ──
+- name: Data volume (created once, never removed)
+  ansible.builtin.shell:
+    cmd: podman volume exists {{ sre_p.install.volume }} || { podman volume create {{ sre_p.install.volume }} >/dev/null && echo CREATED; }
+  register: sre_volume
+  changed_when: "'CREATED' in sre_volume.stdout"
+  when: not ansible_check_mode
+
+- name: Pod secrets (in memory only)
+  ansible.builtin.set_fact:
+    sre_secrets_yaml: "{{ lookup('ansible.builtin.template', 'secrets.yaml.j2') }}"
+  no_log: true
+
+- name: Spec hash (pod spec, secret values, rendered config, the pack)
+  ansible.builtin.set_fact:
+    sre_spec_sha: >-
+      {{ (lookup('ansible.builtin.template', 'pod.yaml.j2', template_vars={'sre_spec_sha': ''}) ~ sre_secrets_yaml
+          ~ (sre_files | to_json(sort_keys=true)) ~ (sre_pack_file | deftfolk.sre_core.sre_gate_sha)) | hash('sha256') }}
+  environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
+  no_log: true
+
+- name: The running pod
+  ansible.builtin.command:
+    argv: [podman, pod, inspect, "{{ sre_p.install.pod }}", --format, "{{ '{{json .Labels}}' }} {{ '{{.State}}' }}"]
+  register: sre_pod_inspect
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: What the pod needs
+  vars:
+    parts: "{{ sre_pod_inspect.stdout.rsplit(' ', 1) if sre_pod_inspect.rc == 0 else ['{}', 'absent'] }}"
+  ansible.builtin.set_fact:
+    sre_pod_state: "{{ parts[1] }}"
+    sre_pod_recreate: "{{ ((parts[0] | from_json) or {}).get('sre-core/spec-sha256', '') != sre_spec_sha }}"
+
+- name: (Re)create the pod (its spec changed)
+  ansible.builtin.command:
+    argv: [podman, kube, play, --replace, "-"]
+    stdin: "{{ sre_secrets_yaml }}\n---\n{{ lookup('ansible.builtin.template', 'pod.yaml.j2') }}"
+  when: sre_pod_recreate | bool
+  no_log: true
+
+- name: Start the pod (same spec, stopped by down)
+  ansible.builtin.command:
+    argv: [podman, pod, start, "{{ sre_p.install.pod }}"]
+  when: not (sre_pod_recreate | bool) and sre_pod_state != 'Running'
+
+- name: History (a recreate or an overridden eval gate)
+  ansible.builtin.shell:
+    cmd: >-
+      printf '%s install spec=%s%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" '{{ sre_spec_sha[:12] }}'
+      '{{ "" if sre_gate.ok else " EVAL-SKIPPED" }}' >> '{{ sre_state }}/history.log'
+  when: not ansible_check_mode and ((sre_pod_recreate | bool) or not sre_gate.ok)

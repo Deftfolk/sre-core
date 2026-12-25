@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Managed by deftfolk.sre_core.install; do not edit. The read-only observer for the SRE agent. No secrets here. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{{ sre_p.namespace.label_prefix }}ops-observer</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{ sre_python }}</string><string>-m</string><string>sre_core.observer</string>
+    <string>--pack</string><string>{{ sre_config_dir }}/sre-pack/pack.json</string>
+    <string>--token-file</string><string>{{ sre_secrets_dir }}/observer_token</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PYTHONPATH</key><string>{{ sre_core_dir }}</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>{{ sre_state }}/observer.log</string>
+  <key>StandardErrorPath</key><string>{{ sre_state }}/observer.log</string>
+</dict>
+</plist>

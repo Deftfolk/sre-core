@@ -1,0 +1,33 @@
+# deftfolk.sre_core.test: every part of the agent answers (read-only).
+- name: The product pack
+  ansible.builtin.set_fact:
+    sre_p: "{{ sre_pack_file | deftfolk.sre_core.sre_pack }}"
+  environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
+
+- name: The pod runs and its bridge is healthy
+  ansible.builtin.command:
+    argv: [podman, pod, inspect, "{{ sre_p.install.pod }}", --format, "{{ '{{.State}}' }}"]
+  register: sre_pod
+  changed_when: false
+  failed_when: sre_pod.stdout | trim != 'Running'
+
+- name: The observer answers /healthz
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ sre_p.integrations.observer.port }}/healthz"
+    return_content: true
+  register: sre_obs
+  failed_when: sre_obs.content | trim != 'ok'
+
+- name: The bridge serves its metrics
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ sre_p.integrations.bridge.metrics_port }}/metrics"
+    return_content: true
+  register: sre_metrics
+  failed_when: (sre_p.namespace.metric_prefix ~ '_bridge_last_tick_timestamp_seconds') not in sre_metrics.content
+
+- name: The actuator job is loaded and its last exit was 0
+  ansible.builtin.shell:
+    cmd: launchctl list | awk '$3 == "{{ sre_p.namespace.label_prefix }}sre-actuator" {print $2}'
+  register: sre_act
+  changed_when: false
+  failed_when: sre_act.stdout | trim not in ['0']

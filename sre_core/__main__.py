@@ -28,7 +28,8 @@ def main(argv: list[str] | None = None) -> int:
         if not got:
             print("another cycle is running", file=sys.stderr)
             return 0
-        token = (args.secrets / "chat_token").read_text().strip()
+        tok = args.secrets / "actuator_chat_token"                      # written by chat setup (sre_core.chatops)
+        token = (tok if tok.is_file() else args.secrets / "chat_token").read_text().strip()
         mm = engine.Mattermost(r.io, token, args.chat_url)
         report: list[str] = []
         if r.pack["actions"]["signer"] == "actuator":

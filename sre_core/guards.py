@@ -230,9 +230,11 @@ def load_catalog(path: str | Path, kinds: set[str] | frozenset[str] | None) -> C
             if not isinstance(spec, dict):
                 p.append(f"{tw}: an object")
                 continue
-            extra = set(spec) - {"level", "alerts", "candidate", "note"}
+            extra = set(spec) - {"level", "alerts", "candidate", "note", "container"}
             if extra:
                 p.append(f"{tw}: unknown {', '.join(sorted(extra))}")
+            if "container" in spec and not (isinstance(spec["container"], str) and _TARGET.match(spec["container"])):
+                p.append(f"{tw}.container: the container, pod or job label this target maps to")
             if spec.get("level") not in LEVELS:
                 p.append(f"{tw}.level: one of {', '.join(LEVELS)}")
             elif spec["level"] not in CEILING_LEVELS:

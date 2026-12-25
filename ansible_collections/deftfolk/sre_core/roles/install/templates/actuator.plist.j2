@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Managed by deftfolk.sre_core.install; do not edit. The actuator: approved, signed actions only, once each. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{{ sre_p.namespace.label_prefix }}sre-actuator</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{ sre_python }}</string><string>-m</string><string>sre_core</string><string>actuator</string>
+    <string>--pack</string><string>{{ sre_config_dir }}/sre-pack/pack.json</string>
+    <string>--secrets</string><string>{{ sre_secrets_dir }}</string>
+    <string>--state</string><string>{{ sre_state }}/actuator</string>
+    <string>--mode</string><string>{{ sre_actuator_mode }}</string>
+    <string>--bridge-container</string><string>{{ sre_p.install.pod }}-bridge</string>
+    <string>--bridge-script</string><string>{{ sre_image_core_dir }}/bin/sre-bridge</string>
+    <string>--chat-url</string><string>{{ sre_chat_host_url }}</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PYTHONPATH</key><string>{{ sre_core_dir }}</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>StartInterval</key><integer>60</integer>
+  <key>StandardOutPath</key><string>{{ sre_state }}/actuator.log</string>
+  <key>StandardErrorPath</key><string>{{ sre_state }}/actuator.log</string>
+</dict>
+</plist>

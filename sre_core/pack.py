@@ -230,7 +230,9 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
     for k in ("metrics_port", "slash_port"):
         if br:
             _port(p, f"integrations.bridge.{k}", br.get(k))
-    chat = _keys(p, "integrations.chat", it.get("chat"), {"kind", "url"}) if it else {}
+    chat = _keys(p, "integrations.chat", it.get("chat"), {"kind", "url"}, frozenset({"host_url"})) if it else {}
+    if chat and "host_url" in chat and not (isinstance(chat["host_url"], str) and _URL.match(chat["host_url"])):
+        p.append("integrations.chat.host_url: an http(s) URL as the host (the actuator) reaches the chat server")
     if chat and chat.get("kind") != "mattermost":
         p.append("integrations.chat.kind: mattermost (the only chat integration in v2)")
     if chat and not (isinstance(chat.get("url"), str) and _URL.match(chat["url"])):
