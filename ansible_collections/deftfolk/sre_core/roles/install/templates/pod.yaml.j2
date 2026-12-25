@@ -16,7 +16,7 @@ spec:
   initContainers:
     - name: layout
       image: {{ sre_image }}
-      command: ["python", "-c", "import os\nfor d in ('bridge',):\n  p='/data/'+d; os.makedirs(p, mode=0o700, exist_ok=True); os.chown(p, 65534, 65534)"]
+      command: ["python", "-c", "import os\nfor d in ('bridge','prometheus','alertmanager'):\n  p='/data/'+d; os.makedirs(p, mode=0o700, exist_ok=True); os.chown(p, 65534, 65534)"]
       securityContext:
         runAsUser: 0
         readOnlyRootFilesystem: true
@@ -52,6 +52,11 @@ spec:
         allowPrivilegeEscalation: false
         capabilities: {drop: [ALL]}
       resources: {limits: {memory: 2Gi, cpu: "2"}}
+      livenessProbe:
+        httpGet: {path: /healthz, port: 5050}
+        initialDelaySeconds: 60
+        periodSeconds: 60
+        failureThreshold: 3
       volumeMounts:
         - {name: config, mountPath: /etc/sre-agent, readOnly: true}
         - {name: observer-header, mountPath: /var/lib/sre-secrets/observer, readOnly: true}
@@ -70,6 +75,9 @@ spec:
         - {name: HOLMES_URL, value: "{{ 'http://127.0.0.1:5050' if sre_p.holmes.placement == 'pod' else sre_holmes_url }}"}
         - {name: HOLMES_CONFIG_FILE, value: /etc/sre-agent/holmes/config.yaml}
         - {name: CHATOPS_CONVERSATIONS, value: "1"}
+{% if sre_p.integrations.alertmanager.mode == 'bundled' %}
+        - {name: ALERTMANAGER_URL, value: "http://127.0.0.1:9093"}
+{% endif %}
         - name: HOLMES_API_KEY
           valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-bridge-env, key: HOLMES_API_KEY}}
         - name: MATTERMOST_BOT_TOKEN
@@ -97,11 +105,52 @@ spec:
         readOnlyRootFilesystem: true
         allowPrivilegeEscalation: false
         capabilities: {drop: [ALL]}
-      resources: {limits: {memory: 256Mi}}
+      resources: {limits: {memory: 256Mi, cpu: "500m"}}
+      livenessProbe:
+        httpGet: {path: /metrics, port: 9110}
+        initialDelaySeconds: 60
+        periodSeconds: 60
+        failureThreshold: 3
       volumeMounts:
         - {name: config, mountPath: /etc/sre-agent, readOnly: true}
         - {name: data, mountPath: /var/lib/ops-agent, subPath: bridge}
         - {name: bridge-tmp, mountPath: /tmp}
+{% if sre_p.integrations.prometheus.mode == 'bundled' %}
+    - name: prometheus
+      image: {{ sre_images.prometheus }}
+      args: ["--config.file=/etc/sre-agent/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus",
+             "--storage.tsdb.retention.time=15d", "--web.listen-address=:9090"]
+      ports:
+        - {containerPort: 9090, hostPort: {{ sre_p.integrations.prometheus.url | urlsplit('port') }}, hostIP: 127.0.0.1}
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, readOnlyRootFilesystem: true,
+                        allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      resources: {limits: {memory: 1Gi, cpu: "1"}}
+      livenessProbe:
+        httpGet: {path: /-/healthy, port: 9090}
+        initialDelaySeconds: 30
+        periodSeconds: 60
+      volumeMounts:
+        - {name: config, mountPath: /etc/sre-agent, readOnly: true}
+        - {name: data, mountPath: /prometheus, subPath: prometheus}
+{% endif %}
+{% if sre_p.integrations.alertmanager.mode == 'bundled' %}
+    - name: alertmanager
+      image: {{ sre_images.alertmanager }}
+      args: ["--config.file=/etc/sre-agent/alertmanager/alertmanager.yml", "--storage.path=/alertmanager",
+             "--web.listen-address=:9093", "--cluster.listen-address="]
+      ports:
+        - {containerPort: 9093, hostPort: {{ sre_p.integrations.alertmanager.url | urlsplit('port') }}, hostIP: 127.0.0.1}
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, readOnlyRootFilesystem: true,
+                        allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      resources: {limits: {memory: 256Mi, cpu: "500m"}}
+      livenessProbe:
+        httpGet: {path: /-/healthy, port: 9093}
+        initialDelaySeconds: 30
+        periodSeconds: 60
+      volumeMounts:
+        - {name: config, mountPath: /etc/sre-agent, readOnly: true}
+        - {name: data, mountPath: /alertmanager, subPath: alertmanager}
+{% endif %}
   volumes:
     - name: data
       persistentVolumeClaim: {claimName: {{ sre_p.install.volume }}}

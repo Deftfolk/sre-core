@@ -83,7 +83,27 @@ def test_a_pod_placement_uses_the_packs_urls_and_no_sandbox_policy(tmp_path):
     assert "openshell/holmes-policy.yaml" not in files
     tools = _tools(files)
     assert "podman_logs" in tools and "http://host.containers.internal:19702/v1/logs/" in tools["podman_logs"]
-    assert "-H @/var/lib/sre-secrets/alertmanager/header http://127.0.0.1:19701/api/v2/silences" in tools["alertmanager_silences"]
+    # bundled in the same pod: reached in-pod
+    assert "-H @/var/lib/sre-secrets/alertmanager/header http://127.0.0.1:9093/api/v2/silences" in tools["alertmanager_silences"]
+    assert "prometheus/prometheus.yml" in files and "alertmanager/alertmanager.yml" in files
+
+
+def test_external_monitoring_keeps_the_packs_urls_and_renders_no_bundled_config(tmp_path):
+    def ext(d):
+        d["holmes"]["placement"] = "pod"
+        d["integrations"]["prometheus"].update(mode="external", url="http://prom.example:9090")
+        d["integrations"]["alertmanager"].update(mode="external", url="http://am.example:9093")
+    files = render.render(*_pack(ext, tmp_path))
+    assert "prometheus/prometheus.yml" not in files and "alertmanager/alertmanager.yml" not in files
+    assert "http://am.example:9093/api/v2/silences" in _tools(files)["alertmanager_silences"]
+    assert yaml.safe_load(files["holmes/config.yaml"])["toolsets"]["prometheus/metrics"]["config"]["prometheus_url"] == "http://prom.example:9090"
+
+
+def test_bundled_prometheus_scrapes_the_observer_and_the_bridge_and_loads_every_rule_file():
+    prom = yaml.safe_load(render.render(*_pack())["prometheus/prometheus.yml"])
+    jobs = {j["job_name"]: j["static_configs"][0]["targets"][0] for j in prom["scrape_configs"]}
+    assert jobs["sre-observer"] == "host.containers.internal:19702" and jobs["sre-bridge"] == "127.0.0.1:9110"
+    assert "prometheus/rules/sre.json" in render.render(*_pack())                     # the product's own rules
 
 
 def test_the_sandbox_policy_opens_only_the_metrics_ports_and_read_only_extras():

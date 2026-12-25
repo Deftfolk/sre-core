@@ -42,12 +42,14 @@ def _render(name, placement="sandbox", signer="actuator"):
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(COLL / "roles" / "install" / "templates")),
                              undefined=jinja2.StrictUndefined)
     env.filters["to_json"] = json.dumps
+    from urllib.parse import urlsplit
+    env.filters["urlsplit"] = lambda url, part: getattr(urlsplit(url), part)
     return env.get_template(name).render(
         sre_p=p, sre_image="ghcr.io/deftfolk/sre-core@sha256:" + "a" * 64, sre_image_core_dir="/opt/sre-core",
         sre_config_dir="/h/.deftfolk/sre/config", sre_state="/h/.deftfolk/sre", sre_secrets_dir="/h/secrets",
         sre_core_dir="/h/sre-core", sre_python="/usr/bin/python3", sre_actuator_mode="dry-run",
         sre_chat_host_url="http://127.0.0.1:8065", sre_holmes_url="https://default--holmesgpt--api.openshell.localhost:19705",
-        sre_spec_sha="x", sre_sec={"holmes_api_key": "h", "observer_token": "o", "actions_hmac_key": "K"},
+        sre_spec_sha="x", sre_images=json.loads((ROOT / "images.json").read_text()), sre_sec={"holmes_api_key": "h", "observer_token": "o", "actions_hmac_key": "K"},
         sre_ids={"approver_ids": ["a" * 26]}, sre_model_env={"OPENAI_API_BASE": "http://m", "OPENAI_API_KEY": "mk"})
 
 
@@ -58,7 +60,7 @@ def _containers(placement, signer):
 
 def test_the_bridge_never_holds_the_signing_key_when_the_actuator_signs():
     cs, _ = _containers("sandbox", "actuator")
-    assert set(cs) == {"bridge"}                                          # HolmesGPT is in its sandbox
+    assert "holmes" not in cs and "bridge" in cs                          # HolmesGPT is in its sandbox
     assert "ACTIONS_HMAC_KEY" not in {e["name"] for e in cs["bridge"]["env"]}
     assert "ACTIONS_HMAC_KEY" not in _render("secrets.yaml.j2", "sandbox", "actuator")
     cs, _ = _containers("pod", "bridge")
@@ -93,3 +95,13 @@ def test_the_playbooks_pass_ansible_syntax_check():
                              env={**os.environ, "ANSIBLE_COLLECTIONS_PATH": str(ROOT), "ANSIBLE_LOCALHOST_WARNING": "False"},
                              capture_output=True, text=True, timeout=120)
         assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_every_container_has_limits_and_a_liveness_probe_and_bundled_monitoring_is_in_the_pod():
+    cs, pod = _containers("pod", "actuator")
+    assert {"holmes", "bridge", "prometheus", "alertmanager"} <= set(cs)
+    for c in cs.values():
+        assert c["resources"]["limits"]["memory"] and c["livenessProbe"]["httpGet"]["path"]
+    assert cs["prometheus"]["image"].split("@")[1].startswith("sha256:")
+    assert {"name": "ALERTMANAGER_URL", "value": "http://127.0.0.1:9093"} in cs["bridge"]["env"]
+    assert cs["prometheus"]["ports"][0] == {"containerPort": 9090, "hostPort": 19700, "hostIP": "127.0.0.1"}

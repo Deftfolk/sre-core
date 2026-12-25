@@ -1,0 +1,27 @@
+# sre-core: the agent's bundled Prometheus (pack integrations.prometheus.mode bundled), rendered from the pack.
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+  evaluation_interval: 30s
+  external_labels:
+    product: @@PRODUCT@@
+rule_files:
+  - /etc/sre-agent/prometheus/rules/*.json
+  - /etc/sre-agent/prometheus/rules/*.yml
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["@@ALERTMANAGER_TARGET@@"]
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["127.0.0.1:9090"]
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["@@ALERTMANAGER_TARGET@@"]
+  - job_name: sre-observer
+    static_configs:
+      - targets: ["host.containers.internal:@@OBSERVER_PORT@@"]
+  - job_name: sre-bridge
+    static_configs:
+      - targets: ["127.0.0.1:9110"]

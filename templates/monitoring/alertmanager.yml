@@ -1,0 +1,10 @@
+# sre-core: the agent's bundled Alertmanager. The bridge polls its API (alerts, silences), so no receiver
+# delivers anything by itself; products that page elsewhere add their own route in their pack later.
+route:
+  receiver: "null"
+  group_by: [alertname, container, sandbox, label, workload]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 12h
+receivers:
+  - name: "null"

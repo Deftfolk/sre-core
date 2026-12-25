@@ -23,6 +23,10 @@
     sre_p: "{{ sre_pack_file | deftfolk.sre_core.sre_pack }}"
   environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
 
+- name: Pinned third-party images of the bundled monitoring (the core's images.json)
+  ansible.builtin.set_fact:
+    sre_images: "{{ lookup('ansible.builtin.file', sre_core_dir ~ '/images.json') | from_json }}"
+
 - name: Paths
   ansible.builtin.set_fact:
     sre_state: "{{ sre_p.namespace.state_root | expanduser }}/sre"
@@ -150,7 +154,14 @@
   changed_when: sre_loads.stdout | length > 0
   when: not ansible_check_mode
 
-# ── the pod ──
+# ── the pod: its own network and volume ──
+- name: The product's SRE network (isolated bridge network)
+  ansible.builtin.shell:
+    cmd: podman network exists {{ sre_p.install.pod }} || { podman network create {{ sre_p.install.pod }} >/dev/null && echo CREATED; }
+  register: sre_network
+  changed_when: "'CREATED' in sre_network.stdout"
+  when: not ansible_check_mode
+
 - name: Data volume (created once, never removed)
   ansible.builtin.shell:
     cmd: podman volume exists {{ sre_p.install.volume }} || { podman volume create {{ sre_p.install.volume }} >/dev/null && echo CREATED; }
@@ -188,7 +199,7 @@
 
 - name: (Re)create the pod (its spec changed)
   ansible.builtin.command:
-    argv: [podman, kube, play, --replace, "-"]
+    argv: [podman, kube, play, --replace, --network, "{{ sre_p.install.pod }}", "-"]
     stdin: "{{ sre_secrets_yaml }}\n---\n{{ lookup('ansible.builtin.template', 'pod.yaml.j2') }}"
   when: sre_pod_recreate | bool
   no_log: true

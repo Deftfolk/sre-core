@@ -1,0 +1,6 @@
+{
+  "_doc": "Third-party images the core runs in a product's agent pod when its monitoring is bundled, pinned by multi-arch index digest. Bump only after reading the release notes; products re-run their eval on the release.",
+  "prometheus": "docker.io/prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c",
+  "alertmanager": "docker.io/prom/alertmanager@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36",
+  "versions": {"prometheus": "v3.17.0", "alertmanager": "v0.35.1"}
+}

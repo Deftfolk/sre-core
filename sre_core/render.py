@@ -49,6 +49,11 @@ def values(pack: Any) -> dict[str, str]:
     it, hm = pack["integrations"], pack["holmes"]
     sandboxed = hm["placement"] == "sandbox"
     prom, am = it["prometheus"]["url"], it["alertmanager"]["url"]
+    # in pod placement a bundled service runs in the same pod: reach it on its in-pod port
+    if not sandboxed and it["prometheus"]["mode"] == "bundled":
+        prom = "http://127.0.0.1:9090"
+    if not sandboxed and it["alertmanager"]["mode"] == "bundled":
+        am = "http://127.0.0.1:9093"
     host = "host.openshell.internal" if sandboxed else "host.containers.internal"
     secrets = "/tmp/sre-secrets" if sandboxed else "/var/lib/sre-secrets"
     v = {
@@ -61,8 +66,12 @@ def values(pack: Any) -> dict[str, str]:
         "OBSERVER_URL": f"http://{host}:{it['observer']['port']}",
         "OBSERVER_HEADER": f"{secrets}/observer/header",
         "ALERTMANAGER_AUTH": f"-H @{secrets}/alertmanager/header " if it["alertmanager"].get("auth") else "",
-        "PROMETHEUS_PORT": str(_port(prom)),
-        "ALERTMANAGER_PORT": str(_port(am)),
+        "PROMETHEUS_PORT": str(_port(it["prometheus"]["url"])),
+        "ALERTMANAGER_PORT": str(_port(it["alertmanager"]["url"])),
+        "PRODUCT": pack["id"],
+        "OBSERVER_PORT": str(it["observer"]["port"]),
+        "ALERTMANAGER_TARGET": "127.0.0.1:9093" if it["alertmanager"]["mode"] == "bundled"
+                               else f"{urlparse(it['alertmanager']['url']).hostname}:{_port(it['alertmanager']['url'])}",
     }
     for k in ("MODEL", "PROMETHEUS_URL", "ALERTMANAGER_URL", "OBSERVER_URL", "OBSERVER_HEADER"):
         if not SAFE_VALUE.match(v[k]):
@@ -103,6 +112,15 @@ def render(pack: Any, pack_dir: Path) -> dict[str, str]:
     for rel in pack["holmes"]["toolsets"]:
         files[f"holmes/toolsets/{Path(rel).name}"] = (pack_dir / rel).read_text()
     files["prometheus/rules/core.json"] = _fill((CORE / "rules" / "core.json").read_text(), v, "rules/core.json")
+    rules_dir = pack_dir / pack["paths"]["rules"]
+    for f in sorted(rules_dir.glob("*")) if rules_dir.is_dir() else []:
+        if f.suffix in (".json", ".yml", ".yaml") and "test" not in f.stem and f.name != "core.json":
+            files[f"prometheus/rules/{f.name}"] = f.read_text()       # the product's own rules, as they are
+    if pack["integrations"]["prometheus"]["mode"] == "bundled":
+        files["prometheus/prometheus.yml"] = _fill((TEMPLATES / "monitoring" / "prometheus.yml").read_text(), v,
+                                                   "prometheus.yml")
+    if pack["integrations"]["alertmanager"]["mode"] == "bundled":
+        files["alertmanager/alertmanager.yml"] = (TEMPLATES / "monitoring" / "alertmanager.yml").read_text()
     own = pack_dir / pack["paths"]["skills"]
     for d in sorted(SKILLS.iterdir()) if SKILLS.is_dir() else []:
         if d.is_dir() and not (own / d.name).is_dir():           # a product skill of the same name replaces it
