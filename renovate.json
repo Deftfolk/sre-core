@@ -1,0 +1,9 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "dependencyDashboard": false,
+  "packageRules": [
+    {"matchManagers": ["dockerfile"], "matchPackageNames": ["docker.io/robustadev/holmes"],
+     "description": "A HolmesGPT bump changes what the model runs on: every product re-runs its eval before pinning it"}
+  ]
+}
