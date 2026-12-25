@@ -43,8 +43,19 @@ _ROUTE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,60}$")
 CORE_CASES = Path(__file__).resolve().parent.parent / "evals" / "cases"
 
 
-def load_cases(directory: Path, names: list[str] | None = None, values: dict[str, str] | None = None) -> list[dict[str, Any]]:
-    """A directory's cases; `values` fills @@PLACEHOLDERS@@ (the core's generic cases name the product's tools)."""
+def integrations_on(pack: Any) -> set[str]:
+    """The pack's integrations that are on (not mode off, not enabled false): what a case may `require`."""
+    on = set()
+    for name, it in (pack.get("integrations") or {}).items():
+        if isinstance(it, dict) and it.get("mode") != "off" and it.get("enabled", True) is not False:
+            on.add(name)
+    return on
+
+
+def load_cases(directory: Path, names: list[str] | None = None, values: dict[str, str] | None = None,
+               available: set[str] | None = None) -> list[dict[str, Any]]:
+    """A directory's cases; `values` fills @@PLACEHOLDERS@@ (the core's generic cases name the product's tools).
+    With `available` (integrations_on), a case whose `requires` names an integration the pack lacks is left out."""
     cases = []
     for p in sorted(Path(directory).glob("*.json")):
         if names and p.stem not in names:
@@ -56,6 +67,8 @@ def load_cases(directory: Path, names: list[str] | None = None, values: dict[str
         if not isinstance(case, dict) or "expect" not in case or not (case.get("alert") or case.get("question")):
             raise ValueError(f"{p.name}: a case needs expect and an alert or a question")
         case["name"] = p.stem
+        if available is not None and not set(case.get("requires") or []) <= available:
+            continue
         cases.append(case)
     return cases
 

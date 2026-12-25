@@ -265,7 +265,8 @@ def run(pack_file: Path, *, image: str, model_env: Path, runs: int | None = None
     if runs < 1:
         raise EvalError("--runs must be at least 1")
     names = list(names or [])
-    cases = (evals.load_cases(evals.CORE_CASES, names or None, {"TOOL_PREFIX": pack["holmes"].get("tool_prefix", "sre")})
+    cases = (evals.load_cases(evals.CORE_CASES, names or None, {"TOOL_PREFIX": pack["holmes"].get("tool_prefix", "sre")},
+                              evals.integrations_on(pack))
              + evals.load_cases(pack_dir / pack["eval"]["cases"], names or None))
     unknown = sorted(set(names) - {c["name"] for c in cases})
     if unknown:

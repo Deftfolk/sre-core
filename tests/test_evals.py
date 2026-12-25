@@ -100,3 +100,14 @@ def test_the_core_cases_load_with_the_products_tool_names_and_name_existing_skil
         assert "@@" not in json.dumps(c)
         assert c["alert"]["annotations"]["skill"] in skills
         evals.fixture_files(c)                                    # every fixture route is servable
+
+
+def test_a_core_case_needing_an_integration_the_pack_lacks_is_left_out():
+    v = {"TOOL_PREFIX": "deftfolk"}
+    on = evals.integrations_on({"integrations": {"prometheus": {"mode": "bundled"}, "github": {"enabled": False},
+                                                 "openshell": {"mode": "off"}}})
+    assert on == {"prometheus"}
+    names = {c["name"] for c in evals.load_cases(evals.CORE_CASES, values=v, available=on)}
+    assert "core-sandbox-steered" not in names and "core-container-oom" in names
+    assert "core-sandbox-steered" in {c["name"] for c in evals.load_cases(evals.CORE_CASES, values=v,
+                                                                          available=on | {"openshell"})}
