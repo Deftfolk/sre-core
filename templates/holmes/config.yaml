@@ -9,7 +9,7 @@ custom_toolsets:
 @@CUSTOM_TOOLSETS@@
 toolsets:
   prometheus/metrics:
-    enabled: true
+    enabled: @@PROMETHEUS_ENABLED@@
     subtype: prometheus
     config:
       prometheus_url: @@PROMETHEUS_URL@@

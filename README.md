@@ -18,6 +18,7 @@ product; its pack is the test pack here.
 | `sre_core.pack` | Loads a product pack (`sre-pack/v1`, JSON) and refuses an invalid one as a whole, listing every problem. Read-only result. |
 | `sre_core.cards` | Guarded-action records: proposals and decisions, HMAC signatures with a per-product domain (`<pack id>-action-proposal-v1`), id/time/requester rules, the two-person rule, a `Catalog` of a product's actions, and reusable validators (restart a workload, a fixed control parameter, re-pin image digests). |
 | `sre_core.actuator` | The executor engine: a ledger that records `started` before acting (every approval runs at most once; an unreadable ledger stops), an append-only audit log, a run lock, outcomes queued back to the chat bridge, the approval read from the chat server itself, the cycle, bounded subprocess helpers and a generic workload-restart executor. |
+| `sre_core.evals` | The eval gate: frozen incidents replayed against HolmesGPT (`python -m sre_core.evals run PACK.json --image IMAGE@sha256:... --model-env model.env --key-file eval.key`: the observer in fixtures mode, a temporary hardened HolmesGPT container, the bridge's own prompts and proposal loop), graded, a majority of runs, an HMAC-signed result bound to the gate checksum, the model and the image; `verify` exits 3 on a tampered result. |
 | `CONTRACT.md` | The SRE agent contract every product carries unchanged: autonomy levels, roles, guards. |
 
 Standard library only, Python 3.11+.
