@@ -43,11 +43,15 @@ def _port(url: str) -> int:
     return u.port or (443 if u.scheme == "https" else 80)
 
 
-def values(pack: Any) -> dict[str, str]:
+def values(pack: Any, eval_url: str | None = None) -> dict[str, str]:
     """Every placeholder value, from the pack. In a sandbox the agent reaches host ports through the gateway's
-    host alias; in a pod, at the URLs the pack states."""
+    host alias; in a pod, at the URLs the pack states.
+
+    eval_url (the eval rendering, sre_core.eval_runner): HolmesGPT in a pod container, the observer and
+    Alertmanager both at that fixtures observer, Prometheus off (cases carry their numbers in the alert and the
+    fixtures). Only the endpoints differ from the production rendering."""
     it, hm = pack["integrations"], pack["holmes"]
-    sandboxed = hm["placement"] == "sandbox"
+    sandboxed = hm["placement"] == "sandbox" and not eval_url
     prom, am = it["prometheus"]["url"], it["alertmanager"]["url"]
     # in pod placement a bundled service runs in the same pod: reach it on its in-pod port
     if not sandboxed and it["prometheus"]["mode"] == "bundled":
@@ -73,6 +77,10 @@ def values(pack: Any) -> dict[str, str]:
         "ALERTMANAGER_TARGET": "127.0.0.1:9093" if it["alertmanager"]["mode"] == "bundled"
                                else f"{urlparse(it['alertmanager']['url']).hostname}:{_port(it['alertmanager']['url'])}",
     }
+    v["PROMETHEUS_ENABLED"] = "true"
+    if eval_url:
+        v.update(OBSERVER_URL=eval_url.rstrip("/"), ALERTMANAGER_URL=eval_url.rstrip("/"), ALERTMANAGER_AUTH="",
+                 PROMETHEUS_URL="http://127.0.0.1:9", PROMETHEUS_ENABLED="false")
     for k in ("MODEL", "PROMETHEUS_URL", "ALERTMANAGER_URL", "OBSERVER_URL", "OBSERVER_HEADER"):
         if not SAFE_VALUE.match(v[k]):
             raise RenderError(f"{k} cannot be placed safely in YAML")
@@ -96,9 +104,9 @@ def _extra_endpoints(pack: Any) -> str:
     return "\n".join(out)
 
 
-def render(pack: Any, pack_dir: Path) -> dict[str, str]:
-    """{relative path: text} of every rendered file."""
-    v = values(pack)
+def render(pack: Any, pack_dir: Path, eval_url: str | None = None) -> dict[str, str]:
+    """{relative path: text} of every rendered file; with eval_url, the eval rendering (see values())."""
+    v = values(pack, eval_url)
     product = [Path(f).name for f in pack["holmes"]["toolsets"]]
     if "core.yaml" in product or len(set(product)) != len(product):
         raise RenderError("holmes.toolsets: file names must be unique and not core.yaml")
@@ -125,7 +133,7 @@ def render(pack: Any, pack_dir: Path) -> dict[str, str]:
     for d in sorted(SKILLS.iterdir()) if SKILLS.is_dir() else []:
         if d.is_dir() and not (own / d.name).is_dir():           # a product skill of the same name replaces it
             files[f"skills/{d.name}/SKILL.md"] = _fill((d / "SKILL.md").read_text(), v, f"skills/{d.name}")
-    if pack["holmes"]["placement"] == "sandbox":
+    if pack["holmes"]["placement"] == "sandbox" and not eval_url:
         v["EXTRA_ENDPOINTS"] = _extra_endpoints(pack)
         files["openshell/holmes-policy.yaml"] = _fill((TEMPLATES / "openshell" / "holmes-policy.yaml").read_text(), v,
                                                       "holmes-policy.yaml")

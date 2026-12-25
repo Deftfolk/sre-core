@@ -149,9 +149,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--token-file", type=Path, required=True)
     ap.add_argument("--expected-jobs", default="", help="comma list of launchd labels /metrics expects loaded")
     ap.add_argument("--fixtures", type=Path, help="serve /v1 from this directory (evals), never the live host")
+    ap.add_argument("--port", type=int, help="listen here instead of the pack's port (only with --fixtures)")
     args = ap.parse_args(argv)
+    if args.port is not None and args.fixtures is None:
+        ap.error("--port is only for --fixtures (the live observer listens on the pack's port)")
     config.configure(packs.load(args.pack), token_file=args.token_file, fixtures=args.fixtures,
                      expected_jobs=tuple(j for j in args.expected_jobs.split(",") if j), pack_dir=args.pack.parent)
+    if args.port is not None:
+        config.PORT = args.port
     token = config.TOKEN_FILE.read_text().strip() if config.TOKEN_FILE.exists() else ""
     if len(token) < 32:
         sys.stderr.write(f"ops-observer: token file {config.TOKEN_FILE} missing or too short; refusing to start\n")

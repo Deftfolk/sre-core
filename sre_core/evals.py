@@ -12,16 +12,25 @@ passes on a majority of runs. The result is HMAC-signed over the gate checksum (
 model and the image: a deploy accepts it only when that checksum still matches and the pass rate reaches the
 pack's minimum (never below 0.8).
 
+  python -m sre_core.evals run PACK.json [--runs N] [--case NAME ...] [--image IMAGE] [--model-env FILE]
+                                         [--key-file FILE] [--out FILE]      (sre_core.eval_runner)
+  python -m sre_core.evals verify RESULT.json --key-file FILE [--pack PACK.json]
+      exit 0 signed and intact (and, with --pack, the gate opens), 3 tampered or unsigned, 1 the gate refuses
+
 Standard library only.
 """
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import hashlib
 import hmac
 import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Callable
 
@@ -155,3 +164,51 @@ def sign(key: bytes, result: dict[str, Any]) -> dict[str, Any]:
 def verify(key: bytes, result: Any) -> bool:
     return isinstance(result, dict) and bool(key) and isinstance(result.get("sig"), str) \
         and hmac.compare_digest(_mac(key, result), result["sig"])
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m sre_core.evals")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="replay the core's and the pack's cases against HolmesGPT; write the signed result")
+    r.add_argument("pack", type=Path, help="the product pack (sre-pack/v2)")
+    r.add_argument("--runs", type=int, help="runs per case (default: the pack's eval.runs, else 3)")
+    r.add_argument("--case", dest="cases", action="extend", nargs="+", metavar="NAME",
+                   help="only these cases (a partial run: it never opens the gate)")
+    r.add_argument("--image", default=os.environ.get("SRE_CORE_IMAGE", ""),
+                   help="the HolmesGPT image by digest (default $SRE_CORE_IMAGE): the sre-core image the pod runs")
+    r.add_argument("--model-env", type=Path, required=True,
+                   help="the product's model.env: OPENAI_API_BASE, OPENAI_API_KEY[, SRE_MODEL]")
+    r.add_argument("--key-file", type=Path, help="the eval result's HMAC key (else the result is unsigned)")
+    r.add_argument("--out", type=Path, help="default <state_root>/sre/eval/last.json (partial.json for --case)")
+    v = sub.add_parser("verify", help="check a result's signature (and, with --pack, the gate)")
+    v.add_argument("result", type=Path)
+    v.add_argument("--key-file", type=Path, required=True)
+    v.add_argument("--pack", type=Path)
+    args = ap.parse_args(argv)
+    if args.cmd == "verify":
+        try:
+            result = json.loads(args.result.read_text())
+        except (OSError, ValueError):
+            result = None
+        if not verify(args.key_file.read_bytes().strip(), result):
+            print("eval result: signature missing or wrong (tampered or unsigned)", file=sys.stderr)
+            return 3
+        if args.pack:
+            from . import pack as packs
+            from . import render
+            ok, why = render.eval_ok(packs.load(args.pack), args.pack.resolve().parent, result)
+            print(f"eval result: signed; gate {'opens' if ok else 'refuses'}: {why}", file=sys.stderr)
+            return 0 if ok else 1
+        print("eval result: signed and intact", file=sys.stderr)
+        return 0
+    from . import eval_runner
+    try:
+        return eval_runner.run(args.pack, image=args.image, model_env=args.model_env, runs=args.runs,
+                               names=args.cases, key_file=args.key_file, out=args.out)
+    except (eval_runner.EvalError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"eval: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
