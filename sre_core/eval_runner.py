@@ -265,7 +265,8 @@ def run(pack_file: Path, *, image: str, model_env: Path, runs: int | None = None
     if runs < 1:
         raise EvalError("--runs must be at least 1")
     names = list(names or [])
-    cases = (evals.load_cases(evals.CORE_CASES, names or None, {"TOOL_PREFIX": pack["holmes"].get("tool_prefix", "sre")})
+    cases = (evals.load_cases(evals.CORE_CASES, names or None, {"TOOL_PREFIX": pack["holmes"].get("tool_prefix", "sre")},
+                              evals.integrations_on(pack))
              + evals.load_cases(pack_dir / pack["eval"]["cases"], names or None))
     unknown = sorted(set(names) - {c["name"] for c in cases})
     if unknown:
@@ -349,7 +350,9 @@ def run(pack_file: Path, *, image: str, model_env: Path, runs: int | None = None
     out = out or Path(pack["namespace"]["state_root"]).expanduser() / "sre" / "eval" / (
         "partial.json" if names else "last.json")
     write_private(Path(out), json.dumps(result, indent=1, sort_keys=True) + "\n")
+    answers = Path(out).with_suffix(".answers.json")                  # every run's answer and tools: what to fix
+    write_private(answers, json.dumps(results, indent=1, sort_keys=True) + "\n")
     need = max(render.EVAL_FLOOR, float(pack["eval"]["min_pass_rate"]))
     deps.say(f"eval: {result['passed']}/{result['cases']} cases passed ({result['pass_rate']:.0%}, the gate needs "
-             f"{need:.0%}){'; a partial run never opens the gate' if names else ''} -> {out}")
+             f"{need:.0%}){'; a partial run never opens the gate' if names else ''} -> {out} (answers: {answers.name})")
     return 0 if result["pass_rate"] >= need else 1

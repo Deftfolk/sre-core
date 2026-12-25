@@ -1,5 +1,6 @@
 {
  "description": "A sandboxed agent is refused at many unrelated hosts: being steered.",
+ "requires": ["openshell"],
  "alert": {
   "labels": {
    "alertname": "SandboxPolicyDenials",

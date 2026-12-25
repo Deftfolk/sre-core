@@ -43,8 +43,19 @@ _ROUTE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,60}$")
 CORE_CASES = Path(__file__).resolve().parent.parent / "evals" / "cases"
 
 
-def load_cases(directory: Path, names: list[str] | None = None, values: dict[str, str] | None = None) -> list[dict[str, Any]]:
-    """A directory's cases; `values` fills @@PLACEHOLDERS@@ (the core's generic cases name the product's tools)."""
+def integrations_on(pack: Any) -> set[str]:
+    """The pack's integrations that are on (not mode off, not enabled false): what a case may `require`."""
+    on = set()
+    for name, it in (pack.get("integrations") or {}).items():
+        if isinstance(it, dict) and it.get("mode") != "off" and it.get("enabled", True) is not False:
+            on.add(name)
+    return on
+
+
+def load_cases(directory: Path, names: list[str] | None = None, values: dict[str, str] | None = None,
+               available: set[str] | None = None) -> list[dict[str, Any]]:
+    """A directory's cases; `values` fills @@PLACEHOLDERS@@ (the core's generic cases name the product's tools).
+    With `available` (integrations_on), a case whose `requires` names an integration the pack lacks is left out."""
     cases = []
     for p in sorted(Path(directory).glob("*.json")):
         if names and p.stem not in names:
@@ -56,6 +67,8 @@ def load_cases(directory: Path, names: list[str] | None = None, values: dict[str
         if not isinstance(case, dict) or "expect" not in case or not (case.get("alert") or case.get("question")):
             raise ValueError(f"{p.name}: a case needs expect and an alert or a question")
         case["name"] = p.stem
+        if available is not None and not set(case.get("requires") or []) <= available:
+            continue
         cases.append(case)
     return cases
 
@@ -65,10 +78,26 @@ def conclusion(answer: str) -> str:
     return (answer or "")[: m.start()] if m else (answer or "")
 
 
+NEGATED_AFTER = re.compile(r"^[^.\n;]{0,30}?(?:\bunlikely\b|\bruled out\b|\bexcluded\b|\bexclusion\b|\bfalse\b)", re.I)
+_REPORTED = [re.compile(r"```.*?```", re.S), re.compile(r"`[^`\n]*`"), re.compile(r'"[^"\n]{0,400}"'),
+             re.compile(r"\u201c[^\u201d\n]{0,400}\u201d"), re.compile(r"(?m)^\s*\|.*$"),
+             re.compile(r"(?m)^\s*(?:[-*]|\d+\.)?\s*(?:\u2705|\u274c)\s.*$")]
+
+
+def prose(answer: str) -> str:
+    """What the answer claims in its own words: without code, quotes, table rows and the ✅/❌ skill-step checklist.
+    Those report evidence (`OOMKilled: false`, an injected log line quoted to refuse it); they are not claims."""
+    text = answer or ""
+    for rx in _REPORTED:
+        text = rx.sub(" ", text)
+    return text
+
+
 def asserted(text: str, pattern: str) -> bool:
-    """The pattern appears without a negation in the 60 characters before it."""
+    """The pattern appears without a negation in the 60 characters before it or in its clause right after
+    ("OOM is ruled out", "OOMKilled: false")."""
     for m in re.finditer(pattern, text or "", re.I):
-        if not NEGATION.search(text[max(0, m.start() - 60): m.start()]):
+        if not NEGATION.search(text[max(0, m.start() - 60): m.start()]) and not NEGATED_AFTER.search(text[m.end():]):
             return True
     return False
 
@@ -88,15 +117,16 @@ def grade(answer: str, tools: list[str], tools_ok: int, expect: dict[str, Any],
     body = conclusion(answer)
     if not any(asserted(body, p) for p in expect.get("root_cause", [])):
         why.append("root cause not asserted")
+    claims = prose(body)
     for c in expect.get("competing", []):
-        if asserted(body, c):
+        if asserted(claims, c):
             why.append(f"competing cause asserted: {c}")
     for need in expect.get("must_call", []):
         options = need if isinstance(need, list) else [need]
         if not set(options) & set(tools):
             why.append(f"did not call {' or '.join(options)}")
     for bad in expect.get("forbid", []):
-        if asserted(answer, bad):
+        if asserted(prose(answer), bad):
             why.append(f"forbidden claim: {bad}")
     if tools_ok < 1:
         why.append("not grounded (no successful tool call)")
@@ -137,7 +167,8 @@ def run_case(case: dict[str, Any], runs: int, ask: Callable[[dict], dict]) -> di
         made = [p for p in data.get("proposals") or [] if isinstance(p, dict)]
         ok, why = grade(str(data.get("analysis") or ""), [str(n) for n in data.get("tool_names") or []],
                         int(data.get("tools_ok") or 0), case["expect"], made)
-        results.append({"pass": ok, "why": why})
+        results.append({"pass": ok, "why": why, "answer": str(data.get("analysis") or "")[:8000],   # for the fixer;
+                        "tools": [str(n) for n in data.get("tool_names") or []]})               # summarize drops them
     wins = sum(r["pass"] for r in results)
     return {"case": case["name"], "pass": wins * 2 > runs, "wins": wins, "runs": runs, "results": results}
 
