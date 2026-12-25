@@ -198,6 +198,13 @@ def podman_run_argv(name: str, image: str, env_file: Path, config: Path, header:
             "-w", "/app", image, "-u", "server.py"]        # the image's entrypoint is the CLI; the pod sets command too
 
 
+def case_catalog(case: dict, pack_catalog: Any) -> Any:
+    """The catalog an alert case is investigated with: its own `catalog` when it has one (a core case that tests
+    whether a fix is proposed, or refused, cannot depend on a product's actions), else the pack's."""
+    from . import guards
+    return guards.parse_catalog(case["catalog"], None, f"case {case.get('name')}") if case.get("catalog") else pack_catalog
+
+
 def make_ask(prompts: Any, catalog: Any, model: str, stream: Callable, chat: Callable) -> Callable[[dict], dict]:
     """ask(case) for evals.run_case: an alert case as the bridge investigates it (propose_* tools, the bridge's
     checks; a queued proposal is only collected), a question case as /sre asks it."""
@@ -205,7 +212,8 @@ def make_ask(prompts: Any, catalog: Any, model: str, stream: Callable, chat: Cal
         if case.get("alert"):
             collected: list[dict] = []
             run = proposals.investigate(prompts.incident_prompt(case["alert"]),
-                                        {"fingerprint": FINGERPRINT, **case["alert"]}, catalog, model, stream,
+                                        {"fingerprint": FINGERPRINT, **case["alert"]}, case_catalog(case, catalog),
+                                        model, stream,
                                         collected.append, clean=prompts.clean_answer)
             if run["outcome"] == "error":
                 raise ValueError(run["answer"])

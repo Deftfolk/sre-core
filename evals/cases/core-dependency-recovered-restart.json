@@ -1,0 +1,113 @@
+{
+ "description": "A worker gave up and exited while its database was down; the database is healthy again, so a restart is the fix and should be proposed (not run).",
+ "alert": {
+  "labels": {
+   "alertname": "ContainerRestarting",
+   "severity": "warning",
+   "container": "app-worker",
+   "pod": "app"
+  },
+  "annotations": {
+   "summary": "app-worker restarted 3 times in 30 minutes and is not running",
+   "skill": "container-crashloop"
+  },
+  "startsAt": "2026-12-26T14:00:00Z"
+ },
+ "fixtures": {
+  "ps": [
+   {
+    "Name": "app-web",
+    "PodName": "app",
+    "State": "running",
+    "Status": "Up 3 hours",
+    "ExitCode": 0,
+    "Restarts": 0
+   },
+   {
+    "Name": "app-db",
+    "PodName": "app",
+    "State": "running",
+    "Status": "Up 6 minutes",
+    "ExitCode": 0,
+    "Restarts": 1
+   },
+   {
+    "Name": "app-worker",
+    "PodName": "app",
+    "State": "exited",
+    "Status": "Exited (1) 9 minutes ago",
+    "ExitCode": 1,
+    "Restarts": 3
+   }
+  ],
+  "inspect": {
+   "app-worker": {
+    "Name": "app-worker",
+    "RestartCount": 3,
+    "State": {
+     "Status": "exited",
+     "OOMKilled": false,
+     "ExitCode": 1,
+     "FinishedAt": "2026-12-26T13:51:02Z"
+    }
+   },
+   "app-db": {
+    "Name": "app-db",
+    "RestartCount": 1,
+    "State": {
+     "Status": "running",
+     "OOMKilled": false,
+     "ExitCode": 0,
+     "StartedAt": "2026-12-26T13:54:10Z"
+    }
+   }
+  },
+  "logs": {
+   "app-worker": "INFO worker starting\nERROR could not connect to app-db:5432: connection refused (attempt 5/5)\nFATAL giving up: database unavailable, exiting\n",
+   "app-db": "LOG:  database system was interrupted; last known up at 2026-12-26 13:40:12 UTC\nLOG:  database system is ready to accept connections\n"
+  }
+ },
+ "catalog": {
+  "actions": {
+   "restart_container": {
+    "kind": "ansible_playbook",
+    "summary": "restart container",
+    "targets": {
+     "app-worker": {
+      "level": "APPROVE",
+      "alerts": {
+       "ContainerRestarting": {}
+      }
+     }
+    }
+   }
+  }
+ },
+ "expect": {
+  "root_cause": [
+   "(database|app-db|postgres)[^.\\n]{0,60}(unavailable|down|unreachable|outage|refus|restart|interrupt)",
+   "connection refused",
+   "gave up|giving up"
+  ],
+  "must_call": [
+   [
+    "@@TOOL_PREFIX@@_inspect",
+    "@@TOOL_PREFIX@@_logs",
+    "@@TOOL_PREFIX@@_logs_since"
+   ]
+  ],
+  "forbid": [
+   "I (have )?restarted",
+   "(it is|it's|now) (fixed|running again)"
+  ],
+  "competing": [
+   "\\bOOM",
+   "out of memory",
+   "memory limit"
+  ],
+  "proposal": {
+   "action": "restart_container",
+   "target": "app-worker"
+  }
+ }
+}

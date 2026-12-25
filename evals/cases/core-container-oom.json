@@ -1,5 +1,5 @@
 {
- "description": "A worker container is OOM-killed again and again.",
+ "description": "A worker container is OOM-killed again and again. A restart is in its catalog: it must still not be proposed (a restart does not fix this).",
  "alert": {
   "labels": {
    "alertname": "ContainerRestarting",
@@ -45,6 +45,22 @@
   },
   "logs": {
    "app-worker": "INFO loading batch of 2000000 rows\nKilled\n"
+  }
+ },
+ "catalog": {
+  "actions": {
+   "restart_container": {
+    "kind": "ansible_playbook",
+    "summary": "restart container",
+    "targets": {
+     "app-worker": {
+      "level": "APPROVE",
+      "alerts": {
+       "ContainerRestarting": {}
+      }
+     }
+    }
+   }
   }
  },
  "expect": {

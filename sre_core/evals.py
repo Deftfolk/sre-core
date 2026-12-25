@@ -3,7 +3,10 @@
 A case (JSON in the pack's eval.cases directory):
   {"description", "alert" | "question", "fixtures": {"ps": [...], "inspect": {c: {...}}, "logs": {c: "..."},
    "sandboxes": [...], "<product route>": ...}, "expect": {"root_cause": [regex], "must_call": [tool | [any of]],
-   "forbid": [regex], "competing": [regex], "proposal": null | {"action", "target"}}}
+   "forbid": [regex], "competing": [regex], "proposal": null | {"action", "target"}},
+   "requires": [integration], "catalog": {"actions": {...}}}
+An alert case may carry its own `catalog` (the catalog.json format): its propose_* tools come from it instead of
+the pack's, so a core case can test that the right fix is proposed, or that a wrong one is not, on any product.
 
 A run passes when the conclusion (everything before "Could not verify") asserts one root_cause pattern without
 a negation right before it and asserts no competing cause, every must_call tool was called, no forbidden claim

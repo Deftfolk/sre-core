@@ -199,6 +199,11 @@ def load_catalog(path: str | Path, kinds: set[str] | frozenset[str] | None) -> C
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise CatalogError(f"{path}: unreadable ({exc.__class__.__name__})") from None
+    return parse_catalog(data, kinds, str(path))
+
+
+def parse_catalog(data: Any, kinds: set[str] | frozenset[str] | None, path: str = "catalog") -> Catalog:
+    """load_catalog's checks on already-parsed data (an eval case carries its own catalog)."""
     p: list[str] = []
     acts = data.get("actions") if isinstance(data, dict) else None
     if not isinstance(acts, dict) or not acts:
