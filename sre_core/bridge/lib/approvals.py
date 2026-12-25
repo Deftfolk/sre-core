@@ -85,7 +85,7 @@ class Actions:
         self.post = post or (lambda *a: common.post_json(*a))
         self.http = http or common.http_json
         self.gh_factory = gh_factory or (lambda: github.GitHub(github.app_token))
-        self.clock = clock or (lambda: dt.datetime.now(dt.UTC))
+        self.clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
         self.spawn = spawn or (lambda fn: threading.Thread(target=fn, name="actions-gh", daemon=True).start())
 
     # state
@@ -128,7 +128,7 @@ class Actions:
 
     @staticmethod
     def message(p: dict[str, Any], origin: str = "") -> str:
-        issue = f" · issue [#{p['issue']}]({github.issue_url(p['issue'])})" if p.get("issue") else ""
+        issue = f" · issue {github.issue_link('#' + str(p['issue']), p['issue'])}" if p.get("issue") else ""
         via = f" (via {origin})" if origin and origin != p["requested_by"] else ""
         extra = acts.card_extra(p)                          # a product's own card line (pack plugins)
         spec = f"{extra}\n" if extra else ""
@@ -228,7 +228,7 @@ class Actions:
                 self._save(st)
                 outcome, text = "withdrawn", f":leftwards_arrow_with_hook: @{who} withdrew their {decision}."
             else:
-                at = dt.datetime.fromtimestamp(at_ms / 1000, dt.UTC) if at_ms > 0 else self.clock()
+                at = dt.datetime.fromtimestamp(at_ms / 1000, dt.timezone.utc) if at_ms > 0 else self.clock()
                 if acts.expired(p, at):
                     outcome, text = "expired", f":hourglass: Reaction by @{who} came after the expiry ({p['expires_at']}): nothing runs."
                 elif acts.self_approval(p, user_id, cfg.APPROVER_IDS):

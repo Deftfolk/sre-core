@@ -228,7 +228,7 @@ def take_lock(blocking: bool):
     return fh
 
 
-def loop(gh_factory: Callable[[], github.GitHub] = lambda: github.GitHub(github.app_token), *, iterations: int | None = None) -> int:
+def loop(gh_factory: Callable[[], github.GitHub] = github.client, *, iterations: int | None = None) -> int:
     lock = take_lock(blocking=False)
     if lock is None:
         common.log("another bridge process holds bridge.lock; waiting for it")
@@ -311,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     if lock is None:
         common.log("another bridge run holds the lock; exiting")
         return 0
-    gh = github.GitHub(github.app_token)
+    gh = github.client()
     try:
         if args.health_check:
             common.log(f"health check {health.health_check(gh, args.health_check, dry_run=args.dry_run)}")

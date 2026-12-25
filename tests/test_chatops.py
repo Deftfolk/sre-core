@@ -102,3 +102,11 @@ def test_an_unlocked_existing_webhook_is_refused(tmp_path):
     mm.hooks.append({"id": "h" * 26, "display_name": "sre-critical", "channel_locked": False, "channel_id": "x"})
     with pytest.raises(chatops.ChatSetupError, match="not locked"):
         chatops.setup(mm, pack.load(V2), tmp_path, "http://b/sre")
+
+
+def test_one_channel_in_every_role_is_private(tmp_path):
+    mm, p = FakeMM(), pack.load(V2)
+    p = {**p, "mattermost": {**p["mattermost"], "channels": {"critical": "ops", "decisions": "ops", "engineering": "ops",
+                                                             "conversations": ["ops"]}}}
+    chatops.setup(mm, p, tmp_path / "secrets", "http://bridge:19704/sre")
+    assert mm.channels["ops"]["type"] == "P"

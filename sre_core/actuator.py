@@ -35,7 +35,7 @@ OUTBOX_STUCK_MINUTES = 15   # an outcome the bridge keeps refusing longer than t
 
 
 def stamp(t: dt.datetime) -> str:
-    return t.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ class Texts:
 
 
 def log(msg: str) -> None:
-    print(f"{dt.datetime.now(dt.UTC):%Y-%m-%dT%H:%M:%SZ} {msg}", flush=True)
+    print(f"{dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ} {msg}", flush=True)
 
 
 class LedgerUnreadable(RuntimeError):
@@ -81,7 +81,7 @@ def audit(state_dir: Path, event: str, p: dict[str, Any], detail: str = "", at: 
           **extra: Any) -> None:
     """Append-only JSON lines: every decision the actuator takes, with the signed ids."""
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    rec = {"at": stamp(at or dt.datetime.now(dt.UTC)), "event": event, "id": p.get("id"),
+    rec = {"at": stamp(at or dt.datetime.now(dt.timezone.utc)), "event": event, "id": p.get("id"),
            "action": p.get("action"), "params": p.get("params"), "issue": p.get("issue"),
            "requested_by": p.get("requested_by"), "detail": detail[:MAX_OUTPUT],
            **{k: p[k] for k in ("level", "trigger") if k in p},       # the guards read them (loop breaker)
@@ -202,7 +202,7 @@ class Decision:
 def _ms(v: Any) -> dt.datetime | None:
     if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
         return None
-    return dt.datetime.fromtimestamp(v / 1000, dt.UTC)
+    return dt.datetime.fromtimestamp(v / 1000, dt.timezone.utc)
 
 
 def card_text_matches(p: dict[str, Any], message: str, cards) -> bool:
@@ -390,7 +390,7 @@ def _outcome(st: dict[str, Any], pid: str, status: str, detail: str, approved_by
     old = next((o for o in st["outbox"] if o.get("id") == pid), {})
     st["outbox"] = [o for o in st["outbox"] if o.get("id") != pid]
     entry = {"id": pid, "status": status, "detail": detail[:MAX_OUTPUT],
-             "queued_at": old.get("queued_at") or stamp(now or dt.datetime.now(dt.UTC))}
+             "queued_at": old.get("queued_at") or stamp(now or dt.datetime.now(dt.timezone.utc))}
     if approved_by:
         entry["approved_by"] = approved_by
     st["outbox"].append(entry)

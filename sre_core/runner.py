@@ -56,7 +56,7 @@ class IO:
         return json.loads(raw) if raw else None
 
     def now(self) -> dt.datetime:
-        return dt.datetime.now(dt.UTC)
+        return dt.datetime.now(dt.timezone.utc)
 
     def sleep(self, s: float) -> None:
         time.sleep(s)

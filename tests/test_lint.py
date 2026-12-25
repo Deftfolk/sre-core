@@ -6,6 +6,8 @@ import json
 import re
 import shutil
 import sys
+
+import pytest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,6 +65,7 @@ def test_the_core_names_no_product():
     assert not hits, "\n".join(hits)
 
 
+@pytest.mark.skipif(sys.version_info < (3, 10), reason="sys.stdlib_module_names is 3.10+")
 def test_the_core_imports_only_the_standard_library():
     import ast
     stdlib = set(sys.stdlib_module_names)

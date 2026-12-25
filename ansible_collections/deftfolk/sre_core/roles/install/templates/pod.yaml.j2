@@ -100,6 +100,9 @@ spec:
 {% endif %}
       ports:
         - {containerPort: 9110, hostPort: {{ sre_p.integrations.bridge.metrics_port }}, hostIP: 127.0.0.1}
+{% if sre_p.integrations.bridge.slash_port | default(0) %}
+        - {containerPort: {{ sre_p.integrations.bridge.slash_port }}, hostPort: {{ sre_p.integrations.bridge.slash_port }}, hostIP: 127.0.0.1}
+{% endif %}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65534

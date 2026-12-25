@@ -23,7 +23,7 @@ def record(kind: str, key: str, prompt: str, run: dict[str, Any], now: dt.dateti
     person's questions are not another's tool output)."""
     root = data_dir or cfg.DATA_DIR
     base = root / ("conversations" if kind == "chat" else "investigations")
-    when = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
+    when = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
     raw = run.get("raw") or {}
     calls = [{"tool": c.get("tool_name"), "params": (c.get("result") or {}).get("params") or c.get("params"),
               "status": (c.get("result") or {}).get("status"),
@@ -64,7 +64,7 @@ def read_json(path: Path, metrics: telemetry.Metrics | None = None) -> dict[str,
         return {}
     except (ValueError, UnicodeDecodeError):
         pass
-    aside = path.with_name(f"{path.name}.corrupt-{dt.datetime.now(dt.UTC):%Y%m%dT%H%M%S%f}")
+    aside = path.with_name(f"{path.name}.corrupt-{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%S%f}")
     with contextlib.suppress(OSError):
         os.replace(path, aside)
     (metrics or telemetry.METRICS).state_corrupt += 1

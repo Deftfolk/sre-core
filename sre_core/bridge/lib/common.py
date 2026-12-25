@@ -22,7 +22,7 @@ ET = ZoneInfo(cfg.TIMEZONE)          # the product's clock (pack schedule.timezo
 
 
 def log(msg: str) -> None:
-    print(f"{dt.datetime.now(dt.UTC).isoformat(timespec='seconds')} {msg}", flush=True)
+    print(f"{dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')} {msg}", flush=True)
 
 
 def alert_state(alert: dict[str, Any]) -> str:
@@ -76,7 +76,7 @@ def today_et(now: dt.datetime | None = None) -> str:
 
 
 def iso_utc(now: dt.datetime) -> str:
-    return now.astimezone(dt.UTC).isoformat(timespec="seconds")
+    return now.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
 
 
 def parse_time(ts: Any) -> dt.datetime | None:
@@ -84,7 +84,7 @@ def parse_time(ts: Any) -> dt.datetime | None:
         t = dt.datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
     except ValueError:
         return None
-    return t if t.tzinfo else t.replace(tzinfo=dt.UTC)
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
 
 
 def write_json(path: Path, data: Any) -> None:

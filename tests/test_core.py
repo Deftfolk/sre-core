@@ -30,7 +30,7 @@ CONTAINERS = frozenset({"searxng", "temporal-ui", "hermes", "worker", "temporal"
 NEVER = frozenset({"postgres", "deftfolk-postgres", "deftfolk-mm-db", "deftfolk-mm-data", "deftfolk-hermes-data",
                    "deftfolk-temporal-data", "deftfolk-sre-data", "deftfolk-openshell"})
 KEY = b"deftfolk-test-key-" + b"k" * 24
-NOW = dt.datetime(2026, 12, 26, 15, 0, tzinfo=dt.UTC)
+NOW = dt.datetime(2026, 12, 26, 15, 0, tzinfo=dt.timezone.utc)
 OWNER, BOT, POST, CHANNEL = "o" * 26, "b" * 26, "p" * 26, "c" * 26
 
 

@@ -82,6 +82,9 @@ HOLMES_READY_WAIT = int(os.environ.get("HOLMES_READY_WAIT_SECONDS", "60"))
 DATA_DIR = Path(os.environ.get("OPS_DATA_DIR", "/var/lib/ops-agent"))        # the agent's data volume
 HOLMES_CONFIG = Path(os.environ.get("HOLMES_CONFIG_FILE", str(CONFIG_DIR / "holmes" / "config.yaml")))
 GITHUB_SECRET_DIR = Path(os.environ.get("GITHUB_SECRET_DIR", "/run/secrets/github"))
+# integrations.github.enabled (pack v2): false keeps incident and health issues in the data volume (LocalIssues) and puts
+# the investigation itself in chat. v1 packs always use GitHub.
+GITHUB_ON = bool((_IT.get("github") or {}).get("enabled", True)) if _V2 else True
 METRICS_PORT = int(os.environ.get("OPS_METRICS_PORT", "9110"))     # inside the pod; published per the pack
 
 

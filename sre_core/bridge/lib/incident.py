@@ -38,7 +38,7 @@ def plan(alerts: list[dict[str, Any]], state: dict[str, Any], day: str,
       still_firing  active or suppressed, a new ET day since the last note
       resolve     gone from Alertmanager entirely (suppressed is NOT gone); resumes a half-done resolve
       investigate a queued or failed-but-retryable investigation whose time has come (active only)"""
-    now = now or dt.datetime.now(dt.UTC)
+    now = now or dt.datetime.now(dt.timezone.utc)
     present = {a["fingerprint"]: a for a in alerts}
     actions: list[tuple[str, str]] = []
     for fp in sorted(present):
@@ -157,8 +157,9 @@ def handoff(alert: dict[str, Any], number: int, owner: str, post=None) -> bool:
     if owner == cfg.DEFAULT_OWNER:
         return False
     name = re.sub(r"[^A-Za-z0-9_.:-]", "", str((alert.get("labels") or {}).get("alertname", "alert")))[:80]
-    text = (f":arrow_right: **Handoff to {owner}**: [incident] {name} — [#{number}]({github.issue_url(number)}) "
-            f"(label `owner:{owner}`; HolmesGPT's investigation is on the issue)")
+    where = "on the issue" if cfg.GITHUB_ON else "in the incident post"
+    text = (f":arrow_right: **Handoff to {owner}**: [incident] {name} — {github.issue_link(f'#{number}', number)} "
+            f"(label `owner:{owner}`; HolmesGPT's investigation is {where})")
     return paging.chat_post(text, channel=cfg.ENGINEERING_CHANNEL, post=post,
                      props={"handoff_owner": owner, "handoff_issue": str(number), "handoff_status": "open"})
 
@@ -167,9 +168,12 @@ def notify_incident(alert: dict[str, Any], number: int, run: dict[str, Any], pos
     labels = alert.get("labels") or {}
     name = re.sub(r"[^A-Za-z0-9_.:-]", "", str(labels.get("alertname", "alert")))[:80]
     grounded = "" if run.get("tools", 1) else " _(no tool calls: not grounded, check by hand)_"
-    text = (f":mag: **[incident] {name}** ({common.chat_safe(labels.get('severity', '?'), 20)}) — "
-            f"{common.chat_safe(summary_of(run.get('result', '')), 400)}{grounded}\n"
-            f"Investigation: [#{number}]({github.issue_url(number)})")
+    head = f":mag: **[incident] {name}** ({common.chat_safe(labels.get('severity', '?'), 20)}) — "
+    if cfg.GITHUB_ON:
+        text = (f"{head}{common.chat_safe(summary_of(run.get('result', '')), 400)}{grounded}\n"
+                f"Investigation: {github.issue_link(f'#{number}', number)}")
+    else:                                   # no issue to open: the investigation itself, in chat
+        text = f"{head}local issue #{number}{grounded}\n\n{common.chat_safe(run.get('result', ''))}"
     return paging.chat_post(text, post=post, props=paging.bridge_props("incident", run))
 
 
@@ -189,7 +193,7 @@ def incidents(gh: github.GitHub, *, dry_run: bool, state_path: Path, fetch=fetch
     max_runs HolmesGPT investigations from the queue. State is saved after every side effect, so an
     exception anywhere loses nothing already done and repeats nothing already posted. Returns the
     steps taken: [(open|reopen|still_firing|resolve|investigate, fingerprint)]."""
-    current = (now or dt.datetime.now(dt.UTC))
+    current = (now or dt.datetime.now(dt.timezone.utc))
     state = store.load_state(state_path)
     day, stamp = common.today_et(current), common.iso_utc(current)
     present = {a["fingerprint"]: a for a in bridge_alerts(alerts if alerts is not None else fetch())}

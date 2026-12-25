@@ -45,16 +45,16 @@ class Limits:
 
 def _ts(s: Any) -> dt.datetime | None:
     try:
-        return dt.datetime.strptime(str(s), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.UTC)
+        return dt.datetime.strptime(str(s), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
     except ValueError:
         try:
-            return dt.datetime.fromisoformat(str(s).replace("Z", "+00:00")).astimezone(dt.UTC)
+            return dt.datetime.fromisoformat(str(s).replace("Z", "+00:00")).astimezone(dt.timezone.utc)
         except ValueError:
             return None
 
 
 def _stamp(t: dt.datetime) -> str:
-    return t.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _after(rec: dict[str, Any], t: dt.datetime) -> bool:

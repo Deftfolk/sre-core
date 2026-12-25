@@ -17,7 +17,7 @@ from sre_core import actuator as engine  # noqa: E402
 from sre_core import cards, executors as ex, guards, runner  # noqa: E402
 
 V2 = ROOT / "tests" / "fixtures" / "deftfolk-v2"
-NOW = dt.datetime(2026, 12, 26, 15, 0, tzinfo=dt.UTC)
+NOW = dt.datetime(2026, 12, 26, 15, 0, tzinfo=dt.timezone.utc)
 KEY = b"k" * 32
 OWNER, BOT, POST, CHANNEL = "o" * 26, "b" * 26, "p" * 26, "c" * 26
 

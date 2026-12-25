@@ -57,8 +57,11 @@ def setup(http: Http, pack: Any, secrets: Path, slash_url: str) -> list[str]:
 
     ch = mm["channels"]
     wanted = [(ch["critical"], "P"), (ch["decisions"], "P"), (ch["engineering"], "O"), *((c, "O") for c in ch["conversations"])]
+    kinds: dict[str, str] = {}
+    for name, kind in wanted:                            # one channel in several roles: private if any role is private
+        kinds[name] = "P" if "P" in (kind, kinds.get(name)) else kind
     ids: dict[str, str] = {}
-    for name, kind in dict(wanted).items():
+    for name, kind in kinds.items():
         st, c = http("GET", f"/teams/{tid}/channels/name/{name}")
         if st != 200:
             st, c = http("POST", "/channels", {"team_id": tid, "name": name, "display_name": name, "type": kind})

@@ -302,7 +302,7 @@ class Conversations:
                 return "already"
             if fp not in st["paged"]:
                 return "not-a-page"                       # resolved already: nothing to acknowledge
-            acks[fp] = {"by": name, "user_id": uid, "at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds")}
+            acks[fp] = {"by": name, "user_id": uid, "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
             store.save_state(self.chat.chat_path, st)
         common.log(f"acknowledged page {fp} by @{name}")
         self.reply(str(post.get("channel_id") or ""), pid, f":white_check_mark: Acknowledged by @{name}.", "notice")

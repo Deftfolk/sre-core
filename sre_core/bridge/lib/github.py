@@ -4,12 +4,16 @@ across ticks and refreshed near expiry, and the issue text the bridge writes."""
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
+import os
 import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import datetime as dt
+from pathlib import Path
 from typing import Any, Callable
 
 from . import common
@@ -129,3 +133,88 @@ def app_token() -> dict[str, str]:
 
 def issue_url(number: int | str) -> str:
     return f"https://github.com/{cfg.REPO}/issues/{number}"
+
+
+def issue_link(text: str, number: int | str) -> str:
+    """`text` linked to the issue for chat; with GitHub off, the local issue number (no link to follow)."""
+    return f"[{text}]({issue_url(number)})" if cfg.GITHUB_ON else f"{text} (local issue #{number})"
+
+
+LOCAL_ISSUES_FILE = "issues.json"
+LOCAL_CLOSED_KEPT = 500                # closed local issues kept (oldest dropped first); open ones are always kept
+
+
+class LocalIssues:
+    """GitHub's issue interface on a JSON file in the data volume, for a product without an incident repo
+    (integrations.github.enabled false). Same semantics: numbered issues, a body marker, open/closed, comments."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path or cfg.DATA_DIR / LOCAL_ISSUES_FILE
+
+    @contextlib.contextmanager
+    def _db(self, write: bool):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(os.open(self.path.with_suffix(".lock"), os.O_WRONLY | os.O_CREAT, 0o600), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                db = json.loads(self.path.read_text()) if self.path.is_file() else {}
+            except ValueError:
+                db = {}
+            db.setdefault("next", 1)
+            db.setdefault("issues", {})
+            yield db
+            if write:
+                closed = sorted((int(n) for n, i in db["issues"].items() if i["state"] == "closed"))
+                for n in closed[:max(0, len(closed) - LOCAL_CLOSED_KEPT)]:
+                    del db["issues"][str(n)]
+                tmp = self.path.with_name(f".{self.path.name}.tmp")
+                with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
+                    json.dump(db, fh, indent=1, sort_keys=True)
+                os.replace(tmp, self.path)
+
+    def find_issue(self, needle: str) -> int | None:
+        with self._db(False) as db:
+            hits = [int(n) for n, i in db["issues"].items() if needle in i["body"]]
+        return max(hits) if hits else None
+
+    def find_issue_by_title(self, title: str) -> int | None:
+        with self._db(False) as db:
+            hits = [int(n) for n, i in db["issues"].items() if i["title"] == title]
+        return max(hits) if hits else None
+
+    def open_issues_titled(self, prefix: str) -> list[tuple[int, str]]:
+        with self._db(False) as db:
+            return sorted((int(n), i["title"]) for n, i in db["issues"].items()
+                          if i["state"] == "open" and i["title"].startswith(prefix))
+
+    def create_issue(self, title: str, body: str, labels: list[str]) -> int:
+        with self._db(True) as db:
+            n = int(db["next"])
+            db["next"] = n + 1
+            db["issues"][str(n)] = {"title": common.no_mentions(title), "body": common.no_mentions(body),
+                                    "labels": list(labels), "state": "open", "comments": [],
+                                    "created": common.iso_utc(dt.datetime.now(dt.timezone.utc))}
+        return n
+
+    def _issue(self, db: dict[str, Any], number: int) -> dict[str, Any]:
+        issue = db["issues"].get(str(number))
+        if issue is None:
+            raise KeyError(f"local issue #{number} not found")
+        return issue
+
+    def comment(self, number: int, body: str) -> None:
+        with self._db(True) as db:
+            self._issue(db, number)["comments"].append(common.no_mentions(body)[:cfg.MAX_COMMENT])
+
+    def close(self, number: int) -> None:
+        with self._db(True) as db:
+            self._issue(db, number)["state"] = "closed"
+
+    def reopen(self, number: int) -> None:
+        with self._db(True) as db:
+            self._issue(db, number)["state"] = "open"
+
+
+def client() -> GitHub | LocalIssues:
+    """The issue tracker the pack names: GitHub via the incident App, or the local store."""
+    return GitHub(app_token) if cfg.GITHUB_ON else LocalIssues()

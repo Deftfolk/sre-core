@@ -35,7 +35,7 @@ def verdict_of(answer: str) -> str:
 def notify_health(when: str, title: str, number: int, run: dict[str, Any], post=None) -> bool:
     verdict = verdict_of(run.get("result", ""))
     icon = {"HEALTHY": ":white_check_mark:", "DEGRADED": ":warning:", "DOWN": ":red_circle:"}.get(verdict, ":grey_question:")
-    return paging.chat_post(f"{icon} **{when} health check: {verdict}** — [{title}]({github.issue_url(number)})", post=post,
+    return paging.chat_post(f"{icon} **{when} health check: {verdict}** — {github.issue_link(title, number)}", post=post,
                      props=paging.bridge_props("health", run))
 
 
@@ -159,7 +159,7 @@ def build_digest(state: dict[str, Any], data_dir: Path, now: dt.datetime) -> str
     waiting = [r["proposal"] for r in props.values() if isinstance(r, dict) and isinstance(r.get("proposal"), dict)
                and r.get("post_id") and not r.get("bridge_decision") and not r.get("outcome")
                and not acts_expired(r["proposal"], now)]
-    since = (now.astimezone(dt.UTC) - dt.timedelta(hours=24)).isoformat(timespec="seconds")
+    since = (now.astimezone(dt.timezone.utc) - dt.timedelta(hours=24)).isoformat(timespec="seconds")
     kinds: dict[str, int] = {}
     verdict, base = "no health check yet today", data_dir / "investigations"
     for day in sorted(base.iterdir())[-2:] if base.is_dir() else []:
@@ -175,7 +175,7 @@ def build_digest(state: dict[str, Any], data_dir: Path, now: dt.datetime) -> str
     day = now.astimezone(common.ET).date().isoformat()
     lines = [f":clipboard: **Daily digest {day}**"]
     lines.append(f"- **Firing incidents:** {len(firing)}" + "".join(
-        f"\n  - {common.chat_safe(n, 80)} — [#{i}]({github.issue_url(i)})" for n, i in firing[:10]))
+        f"\n  - {common.chat_safe(n, 80)} — {github.issue_link(f'#{i}', i)}" for n, i in firing[:10]))
     lines.append(f"- **Approvals waiting:** {len(waiting)}" + "".join(
         f"\n  - {acts_describe(p)} · expires {p.get('expires_at')}" for p in waiting[:10]))
     try:

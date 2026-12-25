@@ -104,7 +104,7 @@ def decide(cat: Catalog, alert: dict[str, Any], tool_name: str, args: Any, tools
     if why:
         made.append({**req, "status": "refused", "why": why})
         return f"REFUSED: {why}. Nothing was proposed and nothing ran. Do not call it again; finish your answer."
-    at = (now or dt.datetime.now(dt.UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    at = (now or dt.datetime.now(dt.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
     queue({**req, "alertname": str(labels.get("alertname") or ""), "fingerprint": str(alert.get("fingerprint") or ""),
            "tools_ok": tools_ok, "at": at})
     made.append({**req, "status": "queued"})
