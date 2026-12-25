@@ -36,9 +36,11 @@ def test_the_filter_plugin_returns_the_cores_pack_and_render():
     assert f["sre_eval_ok"](str(V2), "")["ok"] is False
 
 
-def _render(name, placement="sandbox", signer="actuator"):
+def _render(name, placement="sandbox", signer="actuator", flow=None):
     p = _filters()["sre_pack"](str(V2))
     p["holmes"]["placement"], p["actions"]["signer"] = placement, signer
+    if flow is not None:
+        p["flow"] = flow
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(COLL / "roles" / "install" / "templates")),
                              undefined=jinja2.StrictUndefined)
     env.filters["to_json"] = json.dumps
@@ -49,12 +51,14 @@ def _render(name, placement="sandbox", signer="actuator"):
         sre_config_dir="/h/.deftfolk/sre/config", sre_state="/h/.deftfolk/sre", sre_secrets_dir="/h/secrets",
         sre_core_dir="/h/sre-core", sre_python="/usr/bin/python3", sre_actuator_mode="dry-run",
         sre_chat_host_url="http://127.0.0.1:8065", sre_holmes_url="https://default--holmesgpt--api.openshell.localhost:19705",
-        sre_spec_sha="x", sre_images=json.loads((ROOT / "images.json").read_text()), sre_sec={"holmes_api_key": "h", "observer_token": "o", "actions_hmac_key": "K"},
+        sre_spec_sha="x", sre_images=json.loads((ROOT / "images.json").read_text()),
+        sre_sec={"holmes_api_key": "h", "observer_token": "o", "actions_hmac_key": "K", "temporal_db_password": "T"},
+        sre_flow_venv="/h/.deftfolk/sre/flow-venv",
         sre_ids={"approver_ids": ["a" * 26]}, sre_model_env={"OPENAI_API_BASE": "http://m", "OPENAI_API_KEY": "mk"})
 
 
-def _containers(placement, signer):
-    pod = yaml.safe_load(_render("pod.yaml.j2", placement, signer))
+def _containers(placement, signer, flow=None):
+    pod = yaml.safe_load(_render("pod.yaml.j2", placement, signer, flow))
     return {c["name"]: c for c in pod["spec"]["containers"]}, pod
 
 
@@ -108,3 +112,51 @@ def test_every_container_has_limits_and_a_liveness_probe_and_bundled_monitoring_
     assert cs["prometheus"]["image"].split("@")[1].startswith("sha256:")
     assert {"name": "ALERTMANAGER_URL", "value": "http://127.0.0.1:9093"} in cs["bridge"]["env"]
     assert cs["prometheus"]["ports"][0] == {"containerPort": 9090, "hostPort": 19700, "hostIP": "127.0.0.1"}
+
+
+# ── the Temporal backbone in the pod (T1, #42) ──────────────────────────────────────────────────────────────
+
+FLOW = {"enabled": True, "port": 19707, "ui_port": 19708}
+
+
+def test_flow_adds_temporal_to_the_pod_hardened_like_every_other_container():
+    cs, pod = _containers("pod", "actuator", FLOW)
+    assert {"temporal-db", "temporal-setup", "temporal", "temporal-ui"} <= set(cs)
+    for c in [*cs.values(), *pod["spec"]["initContainers"]]:
+        sc = c["securityContext"]
+        assert sc["readOnlyRootFilesystem"] and not sc["allowPrivilegeEscalation"] and "ALL" in sc["capabilities"]["drop"]
+    for c in cs.values():
+        assert c["securityContext"]["runAsNonRoot"] and c["resources"]["limits"]["memory"] and c["livenessProbe"]
+        assert all(p.get("hostIP") == "127.0.0.1" for p in c.get("ports", []))
+        assert "@sha256:" in c["image"]
+    assert cs["temporal"]["ports"] == [{"containerPort": 7233, "hostPort": 19707, "hostIP": "127.0.0.1"}]
+    assert cs["temporal-ui"]["ports"] == [{"containerPort": 8080, "hostPort": 19708, "hostIP": "127.0.0.1"}]
+    assert "ports" not in cs["temporal-db"] and "listen_addresses=127.0.0.1" in cs["temporal-db"]["args"]
+    env = {e["name"]: e for e in cs["temporal"]["env"]}
+    assert env["NUM_HISTORY_SHARDS"]["value"] == "512" and "secretKeyRef" in env["POSTGRES_PWD"]["valueFrom"]
+    assert "temporal-db" in pod["spec"]["initContainers"][0]["command"][2]
+    for c in cs.values():                                  # nothing in the pod holds the signing key
+        assert "ACTIONS_HMAC_KEY" not in {e["name"] for e in c.get("env", [])}
+    secrets = list(yaml.safe_load_all(_render("secrets.yaml.j2", "pod", "actuator", FLOW)))
+    assert secrets[-1]["stringData"] == {"POSTGRES_PASSWORD": "T"}
+
+
+def test_without_flow_the_pod_and_secrets_render_exactly_as_before():
+    for placement in ("pod", "sandbox"):
+        assert _render("pod.yaml.j2", placement) == _render("pod.yaml.j2", placement, flow={"enabled": False, "port": 1})
+        cs, _ = _containers(placement, "actuator")
+        assert not any(n.startswith("temporal") for n in cs)
+    assert "temporal" not in _render("secrets.yaml.j2", "pod")
+    ui_off = {**FLOW}
+    ui_off.pop("ui_port")
+    cs, _ = _containers("pod", "actuator", ui_off)
+    assert "temporal" in cs and "temporal-ui" not in cs
+
+
+def test_the_flow_worker_job_runs_the_worker_from_its_venv_on_temporals_loopback_port():
+    w = plistlib.loads(_render("flow-worker.plist.j2", "pod", "actuator", FLOW).encode())
+    args = w["ProgramArguments"]
+    assert w["Label"] == "com.deftfolk.sre-flow-worker" and w["KeepAlive"] is True
+    assert args[:3] == ["/h/.deftfolk/sre/flow-venv/bin/python", "-m", "sre_core.flow.worker"]
+    assert args[args.index("--temporal") + 1] == "127.0.0.1:19707" and "--kill-switch" in args
+    assert "token" not in json.dumps(w).lower()

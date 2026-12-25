@@ -133,6 +133,8 @@ def render(pack: Any, pack_dir: Path, eval_url: str | None = None) -> dict[str, 
     for d in sorted(SKILLS.iterdir()) if SKILLS.is_dir() else []:
         if d.is_dir() and not (own / d.name).is_dir():           # a product skill of the same name replaces it
             files[f"skills/{d.name}/SKILL.md"] = _fill((d / "SKILL.md").read_text(), v, f"skills/{d.name}")
+    if (pack.get("flow") or {}).get("enabled") and not eval_url:       # the Temporal backbone's server config
+        files["temporal/dynamicconfig.yaml"] = (TEMPLATES / "temporal" / "dynamicconfig.yaml").read_text()
     if pack["holmes"]["placement"] == "sandbox" and not eval_url:
         v["EXTRA_ENDPOINTS"] = _extra_endpoints(pack)
         files["openshell/holmes-policy.yaml"] = _fill((TEMPLATES / "openshell" / "holmes-policy.yaml").read_text(), v,

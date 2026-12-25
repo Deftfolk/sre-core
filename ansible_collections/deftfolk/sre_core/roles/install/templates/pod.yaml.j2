@@ -3,7 +3,13 @@
    container facts come from the host observer over HTTP.
    - holmes: HolmesGPT, investigate-only, absent when it runs in an OpenShell sandbox (holmes.placement sandbox);
    - bridge: alerts -> investigations -> chat; never the model key; with actions.signer actuator never the signing
-     key either (it queues proposals; the host actuator signs). #}
+     key either (it queues proposals; the host actuator signs);
+   - temporal-db, temporal-setup, temporal (+ temporal-ui): the Temporal backbone when the pack enables flow
+     (docs/BUILD-VS-ADOPT.md section 7): Temporal's small deployment, Postgres on pod loopback only, the frontend
+     and the UI on host loopback only. No container here holds the signing key; the flow worker runs on the host.
+     A Temporal message is never an approval (the worker re-checks the chat server). #}
+{% set sre_flow = (sre_p.flow | default({})) %}
+{% set sre_flow_on = sre_flow.enabled | default(false) %}
 apiVersion: v1
 kind: Pod
 metadata:
@@ -16,7 +22,7 @@ spec:
   initContainers:
     - name: layout
       image: {{ sre_image }}
-      command: ["python", "-c", "import os\nfor d in ('bridge','prometheus','alertmanager'):\n  p='/data/'+d; os.makedirs(p, mode=0o700, exist_ok=True); os.chown(p, 65534, 65534)"]
+      command: ["python", "-c", "import os\nfor d in ('bridge','prometheus','alertmanager'):\n  p='/data/'+d; os.makedirs(p, mode=0o700, exist_ok=True); os.chown(p, 65534, 65534){% if sre_flow_on %}\np='/data/temporal-db'; os.makedirs(p, mode=0o700, exist_ok=True); os.chown(p, 70, 70){% endif %}"]
       securityContext:
         runAsUser: 0
         readOnlyRootFilesystem: true
@@ -156,6 +162,101 @@ spec:
         - {name: config, mountPath: /etc/sre-agent, readOnly: true}
         - {name: data, mountPath: /alertmanager, subPath: alertmanager}
 {% endif %}
+{% if sre_flow_on %}
+    - name: temporal-db                       # Temporal's persistence and visibility; listens on pod loopback only
+      image: {{ sre_images.temporal_postgres }}
+      args: ["-c", "listen_addresses=127.0.0.1"]
+      env:
+        - {name: POSTGRES_USER, value: temporal}
+        - name: POSTGRES_PASSWORD
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-temporal-env, key: POSTGRES_PASSWORD}}
+        - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+      securityContext: {runAsNonRoot: true, runAsUser: 70, runAsGroup: 70, readOnlyRootFilesystem: true,
+                        allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      resources: {limits: {memory: 512Mi, cpu: "1"}}
+      livenessProbe:
+        exec: {command: [pg_isready, -h, 127.0.0.1, -U, temporal]}
+        initialDelaySeconds: 30
+        periodSeconds: 60
+      volumeMounts:
+        - {name: data, mountPath: /var/lib/postgresql/data, subPath: temporal-db}
+        - {name: temporal-pg-run, mountPath: /var/run/postgresql}
+        - {name: temporal-pg-tmp, mountPath: /tmp}
+    - name: temporal-setup                    # schema current, namespace present (idempotent), then idle
+      image: {{ sre_images.temporal_admin_tools }}
+      command: ["sh", "-c"]
+      args:
+        - |
+          set -eu
+          T="temporal-sql-tool --plugin postgres12 --ep 127.0.0.1 -u temporal -p 5432"
+          until nc -z 127.0.0.1 5432; do sleep 2; done; sleep 3
+          for db in temporal temporal_visibility; do
+            $T --db $db create 2>/dev/null || true
+            $T --db $db setup-schema -v 0.0 2>/dev/null || true
+          done
+          $T --db temporal update-schema -d /etc/temporal/schema/postgresql/v12/temporal/versioned
+          $T --db temporal_visibility update-schema -d /etc/temporal/schema/postgresql/v12/visibility/versioned
+          until temporal operator cluster health --address 127.0.0.1:7233 >/dev/null 2>&1; do sleep 3; done
+          temporal operator namespace describe -n sre --address 127.0.0.1:7233 >/dev/null 2>&1 || \
+            temporal operator namespace create -n sre --retention 30d --address 127.0.0.1:7233
+          echo "temporal ready: schema current, namespace sre"
+          exec sleep 2147483647
+      env:
+        - name: SQL_PASSWORD
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-temporal-env, key: POSTGRES_PASSWORD}}
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, readOnlyRootFilesystem: true,
+                        allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      resources: {limits: {memory: 256Mi, cpu: "500m"}}
+      livenessProbe:
+        exec: {command: ["true"]}
+        periodSeconds: 300
+      volumeMounts:
+        - {name: temporal-setup-tmp, mountPath: /tmp}
+    - name: temporal                          # all four services in one process (Temporal's small deployment)
+      image: {{ sre_images.temporal_server }}
+      env:
+        - {name: DB, value: postgres12}
+        - {name: DB_PORT, value: "5432"}
+        - {name: POSTGRES_USER, value: temporal}
+        - name: POSTGRES_PWD
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-temporal-env, key: POSTGRES_PASSWORD}}
+        - {name: POSTGRES_SEEDS, value: 127.0.0.1}
+        - {name: BIND_ON_IP, value: 0.0.0.0}
+        - {name: TEMPORAL_BROADCAST_ADDRESS, value: 127.0.0.1}
+        - {name: NUM_HISTORY_SHARDS, value: "512"}   # fixed at first start; never change it on an existing volume
+        - {name: DYNAMIC_CONFIG_FILE_PATH, value: /etc/sre-agent/temporal/dynamicconfig.yaml}
+      ports:
+        - {containerPort: 7233, hostPort: {{ sre_flow.port }}, hostIP: 127.0.0.1}
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, readOnlyRootFilesystem: true,
+                        allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      resources: {limits: {memory: 1Gi, cpu: "1"}}
+      livenessProbe:
+        exec: {command: [nc, -z, 127.0.0.1, "7233"]}
+        initialDelaySeconds: 60
+        periodSeconds: 60
+        failureThreshold: 3
+      volumeMounts:
+        - {name: config, mountPath: /etc/sre-agent, readOnly: true}
+        - {name: temporal-tmp, mountPath: /tmp}
+{% if sre_flow.ui_port | default(0) %}
+    - name: temporal-ui                       # the console: workflows, histories, search (host loopback only)
+      image: {{ sre_images.temporal_ui }}
+      env:
+        - {name: TEMPORAL_ADDRESS, value: "127.0.0.1:7233"}
+        - {name: TEMPORAL_UI_PORT, value: "8080"}
+      ports:
+        - {containerPort: 8080, hostPort: {{ sre_flow.ui_port }}, hostIP: 127.0.0.1}
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, readOnlyRootFilesystem: true,
+                        allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      resources: {limits: {memory: 256Mi, cpu: "500m"}}
+      livenessProbe:
+        exec: {command: [wget, -q, -T, "5", -O, /dev/null, "http://127.0.0.1:8080/"]}
+        initialDelaySeconds: 30
+        periodSeconds: 60
+      volumeMounts:
+        - {name: temporal-ui-tmp, mountPath: /tmp}
+{% endif %}
+{% endif %}
   volumes:
     - name: data
       persistentVolumeClaim: {claimName: {{ sre_p.install.volume }}}
@@ -171,3 +272,9 @@ spec:
       emptyDir: {medium: Memory}
     - name: bridge-tmp
       emptyDir: {medium: Memory}
+{% if sre_flow_on %}
+{% for v in ['temporal-pg-run', 'temporal-pg-tmp', 'temporal-setup-tmp', 'temporal-tmp'] + (['temporal-ui-tmp'] if sre_flow.ui_port | default(0) else []) %}
+    - name: {{ v }}
+      emptyDir: {medium: Memory}
+{% endfor %}
+{% endif %}

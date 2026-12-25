@@ -79,3 +79,32 @@ def test_the_sandbox_section_is_optional():
     d.pop("sandbox")
     assert pack.validate(d) == []
     assert copy.deepcopy(d) == d
+
+
+
+
+def test_flow_is_optional_and_validated():
+    d = _v2()
+    assert "flow" not in d and pack.validate(d) == []
+    d["flow"] = {"enabled": True, "port": 19707, "ui_port": 19708}
+    assert pack.validate(d) == []
+    for bad, problem in [({"enabled": "yes", "port": 19707}, "flow.enabled"), ({"enabled": True}, "missing port"),
+                         ({"enabled": True, "port": 0}, "flow.port"), ({"enabled": True, "port": 1, "ui_port": -1}, "flow.ui_port"),
+                         ({"enabled": True, "port": 1, "extra": 1}, "unknown extra")]:
+        d["flow"] = bad
+        assert any(problem in x for x in pack.validate(d)), (bad, pack.validate(d))
+    d["flow"] = {"enabled": True, "port": 19707}
+    d["actions"]["signer"] = "bridge"
+    assert any("flow.enabled needs actions.signer: actuator" in x for x in pack.validate(d))
+
+
+def test_flow_renders_temporals_dynamic_config_only_when_enabled(tmp_path):
+    from sre_core import render
+    shutil.copytree(V2.parent, tmp_path / "p")
+    f = tmp_path / "p" / "pack.json"
+    assert "temporal/dynamicconfig.yaml" not in render.render(pack.load(f), f.parent)
+    d = json.loads(f.read_text())
+    d["flow"] = {"enabled": True, "port": 19707}
+    f.write_text(json.dumps(d))
+    out = render.render(pack.load(f), f.parent)
+    assert out["temporal/dynamicconfig.yaml"].count("limit.maxIDLength") == 1 and "forceSearchAttributes" not in out["temporal/dynamicconfig.yaml"]

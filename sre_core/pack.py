@@ -37,8 +37,8 @@ _METRIC_PREFIX = re.compile(r"^[a-z][a-z0-9_]{0,20}$")
 _REL = re.compile(r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]{1,200}$")      # relative, no ..
 _USER = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _SKILL = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-TOP_V2 = TOP | {"install", "holmes", "budgets", "chat", "people", "actions", "eval", "sandbox", "paths"}
-OPTIONAL_V2 = frozenset({"_doc", "sandbox"})
+TOP_V2 = TOP | {"install", "holmes", "budgets", "chat", "people", "actions", "eval", "sandbox", "paths", "flow"}
+OPTIONAL_V2 = frozenset({"_doc", "sandbox", "flow"})
 
 
 class PackError(ValueError):
@@ -322,6 +322,17 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         for i, e in enumerate(eps if isinstance(eps, list) else []):
             if isinstance(e, dict):
                 _port(p, f"sandbox.extra_endpoints[{i}].port", e.get("port"))
+
+    if "flow" in d:                                 # the Temporal backbone (docs/BUILD-VS-ADOPT.md section 7)
+        fl = _keys(p, "flow", d["flow"], {"enabled", "port"}, frozenset({"ui_port"}))
+        if fl and not isinstance(fl.get("enabled"), bool):
+            p.append("flow.enabled: true or false")
+        if fl:
+            _port(p, "flow.port", fl.get("port"))
+        if fl and "ui_port" in fl:
+            _port(p, "flow.ui_port", fl["ui_port"])
+        if fl and fl.get("enabled") is True and (d.get("actions") or {}).get("signer") != "actuator":
+            p.append("flow.enabled needs actions.signer: actuator")
 
     pa = _keys(p, "paths", d.get("paths"), {"skills", "rules", "playbooks"}, frozenset({"prompts"}))
     for k in ("skills", "rules", "playbooks", "prompts"):

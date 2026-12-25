@@ -15,7 +15,7 @@ COPY rules/ /opt/sre-core/rules/
 COPY evals/ /opt/sre-core/evals/
 COPY ansible_collections/ /opt/sre-core/ansible_collections/
 COPY dist/ /opt/sre-core/dist/
-COPY CONTRACT.md LICENSE README.md images.json /opt/sre-core/
+COPY CONTRACT.md LICENSE README.md images.json requirements-flow.txt /opt/sre-core/
 
 ENV PYTHONPATH=/opt/sre-core
 RUN python -c "import sre_core.pack, sre_core.cards, sre_core.actuator, sre_core.runner, sre_core.bridge.catalog; print('sre-core ok')"

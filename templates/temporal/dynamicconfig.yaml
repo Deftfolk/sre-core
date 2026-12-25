@@ -1,0 +1,5 @@
+# Temporal server dynamic config for the agent pod's Temporal backbone (sre-core; rendered when the pack enables
+# flow). Production values only: Temporal's development-only keys are deliberately absent.
+limit.maxIDLength:
+  - value: 255
+    constraints: {}

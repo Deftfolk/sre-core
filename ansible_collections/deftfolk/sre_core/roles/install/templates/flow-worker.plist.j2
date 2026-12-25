@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Managed by deftfolk.sre_core.install; do not edit. The flow worker (the Temporal Action workflow and its
+     activities): approved, signed actions only, once each. Replaces the sre-actuator job for packs with flow. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{{ sre_p.namespace.label_prefix }}sre-flow-worker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{ sre_flow_venv }}/bin/python</string><string>-m</string><string>sre_core.flow.worker</string>
+    <string>--pack</string><string>{{ sre_config_dir }}/sre-pack/pack.json</string>
+    <string>--secrets</string><string>{{ sre_secrets_dir }}</string>
+    <string>--state</string><string>{{ sre_state }}/actuator</string>
+    <string>--mode</string><string>{{ sre_actuator_mode }}</string>
+    <string>--bridge-container</string><string>{{ sre_p.install.pod }}-bridge</string>
+    <string>--bridge-script</string><string>{{ sre_image_core_dir }}/bin/sre-bridge</string>
+    <string>--chat-url</string><string>{{ sre_chat_host_url }}</string>
+    <string>--temporal</string><string>127.0.0.1:{{ sre_p.flow.port }}</string>
+    <string>--namespace</string><string>sre</string>
+    <string>--kill-switch</string><string>{{ sre_config_dir }}/disabled</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PYTHONPATH</key><string>{{ sre_core_dir }}</string>
+{% for k, v in (sre_extra_env | default({})).items() %}
+    <key>{{ k }}</key><string>{{ v }}</string>
+{% endfor %}
+    <key>PATH</key><string>{{ sre_flow_venv }}/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>{{ sre_state }}/flow-worker.log</string>
+  <key>StandardErrorPath</key><string>{{ sre_state }}/flow-worker.log</string>
+</dict>
+</plist>

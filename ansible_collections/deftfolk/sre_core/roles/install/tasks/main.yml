@@ -6,7 +6,9 @@
 #              tokens and ids.json come from chat setup (python -m sre_core.chatops via the product, or the D1 API)
 #   eval gate  refuses unless the last eval result matches this release's checksum (override: -e skip_eval=true)
 #   files      <state>/config: rendered HolmesGPT config, toolsets, rules, core skills + the pack's (no secrets)
-#   host jobs  launchd <label prefix>ops-observer and <label prefix>sre-actuator, reloaded only when their plist changed
+#   host jobs  launchd <label prefix>ops-observer and <label prefix>sre-actuator, reloaded only when their plist changed;
+#              with the pack's flow enabled, <label prefix>sre-flow-worker (the Temporal worker, from a venv pinned by
+#              requirements-flow.txt) replaces sre-actuator
 #   pod        <install.pod>, recreated only when its spec hash changes; its data volume is created once, never removed
 - name: Inputs are set
   ansible.builtin.assert:
@@ -34,6 +36,8 @@
     sre_chat_host_url: "{{ sre_p.integrations.chat.host_url | default(sre_p.integrations.chat.url) }}"
     sre_holmes_url: "https://default--holmesgpt--api.openshell.localhost:{{ sre_p.integrations.openshell.gateway_port | default(0) }}"
     sre_launch_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/Library/LaunchAgents"
+    sre_flow_on: "{{ (sre_p.flow | default({})).enabled | default(false) | bool }}"
+    sre_flow_venv: "{{ sre_p.namespace.state_root | expanduser }}/sre/flow-venv"
 
 - name: Directories (owner only)
   ansible.builtin.file:
@@ -48,7 +52,7 @@
     cmd: |
       set -eu
       umask 077
-      for f in holmes_api_key observer_token actions_hmac_key; do
+      for f in holmes_api_key observer_token actions_hmac_key temporal_db_password; do
         [ -s "{{ sre_secrets_dir }}/$f" ] || { python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "{{ sre_secrets_dir }}/$f"; echo "$f"; }
       done
   register: sre_generated
@@ -60,7 +64,7 @@
   ansible.builtin.set_fact:
     sre_sec: >-
       {%- set out = {} -%}
-      {%- for f in ['holmes_api_key', 'observer_token', 'actions_hmac_key', 'sre_chat_token', 'critical_webhook_url', 'slash_token', 'alertmanager_basic_b64'] -%}
+      {%- for f in ['holmes_api_key', 'observer_token', 'actions_hmac_key', 'sre_chat_token', 'critical_webhook_url', 'slash_token', 'alertmanager_basic_b64', 'temporal_db_password'] -%}
       {%-   set v = lookup('ansible.builtin.file', sre_secrets_dir ~ '/' ~ f, errors='ignore') -%}
       {%-   if v -%}{%- set _ = out.update({f: v | trim}) -%}{%- endif -%}
       {%- endfor -%}{{ out }}
@@ -128,19 +132,56 @@
   check_mode: false
 
 # ── host jobs ──
-- name: Observer and actuator launchd jobs (no secrets in the plists)
+- name: The flow worker's Python (3.11+, the interpreter that runs ansible-core) and its venv, pinned by hash
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      req="{{ sre_core_dir }}/requirements-flow.txt"
+      want="$(shasum -a 256 "$req" | cut -d' ' -f1)"
+      [ "$(cat "{{ sre_flow_venv }}/.requirements.sha256" 2>/dev/null || true)" = "$want" ] && exit 0
+      "{{ sre_flow_python }}" -c 'import sys; sys.exit(sys.version_info < (3, 11))' || {
+        echo "the flow worker needs Python 3.11+ ({{ sre_flow_python }} is older)" >&2; exit 3; }
+      rm -rf "{{ sre_flow_venv }}"
+      "{{ sre_flow_python }}" -m venv "{{ sre_flow_venv }}"
+      "{{ sre_flow_venv }}/bin/python" -m pip install -q --disable-pip-version-check --require-hashes -r "$req"
+      echo "$want" > "{{ sre_flow_venv }}/.requirements.sha256"; echo INSTALLED
+  register: sre_flow_env
+  changed_when: "'INSTALLED' in sre_flow_env.stdout"
+  when: sre_flow_on | bool and not ansible_check_mode
+
+- name: Host job names
+  ansible.builtin.set_fact:
+    sre_jobs:
+      observer: ops-observer
+      actuator: sre-actuator
+      flow-worker: sre-flow-worker
+
+- name: Observer and actuator (or flow worker) launchd jobs (no secrets in the plists)
   ansible.builtin.template:
     src: "{{ item }}.plist.j2"
-    dest: "{{ sre_launch_dir }}/{{ sre_p.namespace.label_prefix }}{{ 'ops-observer' if item == 'observer' else 'sre-actuator' }}.plist"
+    dest: "{{ sre_launch_dir }}/{{ sre_p.namespace.label_prefix }}{{ sre_jobs[item] }}.plist"
     mode: "0644"
-  loop: [observer, actuator]
+  loop: "{{ ['observer', 'flow-worker' if sre_flow_on | bool else 'actuator'] }}"
   register: sre_plists
+
+- name: The job the pack no longer uses is stopped and removed (actuator <-> flow worker)
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      label="{{ sre_p.namespace.label_prefix }}{{ sre_jobs['actuator' if sre_flow_on | bool else 'flow-worker'] }}"
+      plist="{{ sre_launch_dir }}/$label.plist"
+      [ -e "$plist" ] || launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || exit 0
+      launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+      rm -f "$plist"; echo REMOVED
+  register: sre_old_job
+  changed_when: "'REMOVED' in sre_old_job.stdout"
+  when: not ansible_check_mode
 
 - name: (Re)load a host job whose plist changed or that is not loaded
   ansible.builtin.shell:
     cmd: |
       set -eu
-      label="{{ sre_p.namespace.label_prefix }}{{ 'ops-observer' if item.item == 'observer' else 'sre-actuator' }}"
+      label="{{ sre_p.namespace.label_prefix }}{{ sre_jobs[item.item] }}"
       job="gui/$(id -u)/$label"
       if [ "{{ item.changed }}" = True ]; then
         launchctl bootout "$job" >/dev/null 2>&1 || true
