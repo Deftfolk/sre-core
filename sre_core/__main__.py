@@ -53,6 +53,7 @@ def main(argv: list[str] | None = None) -> int:
                          timeout=60)
 
             report += r.intake([q for q in queued if isinstance(q, dict)], post, ack)
+            r.page = post
             bridge = runner.LocalBridge(r, post)
         else:
             bridge = engine.Bridge(r.io, args.bridge_container, args.bridge_script)

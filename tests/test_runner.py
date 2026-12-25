@@ -204,10 +204,18 @@ def test_postconditions_audit_an_alert_that_did_not_resolve(tmp_path):
     r, _ = _runner(tmp_path, io)
     st = r.guard_state()
     st["watch"]["act-x"] = {"proposal": {"id": "act-x", "action": "restart_container", "trigger": {"fingerprint": fp}},
-                            "at": (io.t - dt.timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+                            "at": (io.t - dt.timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ"), "post_id": POST}
     r.save_guard_state(st)
-    assert r.postconditions(io.t) == ["act-x: postcondition-failed"]
-    assert json.loads((r.state_dir / "audit.jsonl").read_text().splitlines()[-1])["event"] == "postcondition-failed"
+    assert r.postconditions(io.t) == ["act-x: postcondition-failed",
+                                      "PAGE-PENDING act-x: the postcondition failure could not be posted; retrying"]
+    events = [json.loads(x)["event"] for x in (r.state_dir / "audit.jsonl").read_text().splitlines()]
+    assert events[-2:] == ["postcondition-failed", "failed"]
+    pages = []
+    r.page = lambda text, root: pages.append((text, root)) or "q" * 26           # the chat server is back
+    assert r.postconditions(io.t) == [] and r.guard_state()["pages"] == {}
+    (text, root), = pages
+    assert root == POST and text.startswith("@channel") and "act-x" in text and "nothing is retried" in text
+    assert r.postconditions(io.t) == [] and len(pages) == 1                      # paged once
 
 
 def test_from_files_builds_a_runner_from_the_pack_catalog_plugins_and_secrets(tmp_path):
@@ -276,6 +284,7 @@ def test_a_queued_holmes_request_becomes_an_actuator_signed_card_and_runs_once_w
     bridge = runner.LocalBridge(r, chat.post)
     out = r.cycle(bridge, chat)
     assert ran == [pid] and "executed" in out[0] and r.open_state() == {}
+    assert r.guard_state()["watch"][pid]["post_id"] == rec["post_id"]          # a failed postcondition pages there
     assert any("**executed**" in x["message"] and x["root_id"] == rec["post_id"] for x in chat.posts.values())
     assert r.cycle(bridge, chat) == [] and ran == [pid]                          # retired: never twice
 

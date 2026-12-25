@@ -103,6 +103,7 @@ class Runner:
     limits: guards.Limits = guards.Limits()
     extra: dict[str, Any] = field(default_factory=dict)
     kill_switches: tuple[Path, ...] = ()        # any of these files present: the agent is off and nothing runs
+    page: Any = None                            # page(text, root_post_id) -> post id: a critical post to approvers
 
     def __post_init__(self) -> None:
         self.signer = cards.Signer(self.pack["id"])
@@ -132,6 +133,7 @@ class Runner:
             raise engine.LedgerUnreadable(f"{self.guard_path}: not JSON") from exc
         st.setdefault("breakers", {})
         st.setdefault("watch", {})
+        st.setdefault("pages", {})
         return st
 
     def save_guard_state(self, st: dict[str, Any]) -> None:
@@ -206,24 +208,48 @@ class Runner:
         status, detail = self.registry.executors[kind](self.ctx(), p)
         if status == "executed" and (p.get("trigger") or {}).get("kind") == "alert":
             st = self.guard_state()
-            st["watch"][p["id"]] = {"proposal": p, "at": cards.stamp(self.io.now())}
+            card = (self.open_state().get(p["id"]) or {}).get("post_id", "")
+            st["watch"][p["id"]] = {"proposal": p, "at": cards.stamp(self.io.now()), "post_id": card}
             self.save_guard_state(st)
         return status, detail
 
     def postconditions(self, now: dt.datetime) -> list[str]:
+        """CONTRACT.md section 3.6: the alert resolves within the window, else the action is `failed`, approvers
+        are paged in the card's thread, and nothing is retried. A page that cannot be posted is kept and retried
+        every cycle until it is (the page, never the action)."""
         st = self.guard_state()
-        if not st["watch"]:
-            return []
-        try:
-            firing = self.firing()
-        except RuntimeError:
-            return []
         report = []
-        for pid, ok, w in guards.postconditions(st["watch"], firing, now, self.limits):
-            event = "postcondition-ok" if ok else "postcondition-failed"
-            engine.audit(self.state_dir, event, w.get("proposal") or {"id": pid},
-                         "the alert resolved" if ok else "the triggering alert is still firing; nothing is retried", at=now)
-            report.append(f"{pid}: {event}")
+        if st["watch"]:
+            try:
+                firing = self.firing()
+            except RuntimeError:
+                firing = None
+            for pid, ok, w in (guards.postconditions(st["watch"], firing, now, self.limits) if firing is not None else []):
+                p = w.get("proposal") or {"id": pid}
+                if ok:
+                    engine.audit(self.state_dir, "postcondition-ok", p, "the alert resolved", at=now)
+                    report.append(f"{pid}: postcondition-ok")
+                    continue
+                trig = p.get("trigger") or {}
+                why = (f"the triggering alert {trig.get('alertname') or ''} is still firing "
+                       f"{self.limits.postcondition_minutes} min after the action; nothing is retried")
+                engine.audit(self.state_dir, "postcondition-failed", p, why, at=now)
+                engine.audit(self.state_dir, "failed", p, f"postcondition failed: {why}", at=now)
+                st["pages"][pid] = {"root": w.get("post_id", ""), "text": (
+                    f"@channel :rotating_light: **Action failed its postcondition** (`{pid}`): "
+                    f"{self.cc.describe(p) if p.get('action') in self.cc.names else p.get('action')} ran, but {why}. "
+                    "Check the stack by hand.")}
+                report.append(f"{pid}: postcondition-failed")
+        for pid, pg in list(st["pages"].items()):
+            try:
+                ok = bool(self.page and self.page(pg["text"], pg.get("root", "")))
+            except Exception:  # noqa: BLE001 — retried next cycle
+                ok = False
+            if ok:
+                st["pages"].pop(pid)
+                engine.audit(self.state_dir, "paged", {"id": pid}, "postcondition failure posted to approvers", at=now)
+            else:
+                report.append(f"PAGE-PENDING {pid}: the postcondition failure could not be posted; retrying")
         self.save_guard_state(st)
         return report
 
