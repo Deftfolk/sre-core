@@ -33,8 +33,11 @@ build assumptions in `docs/REMEDIATION-ROADMAP.md`.
     (v2 refuses to start without it).
 - **Recommendation: adopt everywhere except governed execution.** Keep sre-core's actuator and chat approval. It's
   already built and tested, it's what differentiates sre-core from NeuBird, and nothing replaces it. Fix its
-  defects (R0), and add AAP as an optional executor backend for enterprises. Retire the custom code around it.
-  Temporal: not now (section 4).
+  defects (R0) and retire the custom code around it. Temporal: not now (section 4).
+- **No AAP.** sre-core already executes with plain `ansible-playbook` (free ansible-core). What AAP adds (approval,
+  RBAC, audit, a UI) duplicates the actuator and Mattermost approval, and it costs a subscription plus a RHEL VM.
+  Instead, **push guard and execution logic into built-in Ansible features rather than Python** (section 1a), so the
+  actuator shrinks to what Ansible can't do. AAP stays an option only for an enterprise that already runs it.
 
 ## 1. Verdict for each component
 
@@ -50,17 +53,39 @@ build assumptions in `docs/REMEDIATION-ROADMAP.md`.
 | Notifications to chat and paging | Bridge webhook posts, critical relay (`paging.py`) | **Adopt** | Alertmanager `mattermost_config` / `slack_config` / `msteams_config`; HolmesGPT Operator destinations; Mattermost message priority and acknowledgement (Entry and above) | None for one-way posts |
 | Interactive Q&A in chat | Bridge conversations + hand-rolled WebSocket (`conversations.py`, `websocket.py`, `slash.py`) | **Adopt** on Mattermost | The Mattermost Agents plugin with an `openaicompatible` service pointed at a shim in front of HolmesGPT's `/api/chat`, with the agent's tools turned off. On Team Edition this works in direct messages only; channels need Professional. No open-source HolmesGPT Slack bot exists (#2722). | A shim of ~150–300 lines (chat-completions in, `/api/chat` behind; kill switch, rate limit, one run at a time). Replaces ~750 lines. |
 | Approval in chat bound to identity | `actuator.py` approval check, signed cards | **Keep** (differentiator) | Nothing open source meets it. Mattermost buttons are unsigned to external URLs, leave no record on the server, and editing them out marks the card edited ✔. Agents tool approval accepts only the requester ✔. | Existing code (R0 fixes) |
-| Governed execution: catalog, guards, at most once, ledger | Actuator, runner, guards, executors | **Keep, and add AAP as a backend** | AAP for enterprises: approval nodes (a timeout fails, never approves ✔), RBAC/SSO, surveys, check mode, Vault OIDC | Existing code (R0 fixes) plus an AAP executor: launch a job template, read its result |
+| Governed execution: catalog, guards, at most once, ledger | Actuator, runner, guards, executors | **Keep the approval core; move the rest into Ansible** | ansible-core: `ansible-playbook --check --diff`, then apply (section 1a). AAP is not needed. | Approval check, rate limits, loop breaker, catalog ceiling, `started` ledger (R0 fixes) |
 | Policy at the target | Catalog + plugins | **Adopt** at the target | Kyverno `ValidatingPolicy` / native `ValidatingAdmissionPolicy` for Kubernetes; AAP OPA policies for hosts | Policies (config) |
 | Secrets | 0600 files | **Adopt** when on Kubernetes | OpenBao (MPL-2.0) + External Secrets Operator | None |
 | Eval gate | `evals.py`, `eval_runner.py` | **Keep for now** | HolmesGPT's harness needs a source checkout and an OpenAI/Azure judge. promptfoo could drive `/api/chat`. | Existing code. Revisit with a promptfoo port only if it removes code. |
 | Deploy | Ansible + launchd + Podman on macOS | **Adopt on Kubernetes**, keep the macOS path while products need it | HolmesGPT Helm chart, kube-prometheus-stack, LiteLLM/Presidio charts | Values files instead of roles |
 | Incident records, timeline, postmortems | GitHub issues (`incident.py`, `github.py`) | **Adopt on Mattermost Professional or higher**, else keep | Mattermost Playbooks: runs over REST, status updates, timeline, retrospectives. It has no inbound alert trigger or idempotency key. Grafana OnCall OSS and Dispatch are archived. | The fingerprint → run mapping (~250 lines) plus a Playbooks client (~80); HolmesGPT drafts the retrospective text |
 
+## 1a. Built-in Ansible instead of Python
+
+The action playbooks already run through `ansible-playbook`. These roadmap items become built-in Ansible features in
+the core's action playbooks, not new Python:
+
+| Need | Built-in Ansible |
+|---|---|
+| Dry-run with a diff on the card (R2.2, R0.8) | `--check --diff`; the diff is posted and its hash signed |
+| Alert still firing before acting | the `uri` module against the Alertmanager API, then `assert` |
+| Postcondition: alert resolved within 10 min (R0.4) | `uri` with `until` / `retries` / `delay`; failure fails the run |
+| Undo on failure (R1.2) | `block` / `rescue` in each action playbook |
+| Progressive rollout (R2.5) | `serial` plus `max_fail_percentage` |
+| Concurrency and blast-radius caps (R2.6) | `throttle`, `--limit`, the inventory |
+| Kubernetes actions (R2.3) | `kubernetes.core.k8s`, `k8s_scale`, `k8s_drain` with the actuator's scoped kubeconfig |
+| Secrets (R4.8) | `community.hashi_vault` lookup (works with OpenBao) |
+| Audit export (R2.7, partly) | callback plugins (JSON log, Splunk/Logstash) |
+
+**What stays in Python:** only what Ansible can't do safely:
+- reading and verifying the Mattermost approval (invariant 1);
+- the rate limits, loop breaker and catalog ceiling, which need the ledger across runs;
+- recording `started` before running the playbook exactly once.
+
 ## 2. The options
 
 1. **Adopt around the actuator (recommended).** Configure the off-the-shelf pieces in section 1, keep and fix the
-   actuator and chat approval, and add an AAP executor backend.
+   actuator's approval core, and move guard and execution logic into built-in Ansible features (section 1a). No AAP.
    - **Custom code shrinks:** the WebSocket client, the polling loop, budget accounting and redaction in the
      investigation path are retired, and much of the observer goes once products run on Kubernetes.
    - **What stays custom:** the one thing no tool provides.
@@ -146,9 +171,10 @@ from API posts). The exception is Shared Channels.
 - **R0 stays as is:** fixes to code we keep.
 - **R1 stays,** unless AUTO-NOTIFY is dropped (an open owner decision).
 - **R2:**
-  - R2.3 becomes "Kubernetes executors *or* AAP job templates".
-  - Add **R2.9: AAP executor backend.**
+  - R2.2, R2.3, R2.5 and R2.6 become built-in Ansible features in the action playbooks (section 1a), not Python.
   - R2.7 (hash-chained ledger) stays.
+- **R0:** R0.4 (postcondition) and the Alertmanager confirmation move into playbook tasks where possible.
+- **R1:** R1.2 (undo) becomes `block`/`rescue` in the action playbooks.
 - **R3 becomes configuration where possible:**
   - R3.1 becomes a webhook receiver plus Alertmanager grouping.
   - R3.4 and R3.5 become reviewed skills in `skill_repos`.
@@ -157,7 +183,7 @@ from API posts). The exception is Shared Channels.
 - **R4:**
   - R4.7 becomes Langfuse + LiteLLM budgets.
   - R4.8 becomes OpenBao + ESO.
-  - R4.6 becomes Kyverno / AAP OPA.
+  - R4.6 becomes Kyverno at the cluster; on hosts, a narrow inventory and sudoers.
   - R4.3 becomes the HolmesGPT Helm chart.
   - R4.1 (chat): on Mattermost, the Agents plugin plus a HolmesGPT shim. Slack and Teams stay custom until upstream
     ships an open-source bot.
