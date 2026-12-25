@@ -408,7 +408,9 @@ def test_restart_workload_without_a_deploy_lock_is_refused_when_the_catalog_load
 def test_the_plugin_gives_the_deploy_lock_and_the_pack_gives_the_openshell_cli(tmp_path):
     pack_dir, secrets = _pack_copy(tmp_path, catalog=RESTART, plugin=LOCK_PLUGIN)
     r = runner.from_files(pack_dir / "pack.json", secrets, tmp_path / "state", "execute", io=FakeIO())
-    assert r.extra["lock_program"] == "/opt/app/deploy_lock.py" and r.extra["openshell_cli"] == pack_dir / "openshell/os"
+    from sre_core import pack as packs                                   # state-root relative, as the observer reads it
+    assert r.extra["lock_program"] == "/opt/app/deploy_lock.py" and r.extra["openshell_cli"] == packs.openshell_cli(r.pack)
+    assert str(r.extra["openshell_cli"]).endswith("openshell/os") and pack_dir not in r.extra["openshell_cli"].parents
     io = FakeIO({"podman pod inspect": (0, "Running")})
     r.io = io
     p = {"id": "act-0123456789abcdef", "action": "restart_pod", "params": {"target": "app-pod"}}

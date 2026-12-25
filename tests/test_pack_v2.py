@@ -45,7 +45,7 @@ def _v2():
     (lambda d: d["integrations"]["alertmanager"].update(intake="push"), "intake"),
     (lambda d: d["integrations"]["chat"].update(kind="slack"), "chat.kind"),
     (lambda d: d["integrations"]["openshell"].update(mode="managed"), "openshell.mode"),
-    (lambda d: d["integrations"].pop("openshell"), "needs integrations.openshell.mode external"),
+    (lambda d: d["integrations"].pop("openshell"), "needs integrations.openshell.mode bundled or external"),
     (lambda d: d["holmes"].update(toolsets=["/etc/passwd"]), "relative to the pack"),
     (lambda d: d["holmes"].update(model_list="../secrets.yaml"), "relative to the pack"),
     (lambda d: d["routing"].update(skill_by_alert=[["(", "x"]]), "bad regex"),
@@ -147,3 +147,17 @@ def test_builtin_toolsets_render_into_holmes_config_but_not_into_an_eval(tmp_pat
     ev = yaml.safe_load(render.render(p, f.parent, eval_url="http://host.containers.internal:1")["holmes/config.yaml"])
     assert "grafana/loki" not in ev["toolsets"]
     assert render.gate_sha(p, f.parent) != before                    # the model gains tools: the eval must re-run
+
+
+def test_openshell_bundled_mode_and_the_cli_the_observer_and_actuator_share():
+    d = _v2()
+    d["integrations"]["openshell"] = {"mode": "bundled", "gateway_port": 19705}
+    assert pack.validate(d) == []
+    root = Path(d["namespace"]["state_root"]).expanduser()
+    assert pack.openshell_cli(d) == root / "sre" / "openshell" / "os"
+    d["integrations"]["openshell"]["cli"] = "openshell/os"
+    assert any("not with mode bundled" in x for x in pack.validate(d))
+    d["integrations"]["openshell"] = {"mode": "external", "gateway_port": 19705, "cli": "openshell/os"}
+    assert pack.validate(d) == [] and pack.openshell_cli(d) == root / "openshell/os"
+    d["integrations"]["openshell"] = {"mode": "bundled", "gateway_port": 19705, "host_gateway_ip": "999.1.1.1"}
+    assert any("host_gateway_ip" in x for x in pack.validate(d))

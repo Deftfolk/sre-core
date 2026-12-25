@@ -476,9 +476,9 @@ def runner_extra(p: Any, pack_dir: Path, secrets: Path, registry: ex.Registry, c
         if not b64:
             raise packs.PackError(f"integrations.alertmanager.auth is true but {f} is missing or empty")
         extra["alertmanager_headers"] = {"Authorization": f"Basic {b64}"}
-    cli = (p["integrations"].get("openshell") or {}).get("cli")
+    cli = packs.openshell_cli(p)                     # the same wrapper the observer uses (state-root relative)
     if cli and "openshell_cli" not in extra:
-        extra["openshell_cli"] = pack_dir / cli
+        extra["openshell_cli"] = cli
     if any(a["kind"] == "restart_workload" for a in catalog.actions.values()):
         missing = [k for k in ex.RESTART_WORKLOAD_SETTINGS if not extra.get(k)]
         if missing:

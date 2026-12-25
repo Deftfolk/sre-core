@@ -38,8 +38,8 @@ def configure(pack: Any, *, token_file: Path | None = None, expected_jobs: tuple
     STATE_ROOT = state_root or Path(ns["state_root"]).expanduser()
     TEXTFILE_DIR = STATE_ROOT / ob.get("textfile_dir", "observer/textfile")
     EXPECTED_JOBS = tuple(expected_jobs)
-    osh = (pack["integrations"].get("openshell") or {}) if isinstance(pack["integrations"], Mapping) else {}
-    OPENSHELL_CLI = (STATE_ROOT / osh["cli"]) if osh.get("cli") else None
+    from .. import pack as packs
+    OPENSHELL_CLI = packs.openshell_cli(pack, STATE_ROOT) if isinstance(pack["integrations"], Mapping) else None
     DEPLOY_HISTORY = (STATE_ROOT / ob["deploy_history"]) if ob.get("deploy_history") else None
     TEST_REPORT = (STATE_ROOT / ob["test_report"]) if ob.get("test_report") else None
     obs = pack["integrations"].get("observer") if isinstance(pack["integrations"], Mapping) else None

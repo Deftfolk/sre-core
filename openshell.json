@@ -1,0 +1,32 @@
+{
+  "_doc": "The OpenShell platform the core provisions for a pack with integrations.openshell.mode bundled (docs/BUILD-VS-ADOPT.md decision 10). One OpenShell release: bump the chart, images and CLI together after reading its release notes. Every artifact pinned by digest or sha256; the gateway, supervisor and sandbox images and the chart carry keyless cosign signatures from ai-openshell/openshell's release workflow.",
+  "version": "0.1.14",
+  "k3s_image": "docker.io/rancher/k3s@sha256:ada5ff2e138120efe877f76d514dedda65b304122112b982eab532732c028c89",
+  "k3s_version": "v1.33.13-k3s2",
+  "agent_sandbox": {
+    "version": "v1.0.3",
+    "manifest_url": "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.3/sandbox.yaml",
+    "manifest_sha256": "725fafdabe6aac202a89dc57f1cfe0e2e92f3164c8c2bd343fffca52f7039d96",
+    "controller_image": "registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.3@sha256:8c8f5814c16bd68631af0496a5fa4eb9bedce4d032de88b956130a041d9f438e"
+  },
+  "chart": {
+    "ref": "oci://quay.io/ai-openshell/charts/openshell",
+    "version": "0.1.14",
+    "digest": "sha256:a3d29262c9dc3bd4ebb642657ad67ceac1604463645437bbb40ad30c16692b8a"
+  },
+  "images": {
+    "gateway": "quay.io/ai-openshell/gateway@sha256:cfb6297d0d09857f8a1677a9c5bc264f49e0a8ed1c4bf01b0eb671aa74fd00d3",
+    "supervisor": "quay.io/ai-openshell/supervisor@sha256:bb353738f0204e8ca591e5835f572d639ac842e12b3ef89fe192e882c824490c",
+    "sandbox": "quay.io/ai-openshell/sandbox@sha256:a8eca740f677d1ca166bb9862a86f903e3f17eb02f83f11c427c78d9e4f9200d"
+  },
+  "cli": {
+    "url": "https://github.com/ai-openshell/openshell/releases/download/v0.1.14/{file}",
+    "files": {
+      "darwin-arm64": {"file": "openshell-aarch64-apple-darwin.tar.gz", "sha256": "e5dc6ef5f0548b00c24bd9d631ca327b4011140b64db2b1b277d1f3974583882"},
+      "linux-x86_64": {"file": "openshell-x86_64-unknown-linux-musl.tar.gz", "sha256": "227cdf8cc2f02441002e8a4d5a85292acc2ee2dc83446233e6f14f57f64dbfbb"},
+      "linux-aarch64": {"file": "openshell-aarch64-unknown-linux-musl.tar.gz", "sha256": "e6f350c18270e96a6eea9a1c921b2a76f4280f1ee399f7248118e21bd3b4a1f0"}
+    }
+  },
+  "gateway_node_port": 30670,
+  "host_gateway_ip": "192.168.127.254"
+}

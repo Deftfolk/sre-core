@@ -177,6 +177,16 @@ SECRET_KEYS = frozenset({"api_key", "app_key", "password", "bearer_token", "clie
 TOOLSET_ENV = re.compile(r"^\{\{ env\.(SRE_TOOLSET_[A-Z0-9_]{1,40}) \}\}$")
 
 
+def openshell_cli(pack: Any, state_root: Path | None = None) -> Path | None:
+    """The product's OpenShell CLI wrapper: the one the core installs (mode bundled: <state_root>/sre/openshell/os),
+    else the pack's integrations.openshell.cli (relative to the state root), else None."""
+    osh = (pack.get("integrations") or {}).get("openshell") or {}
+    root = state_root or Path(pack["namespace"]["state_root"]).expanduser()
+    if osh.get("mode") == "bundled":
+        return root / "sre" / "openshell" / "os"
+    return root / osh["cli"] if osh.get("cli") else None
+
+
 def toolset_env(holmes: Any) -> list[str]:
     """The environment variables a pack's built-in toolsets read their credentials from (sorted, unique)."""
     out: set[str] = set()
@@ -300,13 +310,20 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         if gh and not isinstance(gh.get("enabled"), bool):
             p.append("integrations.github.enabled: true or false")
     if it and "openshell" in it:
-        osh = _keys(p, "integrations.openshell", it["openshell"], {"mode"}, frozenset({"gateway_port", "cli"}))
+        osh = _keys(p, "integrations.openshell", it["openshell"], {"mode"},
+                    frozenset({"gateway_port", "cli", "host_gateway_ip"}))
         if osh and "cli" in osh:
             _rel(p, "integrations.openshell.cli", osh["cli"])
-        if osh and osh.get("mode") not in ("off", "external"):
-            p.append("integrations.openshell.mode: off or external (v2 uses a product's existing gateway)")
-        if osh and osh.get("mode") == "external":
+        if osh and osh.get("mode") not in ("off", "external", "bundled"):
+            p.append("integrations.openshell.mode: off, bundled (the core provisions this product's gateway) or "
+                     "external (a gateway the product already runs)")
+        if osh and osh.get("mode") in ("external", "bundled"):
             _port(p, "integrations.openshell.gateway_port", osh.get("gateway_port"))
+        if osh and osh.get("mode") == "bundled" and "cli" in osh:
+            p.append("integrations.openshell.cli: not with mode bundled (the core installs the pinned CLI)")
+        if osh and "host_gateway_ip" in osh and not (isinstance(osh["host_gateway_ip"], str) and re.fullmatch(
+                r"(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)", osh["host_gateway_ip"])):
+            p.append("integrations.openshell.host_gateway_ip: an IPv4 address (the host as sandboxes reach it)")
 
     hm = _keys(p, "holmes", d.get("holmes"), {"placement", "model", "toolsets", "model_list"},
                frozenset({"tool_prefix", "builtin_toolsets"}))
@@ -316,8 +333,8 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         p.append("holmes.tool_prefix: lowercase letters and digits (the <prefix>_ps, <prefix>_logs tool names)")
     if hm and hm.get("placement") not in ("pod", "sandbox"):
         p.append("holmes.placement: pod or sandbox")
-    if hm and hm.get("placement") == "sandbox" and (it or {}).get("openshell", {}).get("mode") != "external":
-        p.append("holmes.placement: sandbox needs integrations.openshell.mode external")
+    if hm and hm.get("placement") == "sandbox" and (it or {}).get("openshell", {}).get("mode") not in ("external", "bundled"):
+        p.append("holmes.placement: sandbox needs integrations.openshell.mode bundled or external")
     if hm and not (isinstance(hm.get("model"), str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,100}", hm["model"])):
         p.append("holmes.model: a model_list key")
     if hm:
