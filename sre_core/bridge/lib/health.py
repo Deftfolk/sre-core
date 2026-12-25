@@ -1,5 +1,5 @@
 """Health checks on the rolling [health] issue (slots marked before the run, capped, retried once)
-and the weekday #decisions digest (deterministic, no LLM)."""
+and the weekday decisions-channel digest (deterministic, no LLM)."""
 
 from __future__ import annotations
 
@@ -148,7 +148,7 @@ def digest_due(state: dict[str, Any], now: dt.datetime) -> bool:
 
 
 def build_digest(state: dict[str, Any], data_dir: Path, now: dt.datetime) -> str:
-    """The daily #decisions digest: deterministic (no LLM), links only, nothing a person must
+    """The daily decisions-channel digest: deterministic (no LLM), links only, nothing a person must
     parse twice. Firing incidents, approvals waiting, the latest health verdict, yesterday's work."""
     firing = sorted((r.get("alertname") or "?", r.get("issue")) for r in (state.get("alerts") or {}).values()
                     if r.get("status") == "firing")

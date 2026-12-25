@@ -38,7 +38,7 @@ Layout (bridgelib/, dependencies point one way, top to bottom; nothing imports t
         3. health checks at 08:45 and 16:50 ET on weekdays (slot marked before the run, at most
            HEALTH_ATTEMPTS runs per slot, counted against the daily cap) on the rolling issue
            "[health] YYYY-MM-DD"; older open [health] issues are closed.
-        4. the weekday #decisions digest (09:00 ET).
+        4. the weekday digest in the decisions channel.
       State is saved after every side effect. A state file that cannot be parsed is moved aside
       (<name>.corrupt-<ts>), logged and counted; actions.json fails closed instead.
   --health-check pre-open|post-close|auto: one health check now (takes bridge.lock).
@@ -290,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--loop", action="store_true", help="run forever (the pod's mode)")
     mode.add_argument("--health-check", choices=["pre-open", "post-close", "auto"])
     mode.add_argument("--actions-propose", action="store_const", const="propose", dest="actions",
-                      help="Step 8: sign + post a proposal to #decisions (JSON on stdin; the host runs it via podman exec)")
+                      help="Step 8: sign + post a proposal to the decisions channel (JSON on stdin; the host runs it via podman exec)")
     mode.add_argument("--actions-export", action="store_const", const="export", dest="actions",
                       help="Step 8: open posted proposals without an outcome, as JSON (for the host ops-actuator)")
     mode.add_argument("--actions-outcome", action="store_const", const="outcome", dest="actions",

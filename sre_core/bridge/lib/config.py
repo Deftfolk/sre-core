@@ -170,7 +170,7 @@ ALLOWED_IDS = (OWNER_IDS | OPERATOR_IDS) - VIEWER_IDS      # may ask agents; vie
 # ── Mattermost (every chat feature is off unless its variable is set) ─────────────
 MM_URL = os.environ.get("MATTERMOST_URL", _IT["chat"]["url"] if _V2 else "").rstrip("/")   # as the bridge reaches it
 MM_WEBHOOK = os.environ.get("MATTERMOST_WEBHOOK_URL", "")              # incoming webhook (ops channel)
-DIGEST = os.environ.get("CHATOPS_DIGEST", "1") != "0"                  # the weekday #decisions digest (off while I2 is on)
+DIGEST = os.environ.get("CHATOPS_DIGEST", "1") != "0"                  # the weekday decisions-channel digest (off while I2 is on)
 MM_SLASH_TOKEN = os.environ.get("MATTERMOST_SLASH_TOKEN", "")          # /holmes slash command token
 MM_BOT_TOKEN = os.environ.get("MATTERMOST_BOT_TOKEN", "")              # bot `holmes` (fallback poster)
 _CH = PACK["mattermost"]["channels"]
