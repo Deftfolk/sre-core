@@ -78,5 +78,21 @@ def test_the_core_imports_only_the_standard_library():
                 # optional, imported where used: PyYAML for YAML rule files in lint; PyJWT for the GitHub App token
                 # (only with integrations.github enabled; the HolmesGPT base image ships it)
                 optional = (top == "yaml" and f.name == "lint.py") or (top == "jwt" and f.name == "github.py")
-                assert top in stdlib or top == "sre_core" or optional, \
+                # the Temporal backbone, and only it (AGENTS.md; docs/BUILD-VS-ADOPT.md section 7)
+                flow = top == "temporalio" and (ROOT / "sre_core" / "flow") in f.parents
+                assert top in stdlib or top == "sre_core" or optional or flow, \
                     f"{f.relative_to(ROOT)} imports {n}"
+
+
+def test_nothing_outside_the_flow_package_imports_it():
+    """The approval check, signing, guards, catalog and pack must work without temporalio: no module outside
+    sre_core/flow/ imports the flow package or the SDK, so they load and pass their tests without either."""
+    import ast
+    for f in (ROOT / "sre_core").rglob("*.py"):
+        if (ROOT / "sre_core" / "flow") in f.parents:
+            continue
+        for node in ast.walk(ast.parse(f.read_text())):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                [("." * node.level) + (node.module or "")] if isinstance(node, ast.ImportFrom) else []
+            for n in names:
+                assert not n.startswith("temporalio") and "flow" not in n.split("."), f"{f.relative_to(ROOT)} imports {n}"

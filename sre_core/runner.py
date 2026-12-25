@@ -420,6 +420,39 @@ class LocalBridge:
         return True
 
 
+def chat(r: Runner, secrets: Path, chat_url: str):
+    """(mm, post): the actuator's own chat identity. mm reads posts and reactions for the approval check; post(text,
+    root, props) posts in the decisions channel and returns the post id ("" when nothing was posted)."""
+    tok = secrets / "actuator_chat_token"                               # written by chat setup (sre_core.chatops)
+    token = (tok if tok.is_file() else secrets / "chat_token").read_text().strip()
+    mm = engine.Mattermost(r.io, token, chat_url)
+    channel = r.cfg["decisions_channel_id"]
+
+    def post(text: str, root: str, props: dict) -> str:
+        try:
+            res = r.io.http("POST", f"{chat_url.rstrip('/')}/api/v4/posts", token,
+                            {"channel_id": channel, "root_id": root, "message": text, "props": props}) or {}
+        except Exception:  # noqa: BLE001 — "" means not posted; callers retry or report
+            return ""
+        return str(res.get("id") or "")
+    return mm, post
+
+
+def bridge_queue(r: Runner, container: str, script: str):
+    """(take, ack) over the bridge's proposal queue, through `podman exec` (sre_core.proposals)."""
+    def take() -> list[dict[str, Any]]:
+        out = r.io.run(["podman", "exec", container, "python", script, "--proposals-take"], timeout=60)
+        try:
+            queued = json.loads((out.stdout or "[]").strip().splitlines()[-1]) if out.returncode == 0 else []
+        except (ValueError, IndexError):
+            queued = []
+        return [q for q in queued if isinstance(q, dict)]
+
+    def ack(ids: list[str]) -> None:
+        r.io.run(["podman", "exec", container, "python", script, "--proposals-ack", *ids], timeout=60)
+    return take, ack
+
+
 def save(path: Path, data: dict[str, Any]) -> None:
     """Atomic, private JSON write."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

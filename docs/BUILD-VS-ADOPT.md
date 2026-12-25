@@ -236,6 +236,10 @@ from API posts). The exception is Shared Channels.
    - The approval check, signing, guards, catalog and pack code stay standard library only.
    - They must import and pass their tests without `temporalio` installed.
    - `AGENTS.md` records the scoped rule.
+   - Pinned with hashes in `requirements-flow.txt`. The worker runs on the host, like the launchd actuator, because
+     it holds the signing key and runs playbooks there. It runs in a virtual environment on the Python that
+     already runs ansible-core (3.11 or newer, ansible-core's own controller requirement), not on macOS's
+     `/usr/bin/python3`.
 4. **Temporal is self-hosted in the agent's Podman pod** (the pod sre-core's install role already deploys), following
    Temporal's small-deployment shape:
    - one `temporal` server container (all services in one process) plus one Postgres container;

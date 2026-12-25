@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -30,29 +29,11 @@ def main(argv: list[str] | None = None) -> int:
         if not got:
             print("another cycle is running", file=sys.stderr)
             return 0
-        tok = args.secrets / "actuator_chat_token"                      # written by chat setup (sre_core.chatops)
-        token = (tok if tok.is_file() else args.secrets / "chat_token").read_text().strip()
-        mm = engine.Mattermost(r.io, token, args.chat_url)
+        mm, post = runner.chat(r, args.secrets, args.chat_url)
         report: list[str] = []
         if r.pack["actions"]["signer"] == "actuator":
-            channel = r.cfg["decisions_channel_id"]
-
-            def post(text: str, root: str, props: dict) -> str:
-                res = r.io.http("POST", f"{args.chat_url.rstrip('/')}/api/v4/posts", token,
-                                {"channel_id": channel, "root_id": root, "message": text, "props": props}) or {}
-                return str(res.get("id") or "")
-
-            take = r.io.run(["podman", "exec", args.bridge_container, "python", args.bridge_script, "--proposals-take"],
-                            timeout=60)
-            try:
-                queued = json.loads((take.stdout or "[]").strip().splitlines()[-1]) if take.returncode == 0 else []
-            except (ValueError, IndexError):
-                queued = []
-            def ack(ids: list[str]) -> None:
-                r.io.run(["podman", "exec", args.bridge_container, "python", args.bridge_script, "--proposals-ack", *ids],
-                         timeout=60)
-
-            report += r.intake([q for q in queued if isinstance(q, dict)], post, ack)
+            take, ack = runner.bridge_queue(r, args.bridge_container, args.bridge_script)
+            report += r.intake(take(), post, ack)
             r.page = post
             bridge = runner.LocalBridge(r, post)
         else:
