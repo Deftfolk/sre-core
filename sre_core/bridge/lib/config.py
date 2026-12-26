@@ -89,6 +89,8 @@ METRICS_PORT = int(os.environ.get("OPS_METRICS_PORT", "9110"))     # inside the 
 
 
 ALERTMANAGER_BASIC_AUTH_FILE = os.environ.get("ALERTMANAGER_BASIC_AUTH_FILE", "")   # "user:password" (audit #11)
+ALERTMANAGER_BEARER_TOKEN_FILE = os.environ.get("ALERTMANAGER_BEARER_TOKEN_FILE", "")  # a service-account token
+ALERTMANAGER_ALERTNAME = os.environ.get("ALERTMANAGER_ALERTNAME", "").strip()  # optional: one alertname on a shared Alertmanager
 
 
 def alertmanager_basic_token() -> str | None:
@@ -102,6 +104,17 @@ def alertmanager_basic_token() -> str | None:
     if ":" not in cred:
         raise ValueError("ALERTMANAGER_BASIC_AUTH_FILE must hold user:password")
     return base64.b64encode(cred.encode()).decode()
+
+
+def alertmanager_auth() -> tuple[str | None, str]:
+    """(token, scheme) for one Alertmanager read. A bearer file is a cluster that checks a
+    service-account token. Otherwise the basic-auth file. Read on each call, never stored."""
+    if ALERTMANAGER_BEARER_TOKEN_FILE:
+        token = open(ALERTMANAGER_BEARER_TOKEN_FILE, encoding="utf-8").read().strip()
+        if not token:
+            raise ValueError("ALERTMANAGER_BEARER_TOKEN_FILE is empty")
+        return token, "Bearer"
+    return alertmanager_basic_token(), "Basic"
 
 
 def holmes_api_key() -> str:
@@ -128,7 +141,7 @@ MAX_RUNS_PER_TICK = int(os.environ.get("OPS_MAX_RUNS_PER_TICK", "2"))         # 
 MAX_GITHUB_STEPS_PER_TICK = 30                     # still-firing / resolve / reopen steps per tick
 INVESTIGATION_ATTEMPTS = 3                         # a failed run is retried, then left to a human
 RETRY_MINUTES = 10                                 # × attempt number
-REINVESTIGATE_COOLDOWN_HOURS = 6                   # a re-fire within this of the last run: no new run
+REINVESTIGATE_COOLDOWN_HOURS = float(os.environ.get("SRE_REINVESTIGATE_COOLDOWN_HOURS", "6"))
 HEALTH_ATTEMPTS = 2                                # runs per health slot (one retry after a failure)
 TIMEZONE = PACK["schedule"]["timezone"]                                       # the product's clock (pack)
 HEALTH_SLOTS = {k: tuple(v) for k, v in PACK["schedule"]["health_slots"].items()}   # TIMEZONE, weekdays

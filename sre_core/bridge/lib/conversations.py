@@ -276,6 +276,16 @@ class Conversations:
         uid, pid = str(reaction.get("user_id") or ""), str(reaction.get("post_id") or "")
         if not cfg.MM_ID.match(uid) or not cfg.MM_ID.match(pid) or uid == (self.me or {}).get("id"):
             return "ignored"
+        try:
+            paused = llm.pause_path(pid).is_file()
+        except ValueError:
+            paused = False
+        if paused:
+            from . import pause_card
+            # on_card_reaction re-reads one path. _api is (method, path) and TypeErrors if handed only the path.
+            return pause_card.on_card_reaction(
+                pid, str((self.me or {}).get("id") or ""),
+                lambda path: self._api("GET", path), self.reply)
         if emoji in approvals.PROPOSAL_EMOJI and self.actions is not None:
             post = self._api("GET", f"/posts/{pid}") or {}
             props = post.get("props") if isinstance(post.get("props"), dict) else {}

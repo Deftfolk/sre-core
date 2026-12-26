@@ -33,9 +33,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import config
+from . import kube
 from . import metrics as observer_metrics
 from . import openshell as openshell_ro
+from . import platform as platform_ro
 from . import podman as podman_ro
+from . import signals as signals_ro
 
 FIXTURE_NAME = __import__("re").compile(r"^[a-z0-9][a-z0-9_.-]{0,120}$")
 HISTORY_LINES = 40
@@ -58,6 +61,14 @@ def fixture(parts: list[str]) -> tuple[int, str] | None:
     return 200, podman_ro.redact(f.read_text())
 
 
+def _view():
+    """Podman on a host. Kubernetes when the pack names the namespaces it owns."""
+    if config.NAMESPACES:
+        from . import kube
+        return kube
+    return podman_ro
+
+
 def route(path: str, query: dict[str, list[str]]) -> tuple[int, str]:
     """Pure dispatch: (status, body). Raises nothing; podman_ro.UsageError becomes 400."""
     q = {k: v[0] for k, v in query.items() if v}
@@ -66,20 +77,33 @@ def route(path: str, query: dict[str, list[str]]) -> tuple[int, str]:
     if canned is not None:
         return canned
     try:
+        view = _view()
         if parts == ["v1", "ps"]:
-            return 200, podman_ro.cmd_ps()
+            return 200, view.cmd_ps()
         if parts == ["v1", "stats"]:
-            return 200, podman_ro.cmd_stats()
+            return 200, view.cmd_stats()
+        if parts == ["v1", "events"] and config.NAMESPACES:
+            return 200, kube.cmd_events()
         if len(parts) == 3 and parts[:2] == ["v1", "inspect"]:
-            return 200, podman_ro.cmd_inspect(parts[2])
+            return 200, view.cmd_inspect(parts[2])
         if len(parts) == 3 and parts[:2] == ["v1", "logs"]:
-            return 200, podman_ro.cmd_logs(parts[2], q.get("tail", "100"), q.get("since") or None)
+            return 200, view.cmd_logs(parts[2], q.get("tail", "100"), q.get("since") or None)
+        if parts == ["v1", "platform"] and config.PLATFORM:
+            return 200, platform_ro.cmd_platform()
         if parts == ["v1", "sandboxes"]:
-            return 200, openshell_ro.cmd_sandboxes()
+            return 200, (platform_ro.cmd_sandboxes() if config.PLATFORM else openshell_ro.cmd_sandboxes())
         if len(parts) == 3 and parts[:2] == ["v1", "sandbox-logs"]:
-            return 200, openshell_ro.cmd_logs(parts[2], q.get("tail", "100"), q.get("since") or None)
+            view_logs = platform_ro.cmd_logs if config.PLATFORM else openshell_ro.cmd_logs
+            return 200, view_logs(parts[2], q.get("tail", "100"), q.get("since") or None)
         if len(parts) == 3 and parts[:2] == ["v1", "sandbox-denials"]:
-            return 200, openshell_ro.cmd_denials(parts[2], q.get("since") or None)
+            view_denials = platform_ro.cmd_denials if config.PLATFORM else openshell_ro.cmd_denials
+            return 200, view_denials(parts[2], q.get("since") or None)
+        if parts == ["v1", "prometheus", "query"]:
+            return 200, signals_ro.prometheus_query(q.get("query", ""))
+        if parts == ["v1", "alertmanager", "alerts"]:
+            return 200, signals_ro.alertmanager_alerts()
+        if parts == ["v1", "alertmanager", "silences"]:
+            return 200, signals_ro.alertmanager_silences()
         if len(parts) == 2 and parts[0] == "v1" and parts[1] in config.COLLECTORS:
             import json as _json
             data = config.COLLECTORS[parts[1]]()
@@ -150,7 +174,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--expected-jobs", default="", help="comma list of launchd labels /metrics expects loaded")
     ap.add_argument("--fixtures", type=Path, help="serve /v1 from this directory (evals), never the live host")
     ap.add_argument("--port", type=int, help="listen here instead of the pack's port (only with --fixtures)")
+    ap.add_argument("--bind", default=os.environ.get("OBSERVER_BIND", "127.0.0.1"),
+                    help="listen address (0.0.0.0 inside a cluster; the bearer token still guards /v1)")
     args = ap.parse_args(argv)
+    if args.bind not in ("127.0.0.1", "0.0.0.0"):
+        ap.error("--bind must be 127.0.0.1 or 0.0.0.0")
     if args.port is not None and args.fixtures is None:
         ap.error("--port is only for --fixtures (the live observer listens on the pack's port)")
     config.configure(packs.load(args.pack), token_file=args.token_file, fixtures=args.fixtures,
@@ -162,8 +190,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"ops-observer: token file {config.TOKEN_FILE} missing or too short; refusing to start\n")
         return 1
     Handler.token = token
-    server = ThreadingHTTPServer(("127.0.0.1", config.PORT), Handler)
-    sys.stderr.write(f"ops-observer listening on 127.0.0.1:{config.PORT}\n")
+    server = ThreadingHTTPServer((args.bind, config.PORT), Handler)
+    sys.stderr.write(f"ops-observer listening on {args.bind}:{config.PORT}\n")
     server.serve_forever()
     return 0
 

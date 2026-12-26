@@ -36,12 +36,42 @@ _channel_ids: dict[str, str] = {}
 def _channel_id(name: str) -> str:
     """A channel's ID by name in the pack's team (the bridge bot's API), cached for the process."""
     if name not in _channel_ids:
-        team = cfg.PACK["mattermost"]["team"]
+        team = cfg.TEAM
         req = urllib.request.Request(f"{cfg.MM_URL}/api/v4/teams/name/{team}/channels/name/{name}",
                                      headers={"Authorization": f"Bearer {cfg.MM_BOT_TOKEN}"})
         with urllib.request.urlopen(req, timeout=20) as resp:
             _channel_ids[name] = str(json.loads(resp.read() or b"{}").get("id") or "")
     return _channel_ids[name]
+
+
+def journey_post(text: str, *, root_id: str = "", props: dict[str, str] | None = None,
+                 post: Callable[..., Any] | None = None) -> str:
+    """One bot post in the incident channel, in `root_id`'s thread when that id is set.
+
+    Returns the new post's id, or "" when chat is not configured or the post did not land. This is the
+    visible investigation (a progress line, then the findings under it). It is not an approval card:
+    the actuator posts that separately, top-level, and only a reaction on that card can approve."""
+    if not (cfg.MM_BOT_TOKEN and cfg.MM_URL and cfg.CRITICAL_CHANNEL):
+        return ""
+    try:
+        body: dict[str, Any] = {"channel_id": _channel_id(cfg.CRITICAL_CHANNEL), "message": text,
+                                "props": props or {}}
+        if root_id:
+            body["root_id"] = root_id
+        result = (post or _post_returning)(f"{cfg.MM_URL}/api/v4/posts", body, cfg.MM_BOT_TOKEN)
+    except urllib.error.HTTPError as exc:
+        common.log(f"mattermost journey post: HTTP {exc.code}")
+        return ""
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError) as exc:
+        common.log(f"mattermost journey post failed: {type(exc).__name__}")
+        return ""
+    if isinstance(result, dict):
+        return str(result.get("id") or "")
+    return ""
+
+
+def _post_returning(url: str, body: dict[str, Any], token: str | None = None) -> Any:
+    return common.http_json("POST", url, token, body)
 
 
 def bot_post(text: str, channel: str, post: Callable[..., int] | None = None, props: dict[str, str] | None = None,

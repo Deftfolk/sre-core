@@ -53,6 +53,27 @@ def _freeze(v: Any) -> Any:
     return v
 
 
+def _platform(problems: list[str], value: Any) -> None:
+    """The OpenShell platform the observer may read: sandbox namespaces, sandbox names, and the
+    deployments that must be ready (the gateway and the sandbox controller)."""
+    if not isinstance(value, dict):
+        problems.append("observer.platform: {namespaces, sandboxes, deployments}")
+        return
+    extra = set(value) - {"namespaces", "sandboxes", "deployments"}
+    if extra:
+        problems.append(f"observer.platform: unknown {', '.join(sorted(extra))}")
+    _names(problems, "observer.platform.namespaces", value.get("namespaces"))
+    _names(problems, "observer.platform.sandboxes", value.get("sandboxes"))
+    deps = value.get("deployments")
+    if not isinstance(deps, list) or not deps:
+        problems.append("observer.platform.deployments: a list of {namespace, name, role}")
+        return
+    for i, dep in enumerate(deps):
+        if not isinstance(dep, dict) or set(dep) != {"namespace", "name", "role"} or not all(
+                isinstance(dep.get(k), str) and _NAME.match(dep[k]) for k in ("namespace", "name", "role")):
+            problems.append(f"observer.platform.deployments[{i}]: namespace, name and role")
+
+
 def _names(problems: list[str], where: str, value: Any, min_len: int = 1) -> None:
     if not isinstance(value, list) or len(value) < min_len or not all(isinstance(x, str) and _NAME.match(x) for x in value):
         problems.append(f"{where}: a list of at least {min_len} names ([a-z0-9][a-z0-9_.-]*)")
@@ -142,9 +163,13 @@ def validate(data: Any) -> list[str]:
         p.append("paging.ack_prop: a Mattermost post prop name")
 
     ob = _keys(p, "observer", d.get("observer"), {"pods"},
-               frozenset({"redact", "deploy_history", "test_report", "textfile_dir"}) if v2 else frozenset())
+               frozenset({"redact", "deploy_history", "test_report", "textfile_dir", "namespaces", "platform"}) if v2 else frozenset())
     if ob:
         _names(p, "observer.pods", ob.get("pods"))
+        if v2 and "namespaces" in ob:
+            _names(p, "observer.namespaces", ob.get("namespaces"))
+        if v2 and "platform" in ob:
+            _platform(p, ob.get("platform"))
 
     if not v2:
         it = _keys(p, "integrations", d.get("integrations"), {"prometheus"})

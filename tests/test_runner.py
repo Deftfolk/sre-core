@@ -433,6 +433,10 @@ def test_alertmanager_auth_comes_from_the_secrets_directory_and_fails_closed(tmp
 
     r = runner.from_files(pack_dir / "pack.json", secrets, tmp_path / "state", "dry-run", io=AuthIO())
     assert r.firing() == [] and seen == [{"Authorization": "Basic dTpw"}]
+    (secrets / "alertmanager_bearer").write_text("sa-token\n")
+    seen.clear()
+    r = runner.from_files(pack_dir / "pack.json", secrets, tmp_path / "state", "dry-run", io=AuthIO())
+    assert r.firing() == [] and seen == [{"Authorization": "Bearer sa-token"}]
 
 
 # ── the proposal queue survives a crash (R0.3, #9) ──────────────────────────────────────────────────────────

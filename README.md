@@ -5,127 +5,113 @@
 [![python](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-**An agentic SRE that investigates on its own and changes your system only with a human's signed approval.**
+**An agentic SRE that investigates on its own and changes a system only after a human approves a signed card.**
 
-sre-core runs [HolmesGPT](https://github.com/robusta-dev/holmesgpt) in a locked-down sandbox to investigate every
-alert, posts its findings to chat, and proposes a fix from a catalog you control. Nothing runs until an approver
-reacts on a signed card, and then a separate, deterministic actuator runs it exactly once, through Ansible, and
-checks that the alert cleared.
+sre-core runs [HolmesGPT](https://github.com/robusta-dev/holmesgpt) as the only model. Holmes investigates a firing
+alert, or a question in chat, with read-only tools. When a skill says a catalogued action would fix it, Holmes
+calls `propose_<action>` once. That call only queues a file. A separate actuator signs the card, posts it with
+its own bot, re-reads the reaction from the chat server, and runs the catalogued action once.
 
 It is product-agnostic. A product becomes SRE-managed by writing a **pack**: its facts, its alert rules, its
-skills and its action catalog. Everything else (the agent, the approval loop, the guards, the monitoring, the
-eval gate, the deployment) comes from the core.
+skills and its action catalog. The core ships the agent loop, the approval check, the guards, the observer,
+and the executors. Secrets stay in the product's secrets directory. They never go in the core or in a pack.
 
-- **Investigates, never executes.** HolmesGPT gets read-only toolsets only, runs in an
-  [OpenShell](https://github.com/ai-openshell/openshell) sandbox with deny-by-default egress, and holds no write
-  credential, no container socket and no signing key.
-- **Approval you can trust.** An action runs only after an approver's reaction, by account ID, on the bot's own
-  unedited card whose text states the signed action. The approval is re-read from the chat server at execution
-  time. A deny wins. Each approval runs at most once.
-- **Your catalog is the ceiling.** The model can only propose actions and targets the product's catalog allows
-  for the firing alert. Host configuration can narrow that, never widen it.
-- **Guards on every action.** Rate limits, a loop breaker, Alertmanager confirmation, product gates, a kill switch
-  and a postcondition check, enforced in code.
-- **Durable.** Each proposal is a [Temporal](https://temporal.io) workflow: it survives restarts, and a request
-  replayed after a crash never starts a second action.
+- **Investigates, never executes.** Holmes gets read-only tools, runs in an
+  [OpenShell](https://github.com/ai-openshell/openshell) sandbox with deny-by-default egress, and holds no
+  write credential, no container socket and no signing key. A cluster MCP server, when a product adds one,
+  is for those reads. It is not how an action runs.
+- **Approval you can trust.** An action runs only after an approver's reaction, by account ID, on the
+  actuator bot's own unedited, top-level, non-webhook card whose text states the signed action. The actuator
+  re-reads that reaction from the chat server. A chat message, including one from Temporal, is never the
+  approval. A deny wins. Each approval runs at most once.
+- **Your catalog is the ceiling.** The model can only propose actions and targets the product's catalog
+  allows for the firing alert. Host configuration can narrow that, never widen it. The only level a catalog
+  may use is APPROVE.
+- **Guards on every action.** A kill switch, the catalog ceiling, rate limits (3 in 24 hours, and the same
+  action on the same target at most once in 6 hours), a loop breaker, Alertmanager confirmation, product
+  gates and a postcondition check. The alert must still be firing, under the same name and fingerprint, for
+  `confirm_minutes` (default 5). An approval before that is refused, not delayed. The ledger records
+  `started` before the executor runs.
+- **The ledger has to outlive the pod.** `audit.jsonl` and the open-card state are the memory of what
+  already started. Point the actuator's `--state` directory at durable storage. An empty directory forgets
+  the rate limits and can run an action again after a restart.
 - **Gated releases.** A change to anything the model reads must pass the product's eval before it can deploy.
   Every image is built on `main` and carries signed build provenance.
 
 ## Architecture
 
-An alert moves left to right: detected by the agent's own monitoring, investigated read-only, decided by a human
-in chat, and only then acted on by a separate, deterministic worker.
+An alert moves left to right: Alertmanager is the incident queue, Holmes investigates read-only, a human
+decides on a signed card, and the actuator runs one catalogued executor.
 
 ```mermaid
 flowchart LR
-    workloads[("<b>Product workloads</b><br/>containers, host jobs,<br/>sandboxes")]
+    workloads[("<b>Product workloads</b><br/>Deployments, sandboxes")]
 
     subgraph detect["1 · Detect"]
         direction TB
-        observer["<b>observer</b><br/>read-only host view"]
+        observer["<b>observer</b><br/>read-only"]
         prom["<b>Prometheus</b>"]
         am["<b>Alertmanager</b>"]
-        observer --> prom --> am
+        observer --> prom
+        am
     end
 
     subgraph investigate["2 · Investigate (read-only)"]
         direction TB
         bridge["<b>bridge</b>"]
-        holmes["<b>HolmesGPT</b><br/>in an OpenShell sandbox"]
+        holmes["<b>HolmesGPT</b><br/>OpenShell sandbox"]
         model(["model endpoint"])
         bridge -- "/api/chat" --> holmes --> model
     end
 
     subgraph decide["3 · Decide (human)"]
         direction TB
-        chat(["<b>Mattermost</b><br/>summary, thread, signed card"])
+        chat(["<b>chat server</b><br/>Mattermost API"])
         approver(("approver"))
-        approver -- "✅ on the card" --> chat
+        approver -- "reaction on the card" --> chat
     end
 
     subgraph act["4 · Act (governed)"]
         direction TB
-        worker["<b>flow worker</b><br/>guards, ledger, at most once"]
-        temporal["<b>Temporal</b>"]
-        worker <--> temporal
+        actuator["<b>actuator</b><br/>guards, ledger, one run"]
     end
 
     workloads -. "metrics, state" .-> observer
-    am -- "firing alert" --> bridge
-    holmes -. "PromQL, logs, state" .-> detect
-    bridge -- "findings" --> chat
-    bridge -- "queued proposal" --> worker
-    worker -- "card · approval re-read · outcome" --> chat
-    worker -- "ansible-playbook<br/>--check, then apply" --> workloads
+    prom -. "numbers" .-> observer
+    am -- "firing alert, polled" --> bridge
+    holmes -. "PromQL, alerts, cluster reads" .-> observer
+    bridge -- "queued proposal" --> actuator
+    actuator -- "card, re-read, outcome" --> chat
+    actuator -- "catalog executor" --> workloads
 
     classDef ro fill:#dafbe1,stroke:#1a7f37,color:#002d11
     classDef agent fill:#ddf4ff,stroke:#0969da,color:#0a3069
     classDef human fill:#fbefff,stroke:#8250df,color:#3e1f79
     classDef act fill:#fff1e5,stroke:#bc4c00,color:#3d1300
+    classDef ext fill:#f6f8fa,stroke:#57606a,color:#24292f
     class observer,prom,am ro
     class bridge,holmes agent
     class chat,approver human
     class model,workloads ext
-    classDef ext fill:#f6f8fa,stroke:#57606a,color:#24292f
-    class worker,temporal act
+    class actuator act
 ```
 
-Each piece runs in one of three places. Two products on one host get two units that share nothing but the host
-and the model endpoint.
+Prometheus evaluates rules and stores metrics. Alertmanager is the queue the bridge polls: fingerprint,
+`startsAt`, silence, inhibition. A PromQL tool does not replace it. A pack may use the platform's
+Prometheus and Alertmanager. The bundled Podman stack remains available for the single-host install.
 
-```mermaid
-flowchart TB
-    subgraph host["Product host · one SRE unit per product"]
-        direction LR
-        subgraph pod["Pod: product-sre · own network and volume"]
-            direction TB
-            p1["bridge"]
-            p2["Prometheus · Alertmanager<br/>(bundled, optional)"]
-            p3["Temporal · PostgreSQL · UI"]
-        end
-        subgraph svc["Host services · launchd"]
-            direction TB
-            s1["observer<br/>127.0.0.1, bearer token"]
-            s2["flow worker<br/>signing key, ledger"]
-        end
-        subgraph gw["OpenShell gateway"]
-            direction TB
-            g1["HolmesGPT sandbox<br/>workspace 'sre', deny-by-default egress"]
-        end
-    end
-```
+Holmes is the only model. The bridge is an HTTP client of Holmes (`sre_core/bridge/lib/llm.py` despite the
+name) plus the chat and proposal queue. The actuator is not a second model. `sre_core/flow/` is an optional
+Temporal workflow for packs that set `flow.enabled`; it does not replace the approval re-read.
 
-| Component | Runs as | Holds | Does |
-|---|---|---|---|
-| **bridge** | container in the pod | chat bot token, HolmesGPT API key | Polls Alertmanager, asks HolmesGPT to investigate, posts the summary and answers follow-ups in the thread, opens incident issues, validates and queues proposals. No signing key. |
-| **HolmesGPT** | OpenShell sandbox | the model key, as a placeholder the gateway fills | Investigates with read-only toolsets: Prometheus, the observer, and the built-ins the pack enables. Proposes through `propose_<action>` frontend tools. |
-| **observer** | launchd job on the host | its bearer token | Serves a redacted, read-only view of the product's containers, host jobs and sandboxes, plus metrics for Prometheus. No container mounts the Podman socket. |
-| **flow worker** | launchd job on the host | the signing key, the actuator's chat token, the ledger | Runs one Temporal Action workflow per proposal: signs and posts the card, re-checks the approval and every guard, executes once, reports the outcome, checks the postcondition. |
-| **Prometheus, Alertmanager** | containers in the pod | nothing secret | The agent's own monitoring, rendered from the core's and the pack's rules. Optional: a pack can point at existing ones. |
-| **Temporal** | containers in the pod | its PostgreSQL data | Durable state for Action workflows. Ports on 127.0.0.1 only. |
-
-Packs that don't enable `flow` run the earlier actuator instead: a launchd job every 60 seconds with the same
-checks, signing and executors.
+| Component | Holds | Does |
+|---|---|---|
+| **bridge** | chat bot token, Holmes URL | Polls Alertmanager, asks Holmes to investigate, posts the summary, answers questions in the configured channels, queues `propose_*` calls. No signing key. |
+| **HolmesGPT** | the model key, inside the sandbox | Read-only investigation. Skills route the alert. Cluster reads come from the observer and, when the product configures one, an MCP server. Proposes through `propose_<action>`. |
+| **observer** | its bearer token; a Kubernetes token when the pack names namespaces | GET only. Podman or Kubernetes views, sandbox readiness, platform readiness, `GET /v1/prometheus/query`, `GET /v1/alertmanager/alerts`, `GET /v1/alertmanager/silences`, policy denials. |
+| **actuator** | the signing key, its own chat token, the ledger, the executor credentials | One cycle: take a queued proposal, sign and post the card, re-read the reaction, run the guards, record `started`, execute once, post the outcome, check the postcondition. |
+| **Alertmanager** | the firing alerts | The incident queue. The bridge polls it. The actuator reads it again before executing. |
+| **Temporal** (`sre_core/flow/`) | its own database, when a pack enables it | Optional durable wait. Nothing outside `sre_core/flow/` imports `temporalio`. A workflow message is not an approval. |
 
 ## How an incident flows
 
@@ -134,35 +120,64 @@ sequenceDiagram
     autonumber
     participant AM as Alertmanager
     participant B as bridge
-    participant H as HolmesGPT (sandbox)
-    participant C as Mattermost
-    participant W as flow worker
+    participant H as HolmesGPT
+    participant C as chat server
+    participant W as actuator
     participant A as approver
     participant P as product
 
     AM->>B: firing alert (polled)
     B->>H: investigate (skill routed by alert)
-    Note over H: read-only tool calls:<br/>metrics, logs, state
-    H-->>B: findings + propose_restart_container(target)
-    Note over B: target fits the alert in the catalog,<br/>grounded in a tool result,<br/>one per investigation
-    B->>C: incident summary (points to the card)
-    W->>B: take queued proposal
-    Note over W: kill switch, catalog ceiling,<br/>loop breaker, rate limits
-    W->>C: signed action card
-    A->>C: ✅ on the card
-    W->>C: re-read the approval from the chat server
-    W->>AM: alert still firing?
-    Note over W: every guard again, product gates,<br/>ledger records "started"
-    W->>P: ansible-playbook --check, then apply
+    Note over H: read-only tools only
+    H-->>B: findings, and propose_* once if the skill says so
+    Note over B: catalog ceiling, one proposal
+    W->>B: take the queued proposal
+    W->>C: signed card from the actuator bot
+    A->>C: check mark, or x
+    W->>C: re-read the reaction from the chat server
+    Note over W: deny wins
+    W->>AM: still firing for confirm_minutes, same fingerprint
+    Note over W: kill switch, catalog, breaker, rate limits<br/>ledger records started
+    W->>P: the catalog kind, once
     W->>C: outcome in the card's thread
-    W->>AM: after the window: alert resolved?
+    W->>AM: after the window, did the alert resolve?
     alt still firing
         W->>C: page the approvers
     end
 ```
 
-The model can stop at any step: it can explain without proposing, or propose nothing at all. It can never run
-anything, and a proposal it makes is only a request until a human approves it.
+Holmes can explain and propose nothing. A proposal is a request until the actuator re-reads an approval.
+An `x` from an approver refuses the action. A model answer that stops at its output limit (`finish_reason:
+length` or `max_tokens`) before any proposal is a failed investigation and is retried, not stored as done.
+
+## What an approved action can run
+
+The catalog `kind` selects the executor.
+
+| Kind | What it does |
+|---|---|
+| `ansible_playbook` | The pack's playbook for that action. `--check` first, then apply. |
+| `kubernetes_rollout` | Roll one named Deployment. The namespace is the catalog target's `namespace`, otherwise `KUBE_ROLLOUT_NAMESPACE`. |
+| `openshell_start` | Start one stopped sandbox through the OpenShell gateway CLI. |
+| `holmes_resume` | Does not run. The chat client resumes Holmes after it re-reads the reaction. |
+
+`openshell_start` is the sandbox start. The Agent Sandbox controller creates the workload pod from the
+Sandbox object. The gateway creates the supervisor, the bootstrap secret, the network policy and the
+scheduling gate. Applying `spec.operatingMode` does neither. `sandbox start` runs only when the gateway
+phase is Stopped, Completed, or Error. A Ready sandbox is not restarted by start. Stop runs only when the
+phase is Ready.
+
+OpenShell 0.1.x cannot change a sandbox's main process. If that command is `sleep`, a new pod does not
+start Holmes. `templates/openshell/holmes-ensure.sh` checks health inside the sandbox and starts the
+server. If the listen port stays held after the server dies, it stops and starts that sandbox once, then
+starts the server again, at most once per 30 minutes.
+
+The gateway client-credentials token has no refresh token. `gateway login` then opens a browser and waits.
+`templates/openshell/sandbox-lifecycle.sh` uses the client secret instead, and only re-registers after a
+command the cached token cannot run.
+
+A gateway rollout restarts the gateway process and interrupts every sandbox on it, including Holmes. The
+catalog can name that action. It is not a routine restart.
 
 ## Autonomy levels
 
@@ -170,11 +185,11 @@ From [`CONTRACT.md`](CONTRACT.md), the contract every product carries unchanged:
 
 | Level | Meaning | Today |
 |---|---|---|
-| OBSERVE | investigate, explain, recommend | ✅ every alert and every question in chat |
+| OBSERVE | investigate, explain, recommend | every alert and every question in chat |
 | AUTO-READ | automatic, read-only actions | not in catalogs yet |
-| AUTO-NOTIFY | act without approval, post the outcome, undo on ❌ | not allowed yet: needs the R1 guards ([#22](https://github.com/Deftfolk/sre-core/issues/22)) |
-| APPROVE | a human approves each execution on a signed card | ✅ the only level a catalog may use (`guards.CEILING_LEVELS`) |
-| NEVER-AUTO | only a human runs it | ✅ anything outside the catalog: data, restores, secrets, schema changes |
+| AUTO-NOTIFY | act without approval, post the outcome, undo on a deny | not allowed yet: needs the R1 guards ([#22](https://github.com/Deftfolk/sre-core/issues/22)) |
+| APPROVE | a human approves each execution on a signed card | the only level a catalog may use (`guards.CEILING_LEVELS`) |
+| NEVER-AUTO | only a human runs it | anything outside the catalog: data, restores, secrets, schema changes, node cordon, policy edits, silences |
 
 ## A product pack
 
@@ -184,7 +199,7 @@ sre-pack/
 │                    people (owners, operators, approvers), observer scope,
 │                    integrations (Prometheus, Alertmanager, OpenShell, flow)
 ├── catalog.json     actions, their targets, the alerts that may trigger each, and the level
-├── playbooks/       one Ansible playbook per action
+├── playbooks/       one Ansible playbook per ansible_playbook action
 ├── rules/           the product's Prometheus alert rules
 ├── skills/          HolmesGPT runbooks, one per alert family
 ├── toolsets/        extra read-only toolsets
@@ -209,8 +224,27 @@ A catalog entry, from the reference pack:
 }
 ```
 
-The core turns each action into a `propose_restart_container` tool whose `target` is an enum of the targets the
+A gateway start names the sandbox and the alert that may trigger it. The namespace on a rollout target
+is the namespace the actuator patches:
+
+```json
+"resume_sandbox": {
+  "kind": "openshell_start",
+  "summary": "start one stopped sandbox through the gateway",
+  "targets": {
+    "demo": {
+      "level": "APPROVE",
+      "alerts": { "SandboxSuspended": {} }
+    }
+  }
+}
+```
+
+The core turns each action into a `propose_<action>` tool whose `target` is an enum of the targets the
 firing alert allows. See [`tests/fixtures/deftfolk-v2`](tests/fixtures/deftfolk-v2) for a complete pack.
+`skills/sandbox-remediation`, `skills/agent-sandbox` and `skills/openshell-platform` are the generic
+runbooks for a stopped sandbox, a sandbox that is up but failing, and the gateway versus the Agent
+Sandbox controller.
 
 ## Install
 
@@ -238,6 +272,11 @@ ansible-playbook ansible_collections/deftfolk/sre_core/playbooks/install.yml -e 
 Roll back by running `install.yml` with the previous digest. See [`docs/TOPOLOGY.md`](docs/TOPOLOGY.md) for the
 hardening every container gets (non-root, read-only root filesystem, no capabilities, resource limits).
 
+On Kubernetes the bridge, observer and actuator are separate deployments. They share a data volume. The
+actuator `--state` directory is on that volume, not an emptyDir. Holmes runs in OpenShell. The product's
+Prometheus and Alertmanager stay the platform's. A cluster MCP server is a separate deployment the sandbox
+policy allows Holmes to call; this image does not contain it.
+
 ## The eval gate
 
 Every change to what the model reads (prompts, skills, toolsets, rendered rules, eval cases, the catalog or the
@@ -256,12 +295,13 @@ model and the image.
 
 | Path | What it holds |
 |---|---|
-| `sre_core/bridge/` | the chat bridge; `prompting.py` decides what the model sees |
-| `sre_core/flow/` | the Temporal Action workflow and worker (the only code that imports `temporalio`) |
-| `sre_core/observer/` | the read-only host view |
-| `sre_core/actuator.py`, `runner.py`, `guards.py`, `cards.py`, `executors.py` | approval check, signing, guards, ledger, executors |
+| `sre_core/bridge/` | the chat bridge; `llm.py` is the Holmes HTTP client; `prompting.py` decides what the model sees |
+| `sre_core/flow/` | the optional Temporal Action workflow (the only code that imports `temporalio`) |
+| `sre_core/observer/` | the read-only view: Podman, Kubernetes, platform metrics, Prometheus and Alertmanager reads |
+| `sre_core/actuator.py`, `runner.py`, `guards.py`, `cards.py`, `executors.py`, `proposals.py` | approval check, signing, guards, ledger, executors, the proposal queue |
 | `sre_core/pack.py`, `render.py`, `evals.py` | pack schema and validation, rendering, the eval gate |
 | `skills/`, `rules/`, `evals/`, `templates/` | generic skills, alert rules, eval cases and rendered config every product gets |
+| `templates/openshell/` | gateway lifecycle and the Holmes ensure script |
 | `ansible_collections/deftfolk/sre_core/` | the install, test and down playbooks |
 | `image/` | the container image |
 
@@ -279,13 +319,19 @@ model and the image.
 
 ## Status
 
-**1.1.2.** In production for [Deftfolk](https://github.com/Deftfolk), its reference product, at the APPROVE
-level, proven end to end: alert, sandboxed investigation, signed card, approval, one Ansible action, postcondition.
+**Last release: 1.1.2**, in production for [Deftfolk](https://github.com/Deftfolk) at the APPROVE level.
+
+On current `main`, the actuator also rolls one named Deployment and starts one stopped OpenShell sandbox
+through the gateway. That start has been run end to end: alert, read-only investigation, signed card,
+approval re-read, one gateway start, sandbox Ready. A deny on a card stops the action and does not change
+the target. Holmes is brought back by `holmes-ensure.sh` when the sandbox command cannot.
 
 Not yet: separate requester and approver identities with a two-person rule
 ([#58](https://github.com/Deftfolk/sre-core/issues/58)), an adopter kit for new products
-([#60](https://github.com/Deftfolk/sre-core/issues/60)), automatic actions (AUTO-NOTIFY), and actions beyond
-restarts. See the [roadmap](https://github.com/Deftfolk/sre-core/issues/41).
+([#60](https://github.com/Deftfolk/sre-core/issues/60)), automatic actions (AUTO-NOTIFY), and a released
+image that contains this tree. A cluster MCP server is not part of this repository; if its image cannot be
+pulled, it can run only on a node that already has it. See the
+[roadmap](https://github.com/Deftfolk/sre-core/issues/41).
 
 ## Contributing
 

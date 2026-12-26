@@ -33,6 +33,10 @@ toolsets:
         description: One-shot CPU and memory (bytes used and limit) of the product's containers.
         command: >-
           curl -sS --fail-with-body --max-time 60 -H @@@OBSERVER_HEADER@@ @@OBSERVER_URL@@/v1/stats
+      - name: @@TOOL_PREFIX@@_events
+        description: Recent events for the product's workloads only (reason and message). Other projects are omitted. Read-only.
+        command: >-
+          curl -sS --fail-with-body --max-time 30 -H @@@OBSERVER_HEADER@@ @@OBSERVER_URL@@/v1/events
       - name: deploy_history
         description: The last 40 lines of the product's deploy history (what was deployed when).
         command: >-
@@ -52,8 +56,12 @@ toolsets:
       - command: >-
           curl -sf --max-time 10 -o /dev/null -H @@@OBSERVER_HEADER@@ @@OBSERVER_URL@@/v1/sandboxes
     tools:
+      - name: openshell_platform
+        description: The OpenShell gateway and the sandbox controller, each with desired and ready replicas. Read-only.
+        command: >-
+          curl -sS --fail-with-body --max-time 30 -H @@@OBSERVER_HEADER@@ @@OBSERVER_URL@@/v1/platform
       - name: openshell_sandboxes
-        description: Every sandbox with its phase (Ready / Starting / ...), restart count and last termination.
+        description: The pack's sandboxes only, with phase (Ready, Suspended, NotReady) and operating mode. Read-only.
         command: >-
           curl -sS --fail-with-body --max-time 30 -H @@@OBSERVER_HEADER@@ @@OBSERVER_URL@@/v1/sandboxes
       - name: openshell_sandbox_logs

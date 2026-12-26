@@ -470,7 +470,23 @@ def chat(r: Runner, secrets: Path, chat_url: str):
 
 
 def bridge_queue(r: Runner, container: str, script: str):
-    """(take, ack) over the bridge's proposal queue, through `podman exec` (sre_core.proposals)."""
+    """(take, ack) over the bridge's proposal queue.
+
+    PROPOSAL_QUEUE_DIR reads that directory directly (the bridge and the actuator share it, and the actuator
+    still has the only signing key). Otherwise the queue is taken through `podman exec`."""
+    local = os.environ.get("PROPOSAL_QUEUE_DIR", "").strip()
+    if local:
+        directory = Path(local)
+
+        def take_local() -> list[dict[str, Any]]:
+            from . import proposals
+            return proposals.take(directory)
+
+        def ack_local(ids: list[str]) -> None:
+            from . import proposals
+            proposals.ack(directory, ids)
+        return take_local, ack_local
+
     def take() -> list[dict[str, Any]]:
         out = r.io.run(["podman", "exec", container, "python", script, "--proposals-take"], timeout=60)
         try:
@@ -502,11 +518,16 @@ def runner_extra(p: Any, pack_dir: Path, secrets: Path, registry: ex.Registry, c
     extra: dict[str, Any] = {**registry.settings, **(given or {})}
     am = p["integrations"]["alertmanager"]
     if am.get("auth") and "alertmanager_headers" not in extra:
-        f = secrets / "alertmanager_basic_b64"
-        b64 = f.read_text().strip() if f.is_file() else ""
-        if not b64:
-            raise packs.PackError(f"integrations.alertmanager.auth is true but {f} is missing or empty")
-        extra["alertmanager_headers"] = {"Authorization": f"Basic {b64}"}
+        bearer_f = secrets / "alertmanager_bearer"
+        bearer = bearer_f.read_text().strip() if bearer_f.is_file() else ""
+        if bearer:
+            extra["alertmanager_headers"] = {"Authorization": f"Bearer {bearer}"}
+        else:
+            f = secrets / "alertmanager_basic_b64"
+            b64 = f.read_text().strip() if f.is_file() else ""
+            if not b64:
+                raise packs.PackError(f"integrations.alertmanager.auth is true but {f} is missing or empty")
+            extra["alertmanager_headers"] = {"Authorization": f"Basic {b64}"}
     cli = packs.openshell_cli(p)                     # the same wrapper the observer uses (state-root relative)
     if cli and "openshell_cli" not in extra:
         extra["openshell_cli"] = cli

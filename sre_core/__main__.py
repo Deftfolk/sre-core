@@ -15,8 +15,8 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--secrets", type=Path, required=True)
     a.add_argument("--state", type=Path, required=True)
     a.add_argument("--mode", choices=("dry-run", "execute"), default="dry-run")
-    a.add_argument("--bridge-container", required=True, help="the container the chat bridge runs in")
-    a.add_argument("--bridge-script", required=True, help="the bridge entry point inside it")
+    a.add_argument("--bridge-container", default="", help="the container the chat bridge runs in")
+    a.add_argument("--bridge-script", default="", help="the bridge entry point inside it")
     a.add_argument("--chat-url", required=True, help="the chat server as this host reaches it")
     a.add_argument("--kill-switch", type=Path, action="append",
                    help="a file whose presence switches the agent off (repeatable; default: <config>/disabled)")
@@ -32,6 +32,11 @@ def main(argv: list[str] | None = None) -> int:
         mm, post = runner.chat(r, args.secrets, args.chat_url)
         report: list[str] = []
         if r.pack["actions"]["signer"] == "actuator":
+            import os
+            if not os.environ.get("PROPOSAL_QUEUE_DIR") and not (args.bridge_container and args.bridge_script):
+                print("actuator signing needs --bridge-container and --bridge-script, or PROPOSAL_QUEUE_DIR",
+                      file=sys.stderr)
+                return 2
             take, ack = runner.bridge_queue(r, args.bridge_container, args.bridge_script)
             report += r.intake(take(), post, ack)
             r.page = post

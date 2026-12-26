@@ -8,6 +8,8 @@ proposal and posts the card itself (actuator-only signing). The model is told wh
 
 HolmesGPT 0.50 streams /api/chat as server-sent events and pauses on a frontend tool call
 (`approval_required` with `pending_frontend_tool_calls`); the bridge answers with `frontend_tool_results`.
+A write tool pauses the same way (`pending_approvals`). This module does not send `tool_decisions`. It returns
+the paused turn. The chat client posts the card and resumes `/api/chat` only after it re-reads the reaction.
 Standard library only.
 """
 
@@ -42,6 +44,10 @@ def frontend_tools(cat: Catalog) -> list[dict[str, Any]]:
     """One pause-mode tool per action with at least one alert-triggerable target."""
     tools = []
     for name, a in sorted(cat.actions.items()):
+        # An mcp block is approved on the tool HolmesGPT actually calls. A propose_* twin would queue
+        # a second executor for the same write.
+        if isinstance(a.get("mcp"), dict) and a["mcp"].get("tools"):
+            continue
         targets = sorted(t for t, s in a["targets"].items() if t != "*" and s.get("alerts"))
         if not targets:
             continue
@@ -137,16 +143,142 @@ def sse_events(lines: Iterable[Any]) -> Iterator[tuple[str, dict]]:
         yield event, payload if isinstance(payload, dict) else {}
 
 
+APPROVE_EMOJI = frozenset({"white_check_mark", "heavy_check_mark", "ballot_box_with_check"})
+DENY_EMOJI = "x"
+_LABEL_NAME = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
+
+
+def _label_snapshot(alert: dict[str, Any]) -> dict[str, str]:
+    raw = alert.get("labels") if isinstance(alert.get("labels"), dict) else {}
+    out: dict[str, str] = {}
+    for key, value in list(raw.items())[:32]:
+        if isinstance(key, str) and _LABEL_NAME.match(key):
+            out[key] = str(value)[:200]
+    return out
+
+
+def hold(cat: Catalog, alert: dict[str, Any], model: str, history: Any, approvals: list[dict],
+         stops: Iterable[tuple[Path, str]] = ()) -> dict[str, Any]:
+    """The paused turn the chat client stores. A call is catalogued only when its tool and object match an
+    action the firing alert allows. A kill switch clears every match, so the client can only deny."""
+    labels = _label_snapshot(alert)
+    calls = []
+    for item in approvals:
+        if not isinstance(item, dict):
+            continue
+        tool_call_id = str(item.get("tool_call_id") or "")
+        if not tool_call_id:
+            continue
+        params = item.get("params") if isinstance(item.get("params"), dict) else {}
+        tool = str(item.get("tool_name") or "")
+        matched = mcp_match(cat, tool, params)
+        action, target = matched if matched and cat.alert_allows(matched[0], matched[1], labels) else ("", "")
+        calls.append({"tool_call_id": tool_call_id, "tool_name": tool,
+                      "description": clean_text(item.get("description"), 500), "params": params,
+                      "action": action, "target": target})
+    why = next((reason for path, reason in stops if Path(path).exists()), "")
+    if why:
+        for call in calls:
+            call["action"] = ""
+            call["target"] = ""
+    return {"model": model, "conversation_history": history if isinstance(history, list) else [],
+            "calls": calls, "alert": {"fingerprint": str(alert.get("fingerprint") or ""), "labels": labels},
+            "refused": why}
+
+
+def card_text(calls: list[dict[str, Any]]) -> str:
+    """The exact words the card posts. The reaction check requires the re-read post to still be this text."""
+    lines = [":warning: **Action proposed:** HolmesGPT paused before a write. Nothing has run."]
+    for call in calls:
+        tool = call.get("tool_name") or "tool"
+        desc = call.get("description") or ""
+        if call.get("action") and call.get("target"):
+            lines.append(f"- `{call['action']}` on `{call['target']}` via `{tool}`: {desc}".rstrip())
+        else:
+            lines.append(f"- `{tool}` is outside the catalog and will not run. {desc}".rstrip())
+    lines.append("")
+    lines.append("**Approvers:** react :white_check_mark: to approve or :x: to deny. A deny wins.")
+    return "\n".join(lines)
+
+
+def _touched(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def card_verdict(post: dict[str, Any], reactions: Any, pause: dict[str, Any], approver_ids: Iterable[str],
+                 bot_id: str) -> str:
+    """approved | denied | pending | invalid, from the chat server's post and its reactions.
+
+    A deny from an approver wins. The websocket event is not an input: the caller passes what it just re-read.
+    """
+    message = str(pause.get("message") or "")
+    channel = str(pause.get("channel_id") or "")
+    prop = str(pause.get("prop") or "")
+    props = post.get("props") if isinstance(post.get("props"), dict) else {}
+    post_id = str(post.get("id") or "")
+    if (not message or not channel or not bot_id or not prop or post.get("user_id") != bot_id
+            or props.get(prop) != pause.get("prop_value") or str(props.get("from_webhook") or "").lower() == "true"
+            or str(post.get("message") or "") != message or post.get("channel_id") != channel or post.get("root_id")
+            or _touched(post.get("edit_at")) or _touched(post.get("delete_at"))):
+        return "invalid"
+    allowed = {str(uid) for uid in approver_ids}
+    mine = [r for r in reactions or [] if isinstance(r, dict) and not _touched(r.get("delete_at"))
+            and str(r.get("user_id") or "") in allowed and str(r.get("post_id") or post_id) == post_id]
+    if any(r.get("emoji_name") == DENY_EMOJI for r in mine):
+        return "denied"
+    if any(r.get("emoji_name") in APPROVE_EMOJI for r in mine):
+        return "approved"
+    return "pending"
+
+
+def approval_decisions(cat: Catalog, pause: dict[str, Any], approved: bool) -> list[dict[str, Any]]:
+    """tool_decisions for one paused turn. A check mark approves a call only when the tool and object still
+    match the catalog for the alert that was firing. Anything else is a deny."""
+    labels = (pause.get("alert") or {}).get("labels") if isinstance(pause.get("alert"), dict) else {}
+    if not isinstance(labels, dict):
+        labels = {}
+    decisions = []
+    for call in pause.get("calls") or []:
+        if not isinstance(call, dict) or not call.get("tool_call_id"):
+            continue
+        params = call.get("params") if isinstance(call.get("params"), dict) else {}
+        matched = mcp_match(cat, str(call.get("tool_name") or ""), params) if approved else None
+        ok = bool(approved and call.get("action") and call.get("target") and matched == (call["action"], call["target"])
+                  and cat.alert_allows(str(call["action"]), str(call["target"]), labels))
+        item: dict[str, Any] = {"tool_call_id": str(call["tool_call_id"]), "approved": ok}
+        if not ok:
+            item["feedback"] = "not in the catalog for this alert" if approved else "denied"
+        decisions.append(item)
+    return decisions
+
+
+def mcp_match(cat: Catalog, tool: str, params: Any) -> tuple[str, str] | None:
+    """(action, target) when this MCP write is one catalogued action. The tool must be named on the
+    action and the target's match text must appear in the arguments. Otherwise nothing is queued."""
+    blob = json.dumps(params, default=str) if params is not None else ""
+    for name, action in cat.actions.items():
+        mcp = action.get("mcp") or {}
+        if tool not in (mcp.get("tools") or []):
+            continue
+        for target, spec in (action.get("targets") or {}).items():
+            if target == "*" or not spec.get("alerts"):
+                continue
+            if str(mcp.get("match") or target) in blob:
+                return name, target
+    return None
+
+
 def investigate(prompt: str, alert: dict[str, Any], cat: Catalog, model: str,
                 send: Callable[[dict], Iterator[tuple[str, dict]]], queue: Callable[[dict], None],
                 stops: Iterable[tuple[Path, str]] = (), clean: Callable[[str], str] = str) -> dict[str, Any]:
     """One investigation with the catalog's propose_* tools. Result: outcome ok|ungrounded|error, answer, tools,
-    tools_ok, tool_names, seconds, proposals."""
+    tools_ok, tool_names, seconds, proposals, and pause when HolmesGPT stopped before a write."""
     tools = frontend_tools(cat)
     started = time.monotonic()
-    body: dict[str, Any] = {"ask": prompt, "model": model, "stream": True, "frontend_tools": tools}
+    body: dict[str, Any] = {"ask": prompt, "model": model, "stream": True, "frontend_tools": tools,
+                            "enable_tool_approval": True}
     names: list[str] = []
-    ok, made, answer = 0, [], None
+    ok, made, answer, held = 0, [], None, None
     try:
         for _ in range(MAX_ROUNDS + 1):
             paused = None
@@ -168,20 +300,35 @@ def investigate(prompt: str, alert: dict[str, Any], cat: Catalog, model: str,
             if paused is None:
                 break
             calls = [c for c in paused.get("pending_frontend_tool_calls") or [] if isinstance(c, dict)]
-            if paused.get("pending_approvals") or not calls:
+            approvals = [a for a in paused.get("pending_approvals") or [] if isinstance(a, dict)]
+            if approvals:
+                # A write is waiting. This turn does not send tool_decisions and does not queue the call.
+                held = hold(cat, alert, model, paused.get("conversation_history") or [], approvals, stops)
+                if not held["calls"]:
+                    raise ValueError("HolmesGPT paused for something other than a proposal")
+                names_ = ", ".join(c["tool_name"] for c in held["calls"] if c["tool_name"])
+                answer = (f"REFUSED: {held['refused']}. Nothing ran." if held["refused"] else
+                          f"HolmesGPT paused before a write ({names_}). Nothing has run.")
+                break
+            if not calls:
                 raise ValueError("HolmesGPT paused for something other than a proposal")
             results = [{"tool_call_id": str(c.get("tool_call_id") or ""), "tool_name": str(c.get("tool_name") or ""),
                         "result": decide(cat, alert, str(c.get("tool_name") or ""), c.get("arguments") or {}, ok, made,
                                          queue, stops)} for c in calls]
-            body = {"ask": "", "model": model, "stream": True, "frontend_tools": tools,
+            body = {"ask": "", "model": model, "stream": True, "frontend_tools": tools, "enable_tool_approval": True,
                     "conversation_history": paused.get("conversation_history") or [], "frontend_tool_results": results}
     except (OSError, TimeoutError, ValueError) as exc:
         return {"outcome": "error", "answer": f"_HolmesGPT failed ({getattr(exc, 'code', None) or type(exc).__name__})._",
                 "tools": len(names), "tools_ok": ok, "tool_names": sorted(set(names)),
                 "seconds": round(time.monotonic() - started), "proposals": made}
-    return {"outcome": "ok" if ok else "ungrounded", "answer": clean(answer or "") or "_(no answer)_",
+    answer = clean(answer or "") or "_(no answer)_"
+    # A tool can succeed and the model can still stop at its output limit before it proposes.
+    # That is not a finished investigation: the bridge would otherwise store it as done.
+    truncated = "finish_reason: length" in answer or "finish_reason: max_tokens" in answer
+    outcome = "error" if truncated and not made else ("ok" if ok else "ungrounded")
+    return {"outcome": outcome, "answer": answer,
             "tools": len(names), "tools_ok": ok, "tool_names": sorted(set(names)),
-            "seconds": round(time.monotonic() - started), "proposals": made}
+            "seconds": round(time.monotonic() - started), "proposals": made, "pause": held}
 
 
 # ── the queue between the bridge and the actuator (files in the bridge's state dir) ─────────────────────────

@@ -81,6 +81,14 @@ def test_the_sandbox_section_is_optional():
     assert copy.deepcopy(d) == d
 
 
+def test_observer_namespaces_name_the_kubernetes_workloads():
+    d = _v2()
+    d["observer"]["namespaces"] = ["app"]
+    assert pack.validate(d) == []
+    d["observer"]["namespaces"] = ["Bad_Name"]
+    assert any("observer.namespaces" in x for x in pack.validate(d))
+
+
 
 
 def test_flow_is_optional_and_validated():

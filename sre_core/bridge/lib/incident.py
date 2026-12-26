@@ -7,11 +7,12 @@ import datetime as dt
 import json
 import re
 from pathlib import Path
+from urllib.parse import quote
 from typing import Any, Callable
 
 from .. import prompting as pr
 
-from . import common, github, llm, paging, store, telemetry
+from . import common, github, llm, paging, pause_card, store, telemetry
 from . import config as cfg
 
 
@@ -73,8 +74,11 @@ def plan(alerts: list[dict[str, Any]], state: dict[str, Any], day: str,
 def fetch_alerts() -> list[dict[str, Any]]:
     """Every alert Alertmanager holds, suppressed ones included (status.state active|suppressed|
     unprocessed): a silenced or inhibited alert is still firing, so it is never mistaken for resolved."""
-    data = common.http_json("GET", f"{cfg.ALERTMANAGER}/api/v2/alerts?active=true&silenced=true&inhibited=true&unprocessed=true",
-                            cfg.alertmanager_basic_token(), auth_scheme="Basic")
+    token, scheme = cfg.alertmanager_auth()
+    url = f"{cfg.ALERTMANAGER}/api/v2/alerts?active=true&silenced=true&inhibited=true&unprocessed=true"
+    if cfg.ALERTMANAGER_ALERTNAME:
+        url += "&filter=" + quote(f'alertname="{cfg.ALERTMANAGER_ALERTNAME}"', safe="")
+    data = common.http_json("GET", url, token, auth_scheme=scheme)
     if not isinstance(data, list):
         raise ValueError("Alertmanager returned no alert list")
     return [a for a in data if isinstance(a, dict)]
@@ -164,7 +168,8 @@ def handoff(alert: dict[str, Any], number: int, owner: str, post=None) -> bool:
                      props={"handoff_owner": owner, "handoff_issue": str(number), "handoff_status": "open"})
 
 
-def notify_incident(alert: dict[str, Any], number: int, run: dict[str, Any], post=None) -> bool:
+def notify_incident(alert: dict[str, Any], number: int, run: dict[str, Any], post=None,
+                    root_id: str = "") -> bool:
     labels = alert.get("labels") or {}
     name = re.sub(r"[^A-Za-z0-9_.:-]", "", str(labels.get("alertname", "alert")))[:80]
     grounded = "" if run.get("tools", 1) else " _(no tool calls: not grounded, check by hand)_"
@@ -181,7 +186,13 @@ def notify_incident(alert: dict[str, Any], number: int, run: dict[str, Any], pos
                  f"`{common.chat_safe(str(q.get('target')), 60)}`). Approve or deny it on the :warning: "
                  f"**Action proposed** card the actuator posts in ~{cfg.DECISIONS_CHANNEL}. Reactions on this post "
                  "do nothing.")
-    return paging.chat_post(text, post=post, props=paging.bridge_props("incident", run))
+    elif (run.get("pause_settled") or {}).get("state") == "posted":
+        text += (f"\n\n:warning: **HolmesGPT paused before a write.** Approve or deny the top-level card in "
+                 f"~{cfg.DECISIONS_CHANNEL}. Reactions on this post do nothing.")
+    props = paging.bridge_props("incident", run)
+    if root_id:
+        return bool(paging.journey_post(text, root_id=root_id, props=props, post=post))
+    return paging.chat_post(text, post=post, props=props)
 
 
 def investigation_queue(state: dict[str, Any], present: dict[str, dict[str, Any]], now: dt.datetime) -> list[str]:
@@ -305,13 +316,33 @@ def incidents(gh: github.GitHub, *, dry_run: bool, state_path: Path, fetch=fetch
         state["investigations"][day] = used + 1
         save()
         common.log(f"investigate {fp} {alert['labels'].get('alertname')} (attempt {inv['attempts']})")
+        labels = alert.get("labels") or {}
+        opened = paging.journey_post(
+            f":hourglass_flowing_sand: **Investigating** `{common.chat_safe(labels.get('alertname'), 80)}` "
+            f"({common.chat_safe(labels.get('severity') or 'warning', 20)}). Reading workload state, logs and "
+            f"metrics. Nothing is changed. A catalogued write, if HolmesGPT asks for one, is posted for approval in "
+            f"~{cfg.DECISIONS_CHANNEL}.")
+        if opened:
+            inv["journey_post_id"] = opened
+            save()
         prompt = pr.incident_prompt(alert)
         taken.append(("investigate", fp))
         run = llm.run_holmes_proposing(prompt, alert) if holmes is llm.run_holmes and cfg.proposals_on() else holmes(prompt)
+        if run.get("pause"):
+            try:
+                settled = pause_card.settle(run["pause"])
+            except (OSError, TimeoutError, ValueError) as exc:
+                common.log(f"holmes pause was not posted: {type(exc).__name__}")
+                settled = {"state": "error", "detail": type(exc).__name__}
+            run["pause_settled"] = settled
+            if settled.get("state") == "refused" and settled.get("answer"):
+                run["result"] = settled["answer"]
         runs += 1
         telemetry.METRICS.investigation("incident", run)
         run["record_path"] = store.record_rel(store.record("incident", f"{alert['labels'].get('alertname')}-{fp}", prompt, run))
         if run.get("error"):
+            paging.journey_post(f"The investigation did not finish ({common.chat_safe(run.get('result', ''), 500)}).",
+                                root_id=str(inv.get("journey_post_id") or ""))
             if inv["attempts"] >= cfg.INVESTIGATION_ATTEMPTS:
                 inv["state"] = "failed"
                 save()
@@ -325,7 +356,7 @@ def incidents(gh: github.GitHub, *, dry_run: bool, state_path: Path, fetch=fetch
         gh.comment(rec["issue"], run["result"] + pr.footer(run))
         inv.update(state="done", done_at=stamp)
         save()
-        notify_incident(alert, rec["issue"], run)
+        notify_incident(alert, rec["issue"], run, root_id=str(inv.get("journey_post_id") or ""))
         if not rec.get("handed_off"):
             if handoff(alert, rec["issue"], rec.get("owner") or incident_owner(alert.get("labels") or {})):
                 rec["handed_off"] = True

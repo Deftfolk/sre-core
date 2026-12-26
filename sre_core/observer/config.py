@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 PODS: frozenset[str] = frozenset()
+NAMESPACES: tuple[str, ...] = ()          # set: read those Kubernetes namespaces instead of the local Podman host
 LABEL_PREFIX = ""
 METRIC_PREFIX = "sre"
 STATE_ROOT = Path.home() / ".sre"
@@ -23,16 +24,24 @@ SELF_LABEL = ""
 EXTRA_REDACTIONS: list[tuple[re.Pattern, str]] = []
 FIXTURES: Path | None = None
 COLLECTORS: dict = {}                  # product plugins' read-only views, served at /v1/<name>
+PLATFORM: dict | None = None           # OpenShell platform the pack named (sandboxes, gateway, controller)
 PRODUCT_METRICS: dict = {}             # product plugins' gauges, exported on /metrics
 
 
 def configure(pack: Any, *, token_file: Path | None = None, expected_jobs: tuple[str, ...] = (),
               fixtures: Path | None = None, state_root: Path | None = None, pack_dir: Path | None = None) -> None:
     """Read every product fact the observer needs from a v2 pack."""
-    global PODS, LABEL_PREFIX, METRIC_PREFIX, STATE_ROOT, TEXTFILE_DIR, EXPECTED_JOBS, OPENSHELL_CLI
-    global DEPLOY_HISTORY, TEST_REPORT, PORT, TOKEN_FILE, SELF_LABEL, EXTRA_REDACTIONS, FIXTURES
+    global PODS, NAMESPACES, LABEL_PREFIX, METRIC_PREFIX, STATE_ROOT, TEXTFILE_DIR, EXPECTED_JOBS, OPENSHELL_CLI
+    global DEPLOY_HISTORY, TEST_REPORT, PORT, TOKEN_FILE, SELF_LABEL, EXTRA_REDACTIONS, FIXTURES, PLATFORM
     ns, ob = pack["namespace"], pack["observer"]
     PODS = frozenset(ob["pods"])
+    NAMESPACES = tuple(ob.get("namespaces") or ())
+    plat = ob.get("platform") if isinstance(ob.get("platform"), Mapping) else None
+    PLATFORM = None if not plat else {
+        "namespaces": tuple(plat["namespaces"]),
+        "sandboxes": frozenset(plat["sandboxes"]),
+        "deployments": tuple(plat["deployments"]),
+    }
     LABEL_PREFIX = ns["label_prefix"]
     METRIC_PREFIX = ns.get("metric_prefix", "sre")
     STATE_ROOT = state_root or Path(ns["state_root"]).expanduser()

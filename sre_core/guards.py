@@ -215,9 +215,18 @@ def parse_catalog(data: Any, kinds: set[str] | frozenset[str] | None, path: str 
         if not isinstance(a, dict):
             p.append(f"{where}: an object")
             continue
-        extra = set(a) - {"kind", "targets", "summary", "undo", "emoji", "gates"}
+        extra = set(a) - {"kind", "targets", "summary", "undo", "emoji", "gates", "mcp"}
         if extra:
             p.append(f"{where}: unknown {', '.join(sorted(extra))}")
+        if "mcp" in a:
+            mcp = a.get("mcp")
+            tools = mcp.get("tools") if isinstance(mcp, dict) else None
+            match = mcp.get("match") if isinstance(mcp, dict) else None
+            tool_ok = isinstance(tools, list) and tools and all(
+                isinstance(t, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,60}", t) for t in tools)
+            if not isinstance(mcp, dict) or set(mcp) - {"tools", "match"} or not tool_ok or not (
+                    isinstance(match, str) and _TARGET.match(match)):
+                p.append(f"{where}.mcp: {{tools: [tool names], match: target}}")
         if kinds is not None and a.get("kind") not in kinds:
             p.append(f"{where}.kind: {a.get('kind')!r} is not an executor this actuator has ({', '.join(sorted(kinds))})")
         if not (isinstance(a.get("gates", []), list) and all(isinstance(g, str) and _ACTION.match(g) for g in a.get("gates", []))):
@@ -235,11 +244,13 @@ def parse_catalog(data: Any, kinds: set[str] | frozenset[str] | None, path: str 
             if not isinstance(spec, dict):
                 p.append(f"{tw}: an object")
                 continue
-            extra = set(spec) - {"level", "alerts", "candidate", "note", "container"}
+            extra = set(spec) - {"level", "alerts", "candidate", "note", "container", "namespace"}
             if extra:
                 p.append(f"{tw}: unknown {', '.join(sorted(extra))}")
             if "container" in spec and not (isinstance(spec["container"], str) and _TARGET.match(spec["container"])):
                 p.append(f"{tw}.container: the container, pod or job label this target maps to")
+            if "namespace" in spec and not (isinstance(spec["namespace"], str) and _TARGET.match(spec["namespace"])):
+                p.append(f"{tw}.namespace: the namespace this target is rolled out in")
             if spec.get("level") not in LEVELS:
                 p.append(f"{tw}.level: one of {', '.join(LEVELS)}")
             elif spec["level"] not in CEILING_LEVELS:

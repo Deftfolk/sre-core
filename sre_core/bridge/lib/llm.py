@@ -1,9 +1,9 @@
-"""One investigate-only HolmesGPT run on the pod's server: the explicit model, the real 0.50
-response shape (tool_calls[].result.status, LLM turns from the conversation history), grounding."""
+"""HolmesGPT over /api/chat: one investigation, and the resume of a write it paused."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import urllib.error
@@ -148,5 +148,66 @@ def run_holmes_proposing(prompt: str, alert: dict[str, Any]) -> dict[str, Any]:
     error = out["outcome"] == "error"
     return {"result": out["answer"], "steps": 0, "seconds": round(time.monotonic() - started), "model": model,
             "ok": out["tools_ok"] > 0, "tools": out["tools"], "tools_ok": out["tools_ok"], "proposals": out["proposals"],
-            **({"error": True} if error else {})}
+            "pause": out.get("pause"), **({"error": True} if error else {})}
+
+
+def resume(history: list, model: str, decisions: list[dict[str, Any]]) -> str:
+    """Continue a paused /api/chat turn. `decisions` is HolmesGPT's tool_decisions.
+
+    enable_tool_approval must travel with the decisions: the server drops them when the request leaves it false.
+    """
+    body = {"ask": "", "model": model, "stream": True, "enable_tool_approval": True,
+            "conversation_history": history, "tool_decisions": decisions}
+    req = urllib.request.Request(f"{cfg.HOLMES_URL}/api/chat", method="POST", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "Accept": "text/event-stream",
+                                          "X-API-Key": cfg.holmes_api_key()})
+    answer = ""
+    with urllib.request.urlopen(req, timeout=cfg.HOLMES_TIMEOUT) as resp:
+        from ... import proposals
+        for event, data in proposals.sse_events(resp):
+            if event == "ai_answer_end":
+                answer = str(data.get("analysis") or "")
+            elif event == "error":
+                raise ValueError(str(data.get("msg") or data.get("description") or "stream error")[:200])
+    return answer or "_(no answer)_"
+
+
+def pause_path(post_id: str) -> Path:
+    if not cfg.MM_ID.match(post_id):
+        raise ValueError("pause post id")
+    return cfg.DATA_DIR / "holmes-pauses" / f"{post_id}.json"
+
+
+def save_pause(post_id: str, pause: dict[str, Any]) -> None:
+    common.write_private(pause_path(post_id), json.dumps(pause, sort_keys=True))
+
+
+def load_pause(post_id: str) -> dict[str, Any] | None:
+    try:
+        data = json.loads(pause_path(post_id).read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def claim_pause(post_id: str) -> dict[str, Any] | None:
+    """Mark a pending pause started, once. A second caller gets None, including one that raced the first."""
+    data = load_pause(post_id)
+    if not data or data.get("state") != "pending":
+        return None
+    token = os.urandom(8).hex()
+    data["state"] = "started"
+    data["claim"] = token
+    save_pause(post_id, data)
+    again = load_pause(post_id)
+    if not again or again.get("claim") != token:
+        return None
+    return again
+
+
+def finish_pause(post_id: str, state: str, detail: str) -> None:
+    data = load_pause(post_id) or {"state": state}
+    data["state"] = state
+    data["detail"] = str(detail)[:500]
+    save_pause(post_id, data)
 

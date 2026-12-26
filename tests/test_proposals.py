@@ -35,6 +35,16 @@ def test_only_alert_triggerable_targets_become_tools(cat):
     assert tools[0]["parameters"]["additionalProperties"] is False
 
 
+def test_an_mcp_action_is_not_also_a_propose_tool():
+    cat = guards.Catalog({"resume_sandbox": {
+        "kind": "holmes_resume",
+        "mcp": {"tools": ["resources_create_or_update"], "match": "demo-agent"},
+        "targets": {"demo-agent": {"level": "APPROVE", "alerts": {"SandboxSuspended": {}}}}},
+        "restart_container": {"kind": "ansible_playbook", "targets": {
+            "searxng": {"level": "APPROVE", "alerts": {"SearxngDown": {}}}}}})
+    assert [t["name"] for t in proposals.frontend_tools(cat)] == ["propose_restart_container"]
+
+
 def test_a_call_outside_the_schema_or_the_catalog_is_refused(cat):
     for name, args, why in (("restart_container", ARGS, "not a proposal tool"), ("propose_rm_rf", ARGS, "not a proposal tool"),
                             ("propose_restart_container", {**ARGS, "cmd": "x"}, "exactly target"),
@@ -82,6 +92,14 @@ def test_investigate_pauses_on_a_proposal_answers_it_and_resumes(cat):
     assert out["outcome"] == "ok" and out["proposals"][0]["status"] == "queued" and len(q) == 1
     assert rounds[1]["frontend_tool_results"][0]["result"].startswith("QUEUED") and rounds[1]["ask"] == ""
     assert out["tool_names"] == ["deftfolk_ps"]
+
+
+def test_a_length_cutoff_without_a_proposal_is_not_a_finished_investigation(cat):
+    def cutoff(body):
+        yield "tool_calling_result", {"tool_name": "resources_get", "result": {"status": "success"}}
+        yield "ai_answer_end", {"analysis": "The model ended its turn without an answer (finish_reason: length)."}
+    out = proposals.investigate("x", ALERT, cat, "m", cutoff, lambda r: None)
+    assert out["outcome"] == "error" and out["tools_ok"] == 1 and out["proposals"] == []
 
 
 def test_investigate_reports_errors_and_refuses_non_proposal_pauses(cat):

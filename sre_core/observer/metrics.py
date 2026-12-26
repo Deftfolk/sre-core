@@ -43,6 +43,7 @@ import time
 
 from . import config
 from . import openshell as openshell_ro
+from . import platform as platform_ro
 from . import podman as podman_ro
 
 LAUNCHCTL = "launchctl"
@@ -90,7 +91,10 @@ def _int(v, default: int = 0) -> int:
 
 
 def container_rows() -> list[dict]:
-    """[{pod, container, running, restarts, exit_code}] of this stack (raises on podman failure)."""
+    """[{pod, container, running, restarts, exit_code}] of this stack (raises when the runtime cannot be read)."""
+    if config.NAMESPACES:
+        from . import kube
+        return kube.metric_rows()
     out = []
     for r in podman_ro._stack_rows():
         out.append({"pod": r.get("PodName") or "", "container": podman_ro._name(r),
@@ -167,7 +171,7 @@ def render(expected_jobs: tuple[str, ...] | None = None) -> str:
     except Exception:  # noqa: BLE001 — reported as __P__observer_podman_up 0
         rows, podman_ok = [], 0
     mem: dict[str, tuple[int, int]] = {}
-    if rows:
+    if rows and not config.NAMESPACES:          # cluster memory comes from metrics.k8s.io, not podman stats
         try:
             mem = memory_by_name({r["container"] for r in rows})
         except Exception:  # noqa: BLE001 — memory is best effort
@@ -182,6 +186,11 @@ def render(expected_jobs: tuple[str, ...] | None = None) -> str:
         head(name, kind, help_)
         for r in rows:
             lines.append(_line(name, {"pod": r["pod"], "container": r["container"]}, r[key]))
+    if any("ready" in r for r in rows):
+        head("__P__container_ready", "gauge", "1 if the container is Ready.")
+        for r in rows:
+            if "ready" in r:
+                lines.append(_line("__P__container_ready", {"pod": r["pod"], "container": r["container"]}, r["ready"]))
     for name, idx, help_ in (("__P__container_memory_bytes", 0, "Memory in use (podman stats)."),
                              ("__P__container_memory_limit_bytes", 1, "Memory limit (podman stats).")):
         head(name, "gauge", help_)
@@ -190,15 +199,19 @@ def render(expected_jobs: tuple[str, ...] | None = None) -> str:
                 lines.append(_line(name, {"pod": r["pod"], "container": r["container"]}, mem[r["container"]][idx]))
     if podman_ok:
         head("__P__pod_running", "gauge", "1 if any container of the stack pod is running.")
-        for pod in sorted(podman_ro.stack_pods()):
+        owned = sorted({r["pod"] for r in rows}) if config.NAMESPACES else sorted(podman_ro.stack_pods())
+        for pod in owned:
             up = any(r["running"] for r in rows if r["pod"] == pod)
             lines.append(_line("__P__pod_running", {"pod": pod}, 1 if up else 0))
 
-    try:
-        jobs = launchd_jobs()
-        launchctl_ok = 1
-    except Exception:  # noqa: BLE001
-        jobs, launchctl_ok = {}, 0
+    if config.NAMESPACES:
+        jobs, launchctl_ok = {}, 0          # a cluster has no launchd jobs; the workload API is the heartbeat
+    else:
+        try:
+            jobs = launchd_jobs()
+            launchctl_ok = 1
+        except Exception:  # noqa: BLE001
+            jobs, launchctl_ok = {}, 0
     head("__P__observer_launchctl_up", "gauge", "1 if launchctl list worked on this scrape.")
     lines.append(_line("__P__observer_launchctl_up", {}, launchctl_ok))
     if launchctl_ok:
@@ -223,9 +236,9 @@ def render(expected_jobs: tuple[str, ...] | None = None) -> str:
         if power[1] >= 0:
             head("__P__host_battery_percent", "gauge", "Battery charge in percent.")
             lines.append(_line("__P__host_battery_percent", {}, power[1]))
-    lines.extend(self_heartbeat(bool(podman_ok and launchctl_ok)))
+    lines.extend(self_heartbeat(bool(podman_ok and (launchctl_ok or config.NAMESPACES))))
     lines.extend(textfile_lines())
-    sandbox_lines = openshell_ro.metrics()          # OpenShell agent sandboxes (ops/OPENSHELL.md)
+    sandbox_lines = platform_ro.metric_lines() if config.PLATFORM else openshell_ro.metrics()
     if sandbox_lines:
         head("__P__sandbox_ready", "gauge", "1 if the OpenShell agent sandbox is Ready.")
         head("__P__sandbox_restarts_total", "counter", "Main-process restarts of the sandbox (OpenShell).")
