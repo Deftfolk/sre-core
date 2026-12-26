@@ -12,6 +12,34 @@ alert, or a question in chat, with read-only tools. When a skill says a catalogu
 calls `propose_<action>` once. That call only queues a file. A separate actuator signs the card, posts it with
 its own bot, re-reads the reaction from the chat server, and runs the catalogued action once.
 
+## Flagship use case
+
+Operate agents that run in [OpenShell](https://github.com/ai-openshell/openshell), and operate OpenShell
+itself. Holmes lives in one sandbox. The workload it repairs is another sandbox, or the gateway and the
+Agent Sandbox controller that keep those sandboxes alive.
+
+A sandbox is stopped. Its Sandbox object is `Suspended`, so the Agent Sandbox controller has created no
+pod. The gateway Deployment and the controller Deployment are healthy. Prometheus sees the sandbox metric
+at 0. Alertmanager fires. The bridge polls that alert and asks Holmes to investigate.
+
+Holmes reads the Sandbox (`agents.x-k8s.io/v1beta1`), the gateway Deployment, and the controller
+Deployment. It does not apply a Sandbox. A partial apply of `spec.operatingMode` changes the gateway
+generation, and the replacement pod never receives its bootstrap secret. When the skill's checks pass,
+Holmes calls `propose_resume_sandbox` once.
+
+The actuator posts a signed card. A check mark from an approver is re-read from the chat server. A deny
+wins and nothing runs. After the alert has been firing for `confirm_minutes`, the actuator runs
+`openshell sandbox start`. The gateway creates the supervisor and the bootstrap secret. The controller
+then creates the pod. Start is only for a gateway phase of Stopped, Completed, or Error. A Ready sandbox
+is not restarted that way.
+
+When the gateway Deployment or the controller Deployment is the thing that is down, Holmes proposes a
+rollout of that Deployment instead of a sandbox start. A gateway rollout interrupts every sandbox,
+including Holmes. A policy denial is read, not written. A node is read, not cordoned.
+
+The same card, the same re-read, and the same guards apply to every other catalogued action. Ansible and
+a named Deployment rollout are executors a pack can add. They are not this use case.
+
 It is product-agnostic. A product becomes SRE-managed by writing a **pack**: its facts, its alert rules, its
 skills and its action catalog. The core ships the agent loop, the approval check, the guards, the observer,
 and the executors. Secrets stay in the product's secrets directory. They never go in the core or in a pack.
@@ -115,6 +143,9 @@ Temporal workflow for packs that set `flow.enabled`; it does not replace the app
 
 ## How an incident flows
 
+This is the flagship flow: a stopped sandbox, then one gateway start. Any other catalogued action uses the
+same card and the same guards, and a different executor.
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -124,12 +155,12 @@ sequenceDiagram
     participant C as chat server
     participant W as actuator
     participant A as approver
-    participant P as product
+    participant G as OpenShell gateway
 
-    AM->>B: firing alert (polled)
-    B->>H: investigate (skill routed by alert)
-    Note over H: read-only tools only
-    H-->>B: findings, and propose_* once if the skill says so
+    AM->>B: SandboxSuspended (polled)
+    B->>H: investigate (sandbox-remediation)
+    Note over H: read the Sandbox, gateway,<br/>and controller. No writes.
+    H-->>B: propose_resume_sandbox once
     Note over B: catalog ceiling, one proposal
     W->>B: take the queued proposal
     W->>C: signed card from the actuator bot
@@ -138,7 +169,7 @@ sequenceDiagram
     Note over W: deny wins
     W->>AM: still firing for confirm_minutes, same fingerprint
     Note over W: kill switch, catalog, breaker, rate limits<br/>ledger records started
-    W->>P: the catalog kind, once
+    W->>G: sandbox start, once
     W->>C: outcome in the card's thread
     W->>AM: after the window, did the alert resolve?
     alt still firing
@@ -156,9 +187,9 @@ The catalog `kind` selects the executor.
 
 | Kind | What it does |
 |---|---|
+| `openshell_start` | The flagship action. Start one stopped sandbox through the OpenShell gateway CLI. |
+| `kubernetes_rollout` | Roll one named Deployment, such as the gateway or the Agent Sandbox controller. The namespace is the catalog target's `namespace`, otherwise `KUBE_ROLLOUT_NAMESPACE`. |
 | `ansible_playbook` | The pack's playbook for that action. `--check` first, then apply. |
-| `kubernetes_rollout` | Roll one named Deployment. The namespace is the catalog target's `namespace`, otherwise `KUBE_ROLLOUT_NAMESPACE`. |
-| `openshell_start` | Start one stopped sandbox through the OpenShell gateway CLI. |
 | `holmes_resume` | Does not run. The chat client resumes Holmes after it re-reads the reaction. |
 
 `openshell_start` is the sandbox start. The Agent Sandbox controller creates the workload pod from the
@@ -208,7 +239,22 @@ sre-pack/
 └── plugins.py       optional: executors, gates and observer views only this product has
 ```
 
-A catalog entry, from the reference pack:
+The flagship catalog entry names the sandbox and the alert that may start it:
+
+```json
+"resume_sandbox": {
+  "kind": "openshell_start",
+  "summary": "start one stopped sandbox through the gateway",
+  "targets": {
+    "demo": {
+      "level": "APPROVE",
+      "alerts": { "SandboxSuspended": {} }
+    }
+  }
+}
+```
+
+Another entry, from the reference pack, is the same shape with a different kind:
 
 ```json
 "restart_container": {
@@ -219,22 +265,6 @@ A catalog entry, from the reference pack:
       "level": "APPROVE",
       "container": "deftfolk-searxng",
       "alerts": { "SearxngDown": {}, "ContainerRestarting": { "container": "deftfolk-searxng" } }
-    }
-  }
-}
-```
-
-A gateway start names the sandbox and the alert that may trigger it. The namespace on a rollout target
-is the namespace the actuator patches:
-
-```json
-"resume_sandbox": {
-  "kind": "openshell_start",
-  "summary": "start one stopped sandbox through the gateway",
-  "targets": {
-    "demo": {
-      "level": "APPROVE",
-      "alerts": { "SandboxSuspended": {} }
     }
   }
 }
@@ -321,10 +351,11 @@ model and the image.
 
 **Last release: 1.1.2**, in production for [Deftfolk](https://github.com/Deftfolk) at the APPROVE level.
 
-On current `main`, the actuator also rolls one named Deployment and starts one stopped OpenShell sandbox
-through the gateway. That start has been run end to end: alert, read-only investigation, signed card,
-approval re-read, one gateway start, sandbox Ready. A deny on a card stops the action and does not change
-the target. Holmes is brought back by `holmes-ensure.sh` when the sandbox command cannot.
+The flagship path on current `main` has been run end to end: a stopped OpenShell sandbox, a read-only
+investigation, a signed card, the approval re-read, one gateway start, and the sandbox Ready again. A deny
+on a card stops the action and does not change the target. The same actuator can roll the gateway or the
+Agent Sandbox controller when that Deployment is the fault. Holmes is brought back by `holmes-ensure.sh`
+when the sandbox command cannot.
 
 Not yet: separate requester and approver identities with a two-person rule
 ([#58](https://github.com/Deftfolk/sre-core/issues/58)), an adopter kit for new products
