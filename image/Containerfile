@@ -18,4 +18,4 @@ COPY dist/ /opt/sre-core/dist/
 COPY CONTRACT.md LICENSE README.md images.json openshell.json /opt/sre-core/
 
 ENV PYTHONPATH=/opt/sre-core
-RUN python -c "import sre_core.pack, sre_core.render, sre_core.bridge.main, sre_core.observer.server; print('sre-core ok')"
+RUN python -c "import sre_core.pack, sre_core.render, sre_core.lint, sre_core.conformance, sre_core.bridge.lib.writes; print('sre-core ok')"
