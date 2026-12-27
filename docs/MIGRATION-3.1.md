@@ -46,3 +46,17 @@ conversation limits, write rounds); every field is optional and keeps its 3.0 va
 - `holmes.otel: {endpoint, protocol?, service_name?}`: upstream's OpenTelemetry export, with an egress entry.
 - `holmes.sandbox: {name?, cpu?, memory?}`: the sandbox's name and size (OpenShift default 500m and 1Gi).
 - `integrations.openshell.workspace`: the OpenShell workspace (default `sre`).
+
+## 3.2
+
+- `routing.alert_selector`: Alertmanager matchers (`label="v"`, `label=~"a|b"`, `!=`, `!~`) the bridge passes to
+  Alertmanager's own filter; an alert must match all of them. It replaces `ALERTMANAGER_ALERTNAME`, which still works.
+- `integrations.openshell.monitor: true` and `integrations.openshell.service.labels`: the OpenShell ServiceMonitors and
+  alert rules (README, OpenShift install).
+- `integrations.openshell.ca_secret`: the gateway TLS Secret the install reads the CA from when `ca_file` is missing.
+- Skills `openshell-relay` and `openshell-storage` are new; `openshell-platform`, `agent-sandbox` and
+  `sandbox-remediation` now use upstream's `kubernetes/*` tools and `run_kubectl_command`.
+
+- **`integrations.alertmanager.also`** (3.2): more Alertmanager URLs the bridge reads, merged by fingerprint. On
+  OpenShift, list the platform Alertmanager (`alertmanager-main` in `openshift-monitoring`, port 9094) next to the
+  user-workload one; the bridge's ServiceAccount needs read access to both.

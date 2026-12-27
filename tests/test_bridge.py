@@ -287,3 +287,36 @@ def test_resume_sends_tool_decisions_with_approval_enabled(monkeypatch):
     assert llm.resume([{"role": "system", "content": "s"}], "m", [{"tool_call_id": "c", "approved": True}]) == "done"
     assert seen["body"]["enable_tool_approval"] is True and seen["body"]["tool_decisions"][0]["approved"] is True
     assert seen["body"]["ask"] == ""
+
+
+def test_alertmanager_does_the_matching_for_the_packs_alert_selector(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    seen = []
+    monkeypatch.setattr(incident.common, "http_json", lambda method, url, *a, **k: seen.append(url) or [])
+    monkeypatch.setattr(cfg, "ALERT_SELECTOR", [])
+    incident.fetch_alerts()
+    assert "filter" not in parse_qs(urlsplit(seen[-1]).query)                  # no selector: every alert
+    monkeypatch.setattr(cfg, "ALERT_SELECTOR", ['namespace=~"openshell|agent-sandbox-system"', 'component="openshell"'])
+    incident.fetch_alerts()
+    assert parse_qs(urlsplit(seen[-1]).query)["filter"] == ['namespace=~"openshell|agent-sandbox-system"',
+                                                              'component="openshell"']
+
+
+def test_every_listed_alertmanager_is_read_and_one_down_fails_the_fetch(monkeypatch):
+    # OpenShift keeps platform alerts and user-workload alerts in two Alertmanagers
+    from sre_core.bridge.lib import config as cfg, incident, common
+    monkeypatch.setattr(cfg, "ALERTMANAGER", "https://am-user:9095")
+    monkeypatch.setattr(cfg, "ALERTMANAGERS_ALSO", ("https://am-main:9094",))
+    monkeypatch.setattr(cfg, "ALERT_SELECTOR", ())
+    data = {"https://am-user:9095": [{"fingerprint": "a"}], "https://am-main:9094": [{"fingerprint": "a"}, {"fingerprint": "b"}]}
+    monkeypatch.setattr(common, "http_json", lambda m, url, *a, **k: data[url.split("/api/")[0]])
+    assert sorted(x["fingerprint"] for x in incident.fetch_alerts()) == ["a", "b"]
+
+    def down(m, url, *a, **k):
+        if "am-main" in url:
+            raise OSError("unreachable")
+        return data[url.split("/api/")[0]]
+    monkeypatch.setattr(common, "http_json", down)
+    import pytest
+    with pytest.raises(OSError):
+        incident.fetch_alerts()

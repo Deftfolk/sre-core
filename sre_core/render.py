@@ -585,4 +585,72 @@ def openshift_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
          "spec": {"selector": {"app": n["bridge"]}, "ports": [{"name": "metrics", "port": 9110, "targetPort": 9110},
                                                              {"name": "slash", "port": slash, "targetPort": slash}]}},
     ]
+    docs.update(openshell_monitoring(pack))
     return {name: "\n---\n".join("\n".join(_yaml(d, 0)) for d in items) + "\n" for name, items in docs.items()}
+
+
+def openshell_monitoring(pack: Any) -> dict[str, Any]:
+    """integrations.openshell.monitor: scrape the gateway's own metrics and the observer, and alert on OpenShell with
+    upstream signals (kube-state-metrics, kubelet volume stats, the gateway's openshell_server_* metrics) plus the
+    observer's sandbox readiness. A user-workload PrometheusRule sees only its own namespace's series, so the rules
+    are one PrometheusRule per namespace. Names come from the pack (observer.platform, integrations.openshell)."""
+    osh = pack["integrations"]["openshell"]
+    if not osh.get("monitor"):
+        return {}
+    n, plat = openshift_names(pack), pack["observer"]["platform"]
+    prefix = pack["namespace"].get("metric_prefix", "sre")
+    gw_ns = osh["service"]["namespace"]
+    labels = {"component": "openshell"}
+
+    def alert(name: str, expr: str, skill: str, summary: str, minutes: int = 5, severity: str = "warning",
+              extra: dict | None = None) -> dict:
+        return {"alert": name, "expr": expr, "for": f"{minutes}m", "labels": {**labels, **(extra or {}), "severity": severity},
+                "annotations": {"skill": skill, "summary": summary}}
+    rules: dict[str, list] = {}
+    for dep in plat["deployments"]:
+        sel = f'namespace="{dep["namespace"]}",deployment="{dep["name"]}"'
+        rules.setdefault(dep["namespace"], []).append(alert(
+            "OpenShellComponentDown", f"kube_deployment_status_replicas_available{{{sel}}} < 1",
+            "openshell-storage" if dep["role"] in ("db", "database") else "openshell-platform",
+            f'OpenShell {dep["role"]} {dep["name"]} has no available replica.',
+            severity="critical" if dep["role"] == "gateway" else "warning", extra={"role": dep["role"]}))
+    for ns in plat["namespaces"]:
+        rules.setdefault(ns, []).extend([
+            alert("SandboxPodCrashLooping",
+                  f'kube_pod_container_status_waiting_reason{{namespace="{ns}",reason="CrashLoopBackOff"}} > 0',
+                  "agent-sandbox", "A pod in the sandbox namespace is crash-looping.", 10),
+            alert("SandboxPodPending", f'kube_pod_status_phase{{namespace="{ns}",phase="Pending"}} > 0',
+                  "agent-sandbox", "A pod in the sandbox namespace has been Pending for 15 minutes.", 15)])
+    for ns in sorted(set(plat["namespaces"]) | {d["namespace"] for d in plat["deployments"]}):
+        rules.setdefault(ns, []).append(alert(
+            "OpenShellVolumeFilling",
+            f'kubelet_volume_stats_available_bytes{{namespace="{ns}"}} / kubelet_volume_stats_capacity_bytes{{namespace="{ns}"}} < 0.1',
+            "openshell-storage", "A volume in an OpenShell namespace is over 90% full.", 15))
+    rules.setdefault(gw_ns, []).extend([
+        alert("OpenShellSupervisorSessionsLost",
+              f'max(openshell_server_supervisor_sessions{{namespace="{gw_ns}"}}) == 0 and on() '
+              f'count(kube_pod_status_phase{{namespace="{gw_ns}",phase="Running",pod=~"os-supervisor-.*"}}) > 0',
+              "openshell-relay", "The gateway has no supervisor session while supervisors run.", 10),
+        alert("OpenShellRelayRejections", f'increase(openshell_server_relay_rejected_total{{namespace="{gw_ns}"}}[15m]) > 0',
+              "openshell-relay", "The gateway rejected relay opens (pending relay cap reached)."),
+        alert("OpenShellRelayExpired", f'increase(openshell_server_relay_expired_total{{namespace="{gw_ns}"}}[15m]) > 5',
+              "openshell-relay", "Relay channels expired before their supervisor connected back.")])
+    rules.setdefault(n["namespace"], []).extend([
+        alert("SandboxNotReady", f'{prefix}_sandbox_ready{{namespace="{n["namespace"]}"}} == 0', "agent-sandbox",
+              "An OpenShell sandbox is not Ready (stopped, suspended or failing)."),
+        alert("OpenShellUnreachable", f'{prefix}_observer_openshell_up{{namespace="{n["namespace"]}"}} == 0',
+              "openshell-platform", "The observer cannot read OpenShell's sandboxes from the cluster API.")])
+    docs: list[dict] = [
+        {"apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor",
+         "metadata": {"name": f"{n['namespace']}-openshell-gateway", "namespace": gw_ns, "labels": dict(PART_OF)},
+         "spec": {"selector": {"matchLabels": dict(osh["service"]["labels"])},
+                  "endpoints": [{"port": "metrics", "path": "/metrics", "interval": "60s"}]}},
+        {"apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor",
+         "metadata": {"name": n["observer"], "namespace": n["namespace"], "labels": dict(PART_OF)},
+         "spec": {"selector": {"matchLabels": {"app": n["observer"]}},
+                  "endpoints": [{"port": "http", "path": "/metrics", "interval": "60s"}]}}]
+    for ns in sorted(rules):
+        docs.append({"apiVersion": "monitoring.coreos.com/v1", "kind": "PrometheusRule",
+                     "metadata": {"name": f"{n['namespace']}-openshell", "namespace": ns, "labels": dict(PART_OF)},
+                     "spec": {"groups": [{"name": "openshell", "rules": rules[ns]}]}})
+    return {"40-openshell-monitoring.yaml": docs}

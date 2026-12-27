@@ -270,3 +270,12 @@ def test_a_credential_may_follow_an_auth_scheme_in_a_header_value():
     for bad in ["Bearer literal-token", "x{{ env.SRE_TOOLSET_REMEDIATION }}", "Bearer {{ env.HOME }}"]:
         d["holmes"]["config"]["mcp_servers"]["remediation"]["config"]["headers"]["Authorization"] = bad
         assert pack.validate(d), bad
+
+
+def test_the_alert_selector_is_alertmanager_matchers():
+    d = _v2()
+    d["routing"]["alert_selector"] = ['namespace=~"openshell|agent-sandbox-system"', 'component="openshell"']
+    assert pack.validate(d) == []
+    for bad in [["namespace=openshell"], ['namespace="a" '], "component=\"x\"", ['a="x\\"y"']]:
+        d["routing"]["alert_selector"] = bad
+        assert any("routing.alert_selector" in x for x in pack.validate(d)), bad

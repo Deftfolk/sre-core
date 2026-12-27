@@ -1,32 +1,23 @@
 ---
 name: agent-sandbox
-description: A sandbox is unhealthy and the cause is not yet known. Separate a stopped sandbox, a platform fault, a stuck gateway generation, a policy denial, and a failing process inside a Ready sandbox (SandboxNotReady, SandboxRestarting, SandboxPolicyDenials, OpenShellUnreachable).
+description: "An OpenShell sandbox on Kubernetes or OpenShift is not Ready, or its pods crash-loop or stay Pending (SandboxNotReady, SandboxPodCrashLooping, SandboxPodPending, SandboxRestarting, SandboxPolicyDenials)."
 ---
 
 # agent-sandbox
 
 ## Goal
-Decide which of the four cases this is, then follow that case. Do not apply a Sandbox object.
+Find why a sandbox is not working: stopped or suspended on purpose, its workload pod failing, its supervisor missing, or the platform under it down.
 
 ## Workflow
-The namespace is the alert label `sandbox_namespace`. The short name is the label `sandbox`. Ignore the label `namespace`. The gateway Deployment is `gateway_namespace` and `gateway_name`. The controller Deployment is `controller_namespace` and `controller_name`.
-1. `resources_get` the gateway Deployment and the controller Deployment (`apiVersion` `apps/v1`, `kind` `Deployment`). Healthy means `status.readyReplicas` equals `spec.replicas` and both are at least 1.
-2. If either Deployment is not healthy, fetch `openshell-platform` and follow it. Stop. A sandbox start does not repair the platform.
-3. `resources_list` and `resources_get` use `apiVersion` exactly `agents.x-k8s.io/v1beta1` and `kind` exactly `Sandbox`. There is no `openshell.ai` API group. The namespace is `sandbox_namespace`. Choose the item whose label `openshell.ai/sandbox-name` equals `sandbox`. Quote `spec.operatingMode`, the Ready condition, and any `openshell.ai/sandbox-runtime-bootstrap-phase` annotation.
-4. `pods_list` in that namespace. Quote a scheduling gate, and `pods_log` the supervisor pod labeled `openshell.ai/boundary-role=supervisor` when one exists. A line with `DENIED` names a host, port, method, or path the policy refused.
-5. Choose one case:
-   - `operatingMode` is `Suspended`, both Deployments are healthy, and there is no bootstrap-phase annotation and no `openshell.ai/bootstrap` scheduling gate: fetch `sandbox-remediation` and follow it.
-   - The pod has scheduling gate `openshell.ai/bootstrap`, or the bootstrap-phase annotation is set: the gateway generation is unfinished. The controller is waiting on the gateway. A start is not the fix, and do not apply a Sandbox.
-   - A `DENIED` line is the failure: the policy refused that destination. Starting the sandbox does not change the policy.
-   - `operatingMode` is `Running`, the Ready condition is true, and a container in the workload pod is failing: the agent process is the fault. Quote `pods_log` for the container named `agent`. Start is not a restart of a Ready sandbox.
+The alert names the sandbox (`sandbox`, `workspace`) or the pod (`namespace`, `pod`). A workload pod is `<workspace>--<name>`; its supervisor is an `os-supervisor-*` pod in the same namespace.
+1. `kubernetes_jq_query` the Sandbox (`sandboxes.agents.x-k8s.io`) in the sandbox namespace: `spec.operatingMode` and the Ready condition. `Suspended` or `Stopped` means it was stopped: go to the skill `sandbox-remediation`.
+2. `kubernetes_tabular_query` the workload pod and its supervisor: phase, restarts, waiting reason, scheduling gates. A gate `openshell.ai/bootstrap` means the gateway has not finished that sandbox: check the gateway (skill `openshell-platform`).
+3. Crash-looping: `fetch_pod_logs` the current and previous container. Quote the error. A line containing `DENIED` is a sandbox policy decision, not a crash: quote it, never edit a policy.
+4. Pending: `kubernetes_jq_query` Events for the pod (FailedScheduling, quota, PVC binding). Quote them.
+5. Check the platform: the gateway and agent-sandbox controller Deployments have available replicas.
+
+## Write
+Only for a workload pod that is stuck (CrashLoopBackOff on a transient error, or Pending after its cause was cleared) while its Sandbox is Running and the platform is healthy, request once with `run_kubectl_command`: `delete pod <pod> -n <namespace>`. The controller recreates it. Never delete a supervisor pod, a Sandbox or a PVC, and never patch `spec.operatingMode`.
 
 ## Synthesize Findings
-- **Summary:** which of the four cases it is.
-- **Diagnosis:** quote the Sandbox, the Deployments, and the log line you used. Mark each `confirmed`.
-- **Impact:** which agent stops, and whether the other sandboxes are still Ready.
-- **Immediate mitigation (for a human):** the case's next step. You never run it. A stopped sandbox is a gateway start a human runs. A denial is a policy change. A platform fault is the Deployment named by `openshell-platform`.
-- **Root-cause fix:** why it reached this case.
-- **Could not verify:** anything the tools did not return.
-
-## Recommended Remediation Steps
-Follow the one case you confirmed. Do not call `resources_create_or_update` or any other cluster write. Never say the sandbox was started.
+- **Summary**, **Diagnosis** (quoted state, logs, events), **Impact**, **Root-cause fix** for a human, **Could not verify**.

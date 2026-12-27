@@ -32,6 +32,22 @@
     sre_gw: "{{ sre_p.integrations.openshell }}"
   environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
 
+- name: The gateway's CA file, built from the cluster when the secrets directory has none (never overwritten)
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      f="{{ sre_secrets_dir }}/{{ sre_gw.ca_file }}"
+      [ -s "$f" ] && exit 0
+      gw="$(oc get secret -n "{{ sre_gw.service.namespace }}" "{{ sre_gw.ca_secret | default('openshell-server-tls') }}" -o jsonpath='{.data.ca\.crt}' | base64 -d)"
+      ingress="$(oc get configmap -n openshift-config-managed default-ingress-cert -o jsonpath='{.data.ca-bundle\.crt}')"
+      [ -n "$gw" ] || { echo "the gateway's TLS Secret has no ca.crt" >&2; exit 1; }
+      umask 077
+      printf '%s\n%s\n' "$gw" "$ingress" > "$f"            # the gateway's CA, and the ingress CA for its OIDC login
+      echo BUILT
+  register: sre_gw_ca
+  changed_when: "'BUILT' in sre_gw_ca.stdout"
+  when: not ansible_check_mode
+
 - name: The namespace exists (install.create_namespace) or is there
   ansible.builtin.shell:
     cmd: |

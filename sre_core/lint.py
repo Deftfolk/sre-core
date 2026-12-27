@@ -24,10 +24,13 @@ from . import render
 
 BUILTIN_TOOLS = {"execute_prometheus_instant_query", "execute_prometheus_range_query", "get_metric_names",
                  "get_label_values", "get_all_labels", "get_series", "get_metric_metadata", "list_prometheus_rules",
-                 "fetch_skill"}
+                 "fetch_skill", "fetch_pod_logs", "kubernetes_jq_query", "kubernetes_tabular_query", "kubernetes_count",
+                 "kubectl_top_pods", "kubectl_top_nodes", "run_kubectl_command"}   # upstream's kubernetes/* and remediation
 _FRONT = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 # Metric families the core itself exports (<metric_prefix>_<family>...): names, not tools.
 METRIC_FAMILIES = ("container_", "pod_", "host_job_", "observer_", "sandbox_", "bridge_", "action_", "paging_")
+# Metric families other components export (the OpenShell gateway, kube-state-metrics, the kubelet): names, not tools.
+UPSTREAM_METRICS = ("openshell_server_", "kube_", "kubelet_")
 
 
 def skills(pack_dir: Path, pack: Any) -> dict[str, Path]:
@@ -107,7 +110,7 @@ def check(pack_file: Path) -> list[str]:
     for name, text in texts.items():
         if text:
             for t in sorted(set(re.findall(r"`([a-z][a-z0-9_]{2,})(?:\s[^`]*)?`", text))):
-                if "_" in t and t not in tools and not t.startswith(metric_families) \
+                if "_" in t and t not in tools and not t.startswith(metric_families + UPSTREAM_METRICS) \
                         and not t.endswith(("_total", "_seconds", "_bytes")) and t.split("_")[0] in prefixes:
                     p.append(f"skill {name}: names tool `{t}`, which no toolset defines")
     return p

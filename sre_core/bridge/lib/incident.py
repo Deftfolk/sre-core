@@ -73,15 +73,22 @@ def plan(alerts: list[dict[str, Any]], state: dict[str, Any], day: str,
 
 def fetch_alerts() -> list[dict[str, Any]]:
     """Every alert Alertmanager holds, suppressed ones included (status.state active|suppressed|
-    unprocessed): a silenced or inhibited alert is still firing, so it is never mistaken for resolved."""
+    unprocessed): a silenced or inhibited alert is still firing, so it is never mistaken for resolved.
+    With integrations.alertmanager.also, every listed Alertmanager is read and merged by fingerprint; if any
+    cannot be read, this raises, so its alerts are never mistaken for resolved either."""
     token, scheme = cfg.alertmanager_auth()
-    url = f"{cfg.ALERTMANAGER}/api/v2/alerts?active=true&silenced=true&inhibited=true&unprocessed=true"
-    if cfg.ALERTMANAGER_ALERTNAME:
-        url += "&filter=" + quote(f'alertname="{cfg.ALERTMANAGER_ALERTNAME}"', safe="")
-    data = common.http_json("GET", url, token, auth_scheme=scheme)
-    if not isinstance(data, list):
-        raise ValueError("Alertmanager returned no alert list")
-    return [a for a in data if isinstance(a, dict)]
+    query = "/api/v2/alerts?active=true&silenced=true&inhibited=true&unprocessed=true"
+    for matcher in cfg.ALERT_SELECTOR:                  # routing.alert_selector: Alertmanager does the matching
+        query += "&filter=" + quote(matcher, safe="")
+    merged: dict[str, dict[str, Any]] = {}
+    for base in (cfg.ALERTMANAGER, *cfg.ALERTMANAGERS_ALSO):
+        data = common.http_json("GET", base.rstrip("/") + query, token, auth_scheme=scheme)
+        if not isinstance(data, list):
+            raise ValueError("Alertmanager returned no alert list")
+        for a in data:
+            if isinstance(a, dict):
+                merged.setdefault(str(a.get("fingerprint") or id(a)), a)
+    return list(merged.values())
 
 
 def summary_of(answer: str, limit: int = 300) -> str:

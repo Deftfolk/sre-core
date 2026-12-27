@@ -140,6 +140,19 @@ From [`CONTRACT.md`](CONTRACT.md), the contract every product carries unchanged:
 | APPROVE | Holmes requests a write; an approver allows each call on its card | every write Holmes's tools can make |
 | NEVER-AUTO | only a human runs it | what the remediation tool's scope does not grant |
 
+## Use cases
+
+A use case is a pack: which alerts the agent sees (`routing.alert_selector`, Alertmanager matchers such as
+`namespace=~"openshell|agent-sandbox-system"`; Alertmanager does the matching), the skills that investigate them,
+what remediation may touch (`integrations.remediation.namespaces`) and the data sources Holmes reads. Install one
+per namespace and OpenShell workspace; a new use case is a new pack, not new code. Without a selector the agent sees
+every alert, which is the general case: one agent for any issue on a cluster.
+
+OpenShift keeps platform alerts (`alertmanager-main` in `openshift-monitoring`) and user-workload alerts
+(`alertmanager-user-workload`) in two Alertmanagers. `integrations.alertmanager.also` lists the extra ones the bridge
+reads; their alerts are merged by fingerprint, and if any of them cannot be read the bridge skips that poll rather
+than treat its alerts as resolved.
+
 ## A product pack
 
 ```text
@@ -265,19 +278,46 @@ OIDC client secret (`oidc.secret_file`). The kill switch is a ConfigMap:
 resume. `down_openshift.yml` scales the workloads to zero and stops the sandbox. `tests/fixtures/openshift-v3` is a
 complete OpenShift pack.
 
-**Tested live on 2026-12-27** on an OpenShift 4.20 cluster with Red Hat OpenShift AI's OpenShell gateway: the install
-converged (a re-run reports `changed=0`), `test_openshift.yml` passed, a real alert was investigated with upstream's
-`kubernetes/*` and `prometheus/metrics` toolsets, HolmesGPT asked to `kubectl scale`, an approver's check mark on the
-card in Mattermost was re-read, and upstream's remediation server ran the write once. What that cluster needed:
+**OpenShell monitoring** (`integrations.openshell.monitor: true`, with `integrations.openshell.service.labels` naming
+the gateway Service's labels): the install adds a ServiceMonitor for the gateway's own `openshell_server_*` metrics
+and for the observer, and one PrometheusRule per namespace (a user-workload rule sees only its own namespace) with
+alerts on upstream signals: a platform Deployment from `observer.platform.deployments` with no available replica
+(`OpenShellComponentDown`, labelled with its `role`), sandbox pods crash-looping or Pending, OpenShell volumes over
+90%, supervisor sessions lost and relay rejections or expiries, and the observer's sandbox readiness. Each alert has
+`component: openshell` and its skill (`openshell-platform`, `agent-sandbox`, `sandbox-remediation`,
+`openshell-relay`, `openshell-storage`). When `integrations.openshell.ca_file` is missing from the secrets directory,
+the install builds it from the cluster: the gateway's CA (`ca.crt` of `integrations.openshell.ca_secret`, default
+`openshell-server-tls`) and the cluster's ingress CA.
+
+**What was tested live**, on an OpenShift 4.20 cluster with Red Hat OpenShift AI's OpenShell gateway (version 0.1.3),
+on 2026-12-27:
+
+- **3.1, in a test namespace and its own gateway workspace:** the install converged (a re-run reported `changed=0`)
+  and `test_openshift.yml` passed. A test alert rule on a throwaway one-replica Deployment fired; Holmes investigated
+  it with upstream's `kubernetes/*` and `prometheus/metrics` toolsets, asked for `kubectl scale ... --replicas=2`
+  through upstream's remediation server, and paused. The card was posted in Mattermost, an approver's check mark was
+  re-read, and the server ran the write once (the Deployment went from 1 to 2 replicas). Then everything was removed.
+- **3.2, as the cluster's agent** (replacing a hand-built one, in its namespace and the gateway's `sre` workspace,
+  pack kept outside this repository): the install converged, a re-run reported `changed=0`, and
+  `test_openshift.yml` passed. The bridge reads both Alertmanagers and investigates real platform and user-workload
+  alerts (for example `TargetDown` and `PodDisruptionBudgetAtLimit`). OpenShell monitoring (`monitor: true`) is in
+  place: the gateway's own `openshell_server_*` metrics are scraped, and the 14 OpenShell alert rules are loaded and
+  healthy.
+- **Not yet exercised on 3.2:** an OpenShell alert firing and going through investigation, and an approved write.
+  No OpenShell alert had fired (OpenShell was healthy), and no write had been approved on 3.2.
+
+What that cluster needed:
 
 - **`integrations.openshell.cli_version`** set to the gateway's version (`0.1.3` there). A newer CLI's upload
   protocol is refused by an older supervisor; each version's CLI is pinned in `openshell.json`.
 - **`ca_file`** holding the gateway's CA (`ca.crt` in the gateway's `openshell-server-tls` Secret) and, for the OIDC
-  login, the cluster's ingress CA (`default-ingress-cert` in `openshift-config-managed`). CLI 0.1.3 verifies a
-  gateway with its own CA only through mTLS files, so `insecure: true` is needed for that CLI's own connection; the
-  bridge still verifies the gateway with `ca_file`.
+  login, the cluster's ingress CA (`default-ingress-cert` in `openshift-config-managed`). Since 3.2 the install builds
+  this file from those two sources when it is missing. CLI 0.1.3 verifies a gateway with its own CA only through mTLS
+  files, so `insecure: true` is needed for that CLI's own connection; the bridge still verifies the gateway with
+  `ca_file`.
 - **The upstream Kubernetes toolsets enabled** in `holmes.config.toolsets` (`kubernetes/core` stays off otherwise in
   that HolmesGPT release).
+- **`integrations.alertmanager.also`** with the platform Alertmanager, so platform alerts are seen.
 - **`settings.conversations: 0`** for a second bridge that shares a chat bot with another, so only one answers DMs.
 - **A separate `integrations.openshell.workspace`** for a test install next to a live one: the providers (`sre-llm`,
   `sre-ops`, ...) are per workspace.
@@ -321,8 +361,10 @@ HMAC-signed and bound to the checksum, the model and the image.
 
 ## Status
 
-**Last release: 3.1.0.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
-pauses from Mattermost. 3.1 adds the OpenShift install (`docs/MIGRATION-3.1.md`), tested live end to end (above). [Deftfolk](https://github.com/Deftfolk) runs 1.1.2 in production until it migrates.
+**Last release: 3.2.0.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
+pauses from Mattermost. 3.1 adds the OpenShift install (`docs/MIGRATION-3.1.md`), tested end to end in a test
+namespace; 3.2 adds use cases, both OpenShift Alertmanagers and OpenShell monitoring, and runs as a cluster's agent.
+What was and was not exercised live is listed under the OpenShift install above. [Deftfolk](https://github.com/Deftfolk) runs 1.1.2 in production until it migrates.
 
 Not yet: separate requester and approver identities with a two-person rule
 ([#58](https://github.com/Deftfolk/sre-core/issues/58)), and an adopter kit for new products

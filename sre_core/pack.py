@@ -85,6 +85,10 @@ def setting(pack: Any, name: str) -> float:
     return default
 
 
+# One Alertmanager matcher (its API's `filter` parameter): label, operator, a double-quoted value.
+ALERT_MATCHER = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,63}(=|!=|=~|!~)"[^"\\\n]{0,500}"$')
+
+
 class PackError(ValueError):
     """The pack is invalid; str() lists every problem."""
 
@@ -176,7 +180,7 @@ def validate(data: Any) -> list[str]:
 
     rt = _keys(p, "routing", d.get("routing"), {"severities", "delegated_teams", "never_investigate",
                                                 "default_owner", "default_team"},
-               frozenset({"skill_by_alert", "default_skill", "owners_file"}) if v2 else frozenset())
+               frozenset({"skill_by_alert", "default_skill", "owners_file", "alert_selector"}) if v2 else frozenset())
     if rt:
         if not isinstance(rt.get("severities"), list) or not rt["severities"] or \
                 not set(rt["severities"]) <= {"critical", "warning", "info"}:
@@ -188,6 +192,10 @@ def validate(data: Any) -> list[str]:
         for k in ("default_owner", "default_team"):
             if not (isinstance(rt.get(k), str) and _NAME.match(rt[k])):
                 p.append(f"routing.{k}: a name")
+        sel = rt.get("alert_selector", [])
+        if not (isinstance(sel, list) and all(isinstance(m, str) and ALERT_MATCHER.match(m) for m in sel)):
+            p.append('routing.alert_selector: Alertmanager matchers, each like namespace=~"a|b" or component="x" '
+                     "(Alertmanager's own filter; an alert must match all of them)")
 
     sc = _keys(p, "schedule", d.get("schedule"), {"timezone", "health_slots"})
     if sc:
@@ -533,7 +541,7 @@ def _openshell_cluster(p: list[str], v: Any) -> None:
     install logs in with (client credentials; the secret is a file in the secrets directory), and the gateway's
     Service the bridge reaches HolmesGPT through."""
     osh = _keys(p, "integrations.openshell", v, {"mode", "endpoint", "gateway", "service", "oidc", "ca_file"},
-                frozenset({"workspace", "insecure", "supervisor_labels", "cli_version"}))
+                frozenset({"workspace", "insecure", "supervisor_labels", "cli_version", "ca_secret", "monitor"}))
     if not osh:
         return
     if not (isinstance(osh.get("endpoint"), str) and _URL.match(osh["endpoint"])):
@@ -543,11 +551,23 @@ def _openshell_cluster(p: list[str], v: Any) -> None:
     for k in ("gateway", "workspace"):
         if k in osh and not (isinstance(osh[k], str) and _K8S_NAME.match(osh[k])):
             p.append(f"integrations.openshell.{k}: a name")
+    if "ca_secret" in osh and not (isinstance(osh["ca_secret"], str) and _K8S_NAME.match(osh["ca_secret"])):
+        p.append("integrations.openshell.ca_secret: the gateway's TLS Secret (its ca.crt builds ca_file when missing)")
+    if "monitor" in osh and not isinstance(osh["monitor"], bool):
+        p.append("integrations.openshell.monitor: true or false (scrape the gateway's metrics and apply OpenShell alerts)")
     if "insecure" in osh and not isinstance(osh["insecure"], bool):
         p.append("integrations.openshell.insecure: true or false (true skips the gateway's TLS check)")
     if "ca_file" in osh and not (isinstance(osh["ca_file"], str) and _SECRET_FILE.match(osh["ca_file"])):
         p.append("integrations.openshell.ca_file: a file name in the secrets directory (the gateway's CA)")
-    svc = _keys(p, "integrations.openshell.service", osh.get("service"), {"namespace", "name", "port"})
+    svc = _keys(p, "integrations.openshell.service", osh.get("service"), {"namespace", "name", "port"},
+                frozenset({"labels"}))
+    if svc and "labels" in svc and not (isinstance(svc["labels"], dict) and svc["labels"] and all(
+            isinstance(k, str) and isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9./_-]{1,253}", k)
+            and re.fullmatch(r"[A-Za-z0-9._-]{0,63}", x) for k, x in svc["labels"].items())):
+        p.append("integrations.openshell.service.labels: the gateway Service's labels {name: value}")
+    if osh.get("monitor") is True and not (svc or {}).get("labels"):
+        p.append("integrations.openshell.monitor needs integrations.openshell.service.labels (a ServiceMonitor selects "
+                 "the gateway Service by its labels)")
     for k in ("namespace", "name"):
         if svc and not (isinstance(svc.get(k), str) and _K8S_NAME.match(svc[k])):
             p.append(f"integrations.openshell.service.{k}: a Kubernetes name")
@@ -683,7 +703,11 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
                frozenset({"github", "openshell", "remediation"}))
     for k in ("prometheus", "alertmanager"):
         sec = _keys(p, f"integrations.{k}", it.get(k), {"mode", "url"},
-                    frozenset({"intake", "auth", "token_env"} if k == "alertmanager" else set())) if it else {}
+                    frozenset({"intake", "auth", "token_env", "also"} if k == "alertmanager" else set())) if it else {}
+        if k == "alertmanager" and sec and "also" in sec and not (isinstance(sec["also"], list) and all(
+                isinstance(u, str) and _URL.match(u) for u in sec["also"])):
+            p.append("integrations.alertmanager.also: more Alertmanager URLs the bridge reads (OpenShift keeps platform "
+                     "and user-workload alerts in two)")
         if k == "alertmanager" and sec and "auth" in sec and not isinstance(sec["auth"], bool):
             p.append("integrations.alertmanager.auth: true (the agent sends a header file) or false")
         if sec and sec.get("mode") not in ("bundled", "external"):

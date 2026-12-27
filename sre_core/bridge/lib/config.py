@@ -54,6 +54,7 @@ _IT = PACK["integrations"] if _V2 else {}
 # ── endpoints and paths ───────────────────────────────────────────────────────────
 REPO = os.environ.get("SRE_INCIDENT_REPO", PACK["github"]["incident_repo"])
 ALERTMANAGER = os.environ.get("ALERTMANAGER_URL", _IT["alertmanager"]["url"] if _V2 else "")
+ALERTMANAGERS_ALSO = tuple(_IT["alertmanager"].get("also") or ()) if _V2 else ()   # OpenShift: platform + user workload
 HOLMES_URL = os.environ.get("HOLMES_URL", "http://127.0.0.1:5050")
 HOLMES_MODEL = os.environ.get("HOLMES_MODEL", "")       # override; else config.yaml `model:` (make eval)
 HOLMES_TIMEOUT = int(sre_pack.setting(PACK, "holmes_timeout_seconds"))
@@ -140,6 +141,10 @@ DEFAULT_SKILL = PACK["routing"].get("default_skill", "container-crashloop")
 NEVER = set(PACK["routing"]["never_investigate"])  # never investigated, never paged
 DEFAULT_OWNER = PACK["routing"]["default_owner"]   # owner when the owners map names none (the platform repo)
 DEFAULT_TEAM = PACK["routing"]["default_team"]     # team label of the platform's own alerts
+# The alerts this bridge sees at all (Alertmanager matches them): the pack's routing.alert_selector, plus the older
+# ALERTMANAGER_ALERTNAME (one alert name). Empty: every alert Alertmanager holds.
+ALERT_SELECTOR = list(PACK["routing"].get("alert_selector", ())) + (
+    [f'alertname="{ALERTMANAGER_ALERTNAME}"'] if ALERTMANAGER_ALERTNAME else [])
 LABEL_PREFIX = PACK["namespace"]["label_prefix"]   # launchd labels of host jobs
 PAGING_ACK_PROP = PACK["paging"]["ack_prop"]       # Mattermost post prop of a critical page
 HTTP_HANDLER_TIMEOUT = 10                          # seconds a client may take per request (slowloris)

@@ -354,3 +354,55 @@ def test_the_bridge_bundle_keeps_a_newline_between_files_and_conversations_follo
     assert {"name": "CHATOPS_CONVERSATIONS", "value": "1"} in envs
     d.setdefault("settings", {})["conversations"] = 0
     assert pack.validate(d) == []
+
+
+def test_the_gateway_ca_file_is_built_from_the_cluster_only_when_missing(tmp_path):
+    import os, subprocess, yaml, jinja2
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    tasks = yaml.safe_load((root / "ansible_collections/deftfolk/sre_core/roles/install/tasks/openshift.yml").read_text())
+    task = next(t for t in tasks if t.get("name", "").startswith("The gateway's CA file"))
+    cmd = jinja2.Template(task["ansible.builtin.shell"]["cmd"]).render(
+        sre_secrets_dir=str(tmp_path), sre_gw={"ca_file": "gw-ca.crt", "service": {"namespace": "openshell"}})
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "oc").write_text('#!/bin/sh\ncase "$*" in *secret*) printf "R1dDQQ==";; *) printf "INGRESS";; esac\n')
+    (bin_ / "oc").chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"}
+    out = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, env=env)
+    f = tmp_path / "gw-ca.crt"
+    assert out.returncode == 0 and "BUILT" in out.stdout and f.read_text() == "GWCA\nINGRESS\n"
+    assert oct(f.stat().st_mode & 0o777) == "0o600"
+    f.write_text("MINE\n")
+    out = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, env=env)
+    assert out.returncode == 0 and "BUILT" not in out.stdout and f.read_text() == "MINE\n"
+
+
+def test_openshell_monitoring_is_opt_in_and_each_rule_queries_only_its_own_namespace():
+    import json, re, yaml
+    from pathlib import Path
+    from sre_core import pack, render
+    root = Path(__file__).resolve().parents[1]
+    f = root / "tests" / "fixtures" / "openshift-v3" / "pack.json"
+    d = json.loads(f.read_text())
+    img = "r@sha256:" + "0" * 64
+    assert "40-openshell-monitoring.yaml" not in render.openshift_manifests(pack._freeze(d), f.parent, img, "10.0.0.1")
+    d["integrations"]["openshell"]["monitor"] = True
+    assert any("needs integrations.openshell.service.labels" in x for x in pack.validate(d))
+    d["integrations"]["openshell"]["service"]["labels"] = {"app": "openshell"}
+    assert pack.validate(d) == []
+    m = render.openshift_manifests(pack._freeze(d), f.parent, img, "10.0.0.1")
+    docs = [x for x in yaml.safe_load_all(m["40-openshell-monitoring.yaml"]) if x]
+    mons = {x["metadata"]["namespace"]: x for x in docs if x["kind"] == "ServiceMonitor"}
+    assert mons["openshell"]["spec"]["selector"]["matchLabels"] == {"app": "openshell"}
+    assert mons["openshell"]["spec"]["endpoints"][0]["port"] == "metrics"
+    skills = {p.name for p in (root / "skills").iterdir() if p.is_dir()}
+    names = set()
+    for rule_doc in (x for x in docs if x["kind"] == "PrometheusRule"):
+        ns = rule_doc["metadata"]["namespace"]
+        for r in rule_doc["spec"]["groups"][0]["rules"]:
+            names.add(r["alert"])
+            assert set(re.findall(r'namespace="([^"]+)"', r["expr"])) == {ns}, r["alert"]   # user-workload scoping
+            assert r["labels"]["component"] == "openshell" and r["annotations"]["skill"] in skills, r["alert"]
+    assert {"OpenShellComponentDown", "SandboxPodCrashLooping", "OpenShellVolumeFilling", "OpenShellRelayRejections",
+            "OpenShellSupervisorSessionsLost", "SandboxNotReady"} <= names
