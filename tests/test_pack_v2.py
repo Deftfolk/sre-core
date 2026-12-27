@@ -55,7 +55,7 @@ def _v2():
     (lambda d: d["actions"].update(signer="anyone"), "actions.signer"),
     (lambda d: d["eval"].update(min_pass_rate=0.5), "never lower it"),
     (lambda d: d["eval"].update(runs=2), "odd number"),
-    (lambda d: d["sandbox"]["extra_endpoints"][0].update(methods=["POST"]), "read-only only"),
+    (lambda d: d["sandbox"]["egress"][0].update(rules=[{"method": "DELETE", "path": "/**"}]), "reads only"),
     (lambda d: d["budgets"].update(daily_cap=0), "budgets.daily_cap"),
     (lambda d: d.update(extra=1), "unknown extra"),
 ])
@@ -118,47 +118,111 @@ def test_flow_renders_temporals_dynamic_config_only_when_enabled(tmp_path):
     assert out["temporal/dynamicconfig.yaml"].count("limit.maxIDLength") == 1 and "forceSearchAttributes" not in out["temporal/dynamicconfig.yaml"]
 
 
-LOKI = {"grafana/loki": {"config": {"api_url": "http://loki.internal:3100", "api_key": "{{ env.SRE_TOOLSET_LOKI_KEY }}"}}}
+LOKI = {"grafana/loki": {"enabled": True, "config": {"api_url": "http://loki.internal:3100",
+                                                     "api_key": "{{ env.SRE_TOOLSET_LOKI_KEY }}"}}}
 
 
-def test_builtin_toolsets_are_allowlisted_and_their_credentials_never_live_in_the_pack():
+def test_any_upstream_toolset_may_be_configured_but_credentials_never_live_in_the_pack():
     d = _v2()
-    d["holmes"]["builtin_toolsets"] = LOKI
-    assert pack.validate(d) == []                                                     # sandboxed (the fixture)
-    d["holmes"]["builtin_toolsets"] = {"grafana/loki": {"config": {"api_key": "{{ env.SRE_TOOLSET_LOKI_KEY }}"}}}
-    assert any("api_url: an http(s) URL" in x for x in pack.validate(d))           # the egress rule needs a host
-    d["holmes"]["builtin_toolsets"] = {"elasticsearch/data": {"config": {"api_url": "https://es:9200",
-                                                                         "password": "{{ env.SRE_TOOLSET_ES_PW }}"}}}
-    assert any("password cannot be placed by the sandbox yet" in x for x in pack.validate(d))
-    d["holmes"]["builtin_toolsets"] = LOKI
-    assert pack.toolset_env(d["holmes"]) == ["SRE_TOOLSET_LOKI_KEY"]
+    d["holmes"]["config"] = {"toolsets": LOKI}
+    assert pack.validate(d) == [] and pack.toolset_env(d) == ["SRE_TOOLSET_LOKI_KEY"]
+    d["holmes"]["builtin_toolsets"] = LOKI                                            # removed in 2.0
+    assert any("holmes: unknown builtin_toolsets" in x for x in pack.validate(d))
+    d = _v2()
+    d["holmes"]["config"] = {"toolsets": {"kubernetes/core": {"enabled": True}, "openshift/core": {"enabled": True},
+                                          "datadog/general": {"enabled": True, "config": {"site": "datadoghq.eu"}}},
+                             "max_steps": 30}
+    assert pack.validate(d) == []                                                     # the core does not choose tools
     for bad, problem in [
-            ({"kubernetes/core": {"config": {"x": "y"}}}, "not a read-only built-in"),
-            ({"datadog/general": {"config": {"api_url": "u"}}}, "not a read-only built-in"),
-            ({"grafana/loki": {"config": {"api_url": "u", "api_key": "glsa_literal_secret"}}}, "a credential"),
-            ({"grafana/loki": {"config": {"api_url": "{{ env.HOME }}"}}}, "only credentials"),
-            ({"grafana/loki": {"config": {}}}, "a non-empty object"),
-            ({"grafana/loki": {"config": {"api_url": "u"}, "enabled": True}}, "unknown enabled")]:
-        d["holmes"]["builtin_toolsets"] = bad
+            ({"toolsets": {"bash": {"enabled": True}}}, "bash: cannot be enabled"),
+            ({"toolsets": {"bash": {}}}, "bash: cannot be enabled"),                   # enabled unless it says false
+            ({"toolsets": {"grafana/loki": {"config": {"api_url": "http://l:1", "api_key": "glsa_literal"}}}},
+             "a credential"),
+            ({"mcp_servers": {"x": {"config": {"url": "http://m:1", "headers": {"Authorization": "Bearer abc"}}}}},
+             "a credential"),
+            ({"toolsets": {"grafana/loki": {"config": {"api_url": "{{ env.HOME }}"}}}}, "may reference the environment"),
+            ({"model": "x"}, "holmes.config.model: set by the core"),
+            ({"custom_toolsets": []}, "holmes.config.custom_toolsets: set by the core"),
+            ({"toolsets": []}, "holmes.config.toolsets: an object")]:
+        d["holmes"]["config"] = bad
+        assert any(problem in x for x in pack.validate(d)), (bad, pack.validate(d))
+    d["holmes"]["config"] = {"toolsets": {"bash": {"enabled": False}}}
+    assert pack.validate(d) == []
+
+
+def test_every_credential_has_a_place_known_toolsets_or_sandbox_egress():
+    d = _v2()
+    d["holmes"]["config"] = {"toolsets": {"grafana/loki": {"enabled": True, "config": {"api_key": "{{ env.SRE_TOOLSET_LOKI_KEY }}"}}}}
+    assert any("api_url: an http(s) URL" in x for x in pack.validate(d))           # a known source needs its host
+    d["holmes"]["config"] = {"toolsets": {"servicenow/tables": {"enabled": True, "config": {
+        "api_url": "https://acme.service-now.com", "api_key": "{{ env.SRE_TOOLSET_SNOW }}"}}}}
+    assert any("SRE_TOOLSET_SNOW: nowhere to place it" in x for x in pack.validate(d))
+    d["sandbox"]["egress"] = [{"host": "acme.service-now.com", "port": 443,
+                               "credential": {"env": "SRE_TOOLSET_SNOW", "auth_style": "header", "header_name": "x-sn-apikey"}}]
+    assert pack.validate(d) == [] and pack.toolset_env(d) == ["SRE_TOOLSET_SNOW"]
+    for bad, problem in [
+            ({"host": "h", "port": 1, "rules": [{"method": "DELETE", "path": "/**"}]}, "reads only"),
+            ({"host": "h", "port": 1, "rules": [{"method": "PUT", "path": "/x"}]}, "reads only"),
+            ({"host": "h", "port": 0}, "port"),
+            ({"host": "h", "port": 1, "binaries": ["kubectl"]}, "absolute executable paths"),
+            ({"host": "h", "port": 1, "binaries": ['/bin/x"}\n  evil: 1']}, "absolute executable paths"),
+            ({"host": "h", "port": 1, "rules": [{"method": "GET", "path": '/x"\n'}]}, "reads only"),
+            ({"host": "h", "port": 1, "credential": {"env": "OTHER", "auth_style": "bearer", "header_name": "authorization"}},
+             "credential: {env: SRE_TOOLSET_"),
+            ({"host": "h", "port": 1, "protocol": "graphql"}, "GraphQL endpoint's path"),
+            ({"host": "h", "port": 1, "write": True}, "unknown write")]:
+        d["sandbox"]["egress"] = [bad]
         assert any(problem in x for x in pack.validate(d)), (bad, pack.validate(d))
 
 
-def test_builtin_toolsets_render_into_holmes_config_but_not_into_an_eval(tmp_path):
+def test_upstream_config_renders_as_it_is_with_only_bash_forced_off_and_not_into_an_eval(tmp_path):
     import yaml
     from sre_core import render
     shutil.copytree(V2.parent, tmp_path / "p")
     f = tmp_path / "p" / "pack.json"
     before = render.gate_sha(pack.load(f), f.parent)
     d = json.loads(f.read_text())
-    d["holmes"]["builtin_toolsets"] = LOKI
+    d["holmes"]["config"] = {"toolsets": {**LOKI, "kubernetes/core": {"enabled": True}}, "max_steps": 40,
+                             "mcp_servers": {"cluster": {"description": "reads", "config": {"url": "http://mcp:8080/mcp",
+                                                                                            "mode": "streamable-http"}}}}
     f.write_text(json.dumps(d))
     p = pack.load(f)
     cfg = yaml.safe_load(render.render(p, f.parent)["holmes/config.yaml"])
     assert cfg["toolsets"]["grafana/loki"] == {"enabled": True, "config": LOKI["grafana/loki"]["config"]}
-    assert cfg["toolsets"]["bash"] == {"enabled": False} and cfg["toolsets"]["kubernetes/core"] == {"enabled": False}
+    assert cfg["toolsets"]["kubernetes/core"] == {"enabled": True} and cfg["toolsets"]["bash"] == {"enabled": False}
+    assert "openshift/core" not in cfg["toolsets"]                                    # upstream's default applies
+    assert cfg["max_steps"] == 40 and cfg["mcp_servers"]["cluster"]["config"]["url"] == "http://mcp:8080/mcp"
     ev = yaml.safe_load(render.render(p, f.parent, eval_url="http://host.containers.internal:1")["holmes/config.yaml"])
-    assert "grafana/loki" not in ev["toolsets"]
+    assert "grafana/loki" not in ev["toolsets"] and "mcp_servers" not in ev        # an eval replays fixtures only
+    assert ev["toolsets"]["kubernetes/core"] == {"enabled": False}
     assert render.gate_sha(p, f.parent) != before                    # the model gains tools: the eval must re-run
+
+
+def test_sandbox_egress_becomes_policy_or_a_placeholder_credential(tmp_path):
+    import yaml
+    from sre_core import render
+    shutil.copytree(V2.parent, tmp_path / "p")
+    f = tmp_path / "p" / "pack.json"
+    d = json.loads(f.read_text())
+    d["holmes"]["config"] = {"toolsets": {"kubernetes/core": {"enabled": True}}}
+    d["sandbox"]["egress"] = [
+        {"host": "api.cluster.example", "port": 6443, "binaries": ["/usr/local/bin/kubectl"],
+         "rules": [{"method": "GET", "path": "/api/**"}, {"method": "GET", "path": "/apis/**"}],
+         "credential": {"env": "SRE_TOOLSET_KUBE", "auth_style": "bearer", "header_name": "authorization"}},
+        {"host": "thanos.example", "port": 9091,
+         "rules": [{"method": "GET", "path": "/api/v1/**"}, {"method": "POST", "path": "/api/v1/query_range"}]}]
+    f.write_text(json.dumps(d))
+    out = render.render(pack.load(f), f.parent)
+    prof = yaml.safe_load(out["openshell/profile-toolsets.yaml"])
+    assert [c["env_vars"] for c in prof["credentials"]] == [["SRE_TOOLSET_KUBE"]]
+    assert prof["endpoints"][0]["host"] == "api.cluster.example"
+    assert {r["allow"]["method"] for r in prof["endpoints"][0]["rules"]} == {"GET"}
+    assert {"path": "/usr/local/bin/kubectl"} in prof["binaries"]
+    pol = yaml.safe_load(out["openshell/holmes-policy.yaml"])["network_policies"]
+    own = [v for k, v in pol.items() if k.startswith("sre-egress-")]
+    assert len(own) == 1 and own[0]["endpoints"][0]["host"] == "thanos.example"
+    assert own[0]["binaries"] == [{"path": "/usr/local/bin/python3*"}, {"path": "/venv/bin/python*"}]
+    assert "thanos.example" not in [e["host"] for e in pol["sre-metrics"]["endpoints"]]
 
 
 def test_openshell_bundled_or_the_products_own_gateway_and_the_cli_the_observer_and_actuator_share():
@@ -195,10 +259,11 @@ def test_sandboxed_toolsets_get_egress_and_a_credential_profile_with_placeholder
     shutil.copytree(V2.parent, tmp_path / "p")
     f = tmp_path / "p" / "pack.json"
     d = json.loads(f.read_text())
-    d["holmes"]["builtin_toolsets"] = {**LOKI,
-        "datadog/logs": {"config": {"api_key": "{{ env.SRE_TOOLSET_DD_API }}", "app_key": "{{ env.SRE_TOOLSET_DD_APP }}"}},
-        "newrelic": {"config": {"api_key": "{{ env.SRE_TOOLSET_NR }}", "account_id": "1"}},
-        "victorialogs": {"config": {"api_url": "http://vl.internal:9428"}}}
+    d["holmes"]["config"] = {"toolsets": {**LOKI,
+        "datadog/logs": {"enabled": True, "config": {"api_key": "{{ env.SRE_TOOLSET_DD_API }}",
+                                                     "app_key": "{{ env.SRE_TOOLSET_DD_APP }}"}},
+        "newrelic": {"enabled": True, "config": {"api_key": "{{ env.SRE_TOOLSET_NR }}", "account_id": "1"}},
+        "victorialogs": {"enabled": True, "config": {"api_url": "http://vl.internal:9428"}}}}
     f.write_text(json.dumps(d))
     out = render.render(pack.load(f), f.parent)
     prof = yaml.safe_load(out["openshell/profile-toolsets.yaml"])

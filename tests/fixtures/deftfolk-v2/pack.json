@@ -153,12 +153,15 @@
     "cases": "evals/cases"
   },
   "sandbox": {
-    "extra_endpoints": [
+    "egress": [
       {
         "host": "host.openshell.internal",
         "port": 19706,
-        "methods": [
-          "GET"
+        "rules": [
+          {
+            "method": "GET",
+            "path": "/**"
+          }
         ]
       }
     ]

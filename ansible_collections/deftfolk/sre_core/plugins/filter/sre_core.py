@@ -57,9 +57,9 @@ def sre_eval_ok(path, last_text):
 
 
 def sre_toolset_env(path):
-    """The environment variables the pack's built-in toolsets read credentials from (holmes.builtin_toolsets)."""
+    """The environment variables HolmesGPT's data sources read credentials from (holmes.config, sandbox.egress)."""
     pack, _ = _core()
-    return pack.toolset_env(pack.load(path)["holmes"])
+    return pack.toolset_env(pack.load(path))
 
 
 class FilterModule:

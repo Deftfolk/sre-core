@@ -44,9 +44,10 @@ It is product-agnostic. A product becomes SRE-managed by writing a **pack**: its
 skills and its action catalog. The core ships the agent loop, the approval check, the guards, the observer,
 and the executors. Secrets stay in the product's secrets directory. They never go in the core or in a pack.
 
-- **Investigates, never executes.** Holmes gets read-only tools, runs in an
-  [OpenShell](https://github.com/ai-openshell/openshell) sandbox with deny-by-default egress, and holds no
-  write credential, no container socket and no signing key. A cluster MCP server, when a product adds one,
+- **Investigates, never executes.** Holmes runs as upstream ships it, with all its toolsets, in an
+  [OpenShell](https://github.com/ai-openshell/openshell) sandbox with deny-by-default egress. What it can reach
+  is read-only: the sandbox allows read methods only, per host and per binary, and holds no write credential,
+  no container socket and no signing key. Only the bash toolset is always off. A cluster MCP server, when a product adds one,
   is for those reads. It is not how an action runs.
 - **Approval you can trust.** An action runs only after an approver's reaction, by account ID, on the
   actuator bot's own unedited, top-level, non-webhook card whose text states the signed action. The actuator
@@ -239,6 +240,50 @@ sre-pack/
 └── plugins.py       optional: executors, gates and observer views only this product has
 ```
 
+HolmesGPT's own configuration goes in `pack.json` as upstream writes it, under `holmes.config`: `toolsets`,
+`mcp_servers`, `max_steps` and any other upstream setting. The core does not pick the agent's tools. Upstream's
+default toolsets stay on, and a toolset whose backend is unreachable fails its prerequisite check and becomes
+available once it passes (HolmesGPT re-checks every 300 s). The core supplies two things:
+
+- **Credentials.** A credential is written as `"{{ env.SRE_TOOLSET_<NAME> }}"`, and its value is a 0600 file of
+  that name in the secrets directory. The sandbox holds only an OpenShell placeholder, and the supervisor adds the
+  real value in one header, on one host.
+- **Network policy.** `sandbox.egress` lists where Holmes may connect: host, port, read rules (`GET`, `HEAD`, or a
+  `POST` for search, PromQL and MCP calls), the executables allowed to connect, and optionally the credential added
+  there. Common data sources (Loki, Tempo, Grafana, Elasticsearch, Datadog, New Relic, VictoriaLogs) need no entry:
+  the core knows their hosts and headers.
+
+This example is the shape tested on OpenShift on 2026-12-27: a read-only cluster MCP server through upstream's
+`mcp_servers`, and an in-cluster service that needs a bearer token, where Holmes held only the placeholder:
+
+```json
+"holmes": {
+  "config": {
+    "mcp_servers": {"openshift": {"description": "OpenShift resources, read only",
+      "config": {"url": "http://openshift-mcp.sre-agent.svc.cluster.local:8080/mcp", "mode": "streamable-http"}}}
+  }
+},
+"sandbox": {
+  "egress": [
+    {"host": "openshift-mcp.sre-agent.svc.cluster.local", "port": 8080,
+     "rules": [{"method": "POST", "path": "/mcp"}, {"method": "GET", "path": "/mcp"}]},
+    {"host": "observer.sre-agent.svc.cluster.local", "port": 8080, "binaries": ["/usr/bin/curl"],
+     "rules": [{"method": "GET", "path": "/v1/**"}],
+     "credential": {"env": "SRE_TOOLSET_OBSERVER", "auth_style": "bearer", "header_name": "authorization"}}
+  ]
+}
+```
+
+What the sandbox enforces, and its limits (OpenShell 0.1.x, tested on Podman and OpenShift):
+
+- **The host is the exact name the client uses.** Every name gets a synthetic address and the policy matches by name.
+  The sandbox has no DNS search domains, so use a service's full name (`<svc>.<ns>.svc.cluster.local`).
+- **Methods and executables are enforced.** A `DELETE` to an egress host is refused with 403, and an executable that
+  is not listed is refused even on an allowed host.
+- **A credential needs a server certificate the supervisor trusts.** The supervisor terminates TLS to add the real
+  value. An HTTPS upstream signed by a private CA, such as a cluster's own API server, fails at that step. For
+  in-cluster sources, use HTTP inside the cluster (an MCP server, the observer) or a certificate the supervisor trusts.
+
 The flagship catalog entry names the sandbox and the alert that may start it:
 
 ```json
@@ -343,13 +388,14 @@ model and the image.
 - [`CONTRACT.md`](CONTRACT.md): roles, autonomy levels and guards
 - [`AGENTS.md`](AGENTS.md): the invariants and how a change is proven
 - [`docs/TOPOLOGY.md`](docs/TOPOLOGY.md): deployment, hardening and lifecycle
+- [`docs/MIGRATION-2.0.md`](docs/MIGRATION-2.0.md): moving a pack to 2.0 (HolmesGPT's upstream config)
 - [`docs/REMEDIATION-ROADMAP.md`](docs/REMEDIATION-ROADMAP.md): what comes next (R0–R5)
 - [`docs/BUILD-VS-ADOPT.md`](docs/BUILD-VS-ADOPT.md): why HolmesGPT, Ansible and Temporal
 - [`docs/research/`](docs/research/): research notes and audits
 
 ## Status
 
-**Last release: 1.1.2**, in production for [Deftfolk](https://github.com/Deftfolk) at the APPROVE level.
+**Last release: 2.0.0** (HolmesGPT as upstream ships it; `docs/MIGRATION-2.0.md`). [Deftfolk](https://github.com/Deftfolk) runs 1.1.2 in production at the APPROVE level until it migrates.
 
 The flagship path on current `main` has been run end to end: a stopped OpenShell sandbox, a read-only
 investigation, a signed card, the approval re-read, one gateway start, and the sandbox Ready again. A deny

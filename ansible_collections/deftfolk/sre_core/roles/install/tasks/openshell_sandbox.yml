@@ -5,7 +5,7 @@
 # product runs there.
 #
 #   profiles   sre-llm (the model endpoint), sre-ops (the observer; Alertmanager when it needs auth), sre-toolsets
-#              (the pack's built-in data sources): imported, or updated when the rendered file changed
+#              (HolmesGPT's data sources: holmes.config and sandbox.egress): imported, or updated when the rendered file changed
 #   providers  their credentials from model.env and the secrets directory, updated only when their hash changes;
 #              the sandbox only ever sees placeholders
 #   sandbox    holmesgpt: the pinned upstream HolmesGPT image (images.json holmes), the rendered policy and the core's
@@ -44,7 +44,7 @@
   changed_when: "'CREATED' in sre_osh_workspace.stdout"
   when: not ansible_check_mode
 
-- name: Does the pack's built-in toolsets need a credential profile (rendered by the core)?
+- name: Do HolmesGPT's data sources need a credential profile (rendered by the core)?
   ansible.builtin.stat:
     path: "{{ sre_config_dir }}/openshell/profile-toolsets.yaml"
   register: sre_osh_toolsets_profile
@@ -72,7 +72,6 @@
       env:
         HOLMES_CONFIGPATH_DIR: /tmp/.holmes
         MODEL_LIST_FILE_LOCATION: /sandbox/sre-agent/holmes/model_list.yaml
-        ENABLED_BY_DEFAULT_TOOLSETS: ""
         ENABLE_TELEMETRY: "false"
         ROBUSTA_AI: "false"
         LITELLM_LOCAL_MODEL_COST_MAP: "True"
@@ -114,7 +113,7 @@
     not ansible_check_mode and item.checksum is defined
     and item.checksum != lookup('ansible.builtin.file', sre_osh_dir ~ '/state/ws-sre/profiles/' ~ item.item ~ '.applied', errors='ignore') | default('', true)
 
-- name: The built-in toolsets' credential profile (rendered by the core from the pack)
+- name: The data sources' credential profile (rendered by the core from the pack)
   ansible.builtin.shell:
     cmd: >-
       set -eu;

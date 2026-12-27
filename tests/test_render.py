@@ -113,12 +113,13 @@ def test_bundled_prometheus_scrapes_the_observer_and_the_bridge_and_loads_every_
     assert "prometheus/rules/sre.json" in render.render(*_pack())                     # the product's own rules
 
 
-def test_the_sandbox_policy_opens_only_the_metrics_ports_and_read_only_extras():
+def test_the_sandbox_policy_opens_only_the_metrics_ports_and_the_packs_read_only_egress():
     pol = yaml.safe_load(render.render(*_pack())["openshell/holmes-policy.yaml"])
     eps = pol["network_policies"]["sre-metrics"]["endpoints"]
-    assert [e["port"] for e in eps] == [19700, 19701, 19706]
-    assert {r["allow"]["method"] for r in eps[2]["rules"]} == {"GET"}
+    assert [e["port"] for e in eps] == [19700, 19701]
     assert all(r["allow"]["method"] in ("GET", "POST") for e in eps for r in e["rules"])
+    own = pol["network_policies"]["sre-egress-0"]["endpoints"]
+    assert [e["port"] for e in own] == [19706] and {r["allow"]["method"] for r in own[0]["rules"]} == {"GET"}
     assert "/tmp" in pol["filesystem_policy"]["read_write"] and "/" not in pol["filesystem_policy"]["read_write"]
 
 

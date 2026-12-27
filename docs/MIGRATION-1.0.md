@@ -22,9 +22,8 @@ names no gateway, is refused when it loads, with a pointer to this page.
   there.
 - **With `bundled`, remove `integrations.openshell.cli`.** The core installs the pinned CLI at
   `<state_root>/sre/openshell/os`, and the observer and the actuator use it there.
-- **`holmes.builtin_toolsets`:** these keep working. Each needs an `api_url` (Datadog and New Relic have defaults),
-  and credentials can be an API key or token only. Basic auth and custom header maps are refused in the sandbox for
-  now.
+- **`holmes.builtin_toolsets`:** these keep working in 1.x. 2.0 replaces them with `holmes.config.toolsets`
+  (`docs/MIGRATION-2.0.md`).
 - **Alertmanager with `auth: true`:** this keeps working. The credential becomes a provider placeholder.
 
 ## What the install does on the next run

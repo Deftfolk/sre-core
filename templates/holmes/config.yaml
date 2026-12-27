@@ -1,30 +1,11 @@
 # sre-core: HolmesGPT server config, rendered from the product pack (sre_core.render). Never edit the rendered
-# copy. Investigate-only: Prometheus, read-only custom toolsets and the read-only built-ins the pack enables
-# (holmes.builtin_toolsets, credentials from the environment); every other built-in is off and the pod also sets
-# ENABLED_BY_DEFAULT_TOOLSETS="".
+# copy. HolmesGPT runs as upstream ships it: upstream's default toolsets, plus the pack's upstream config as it is
+# (holmes.config: toolsets, mcp_servers, ...). A toolset whose backend is unreachable fails its prerequisite check
+# and stays unavailable until it passes (HolmesGPT re-checks every 300 s). The core supplies credentials (OpenShell
+# placeholders) and the sandbox's network policy; it switches off only what invariant 1 forbids (the bash toolset).
 model: @@MODEL@@
-max_steps: 20
+max_steps: @@MAX_STEPS@@
 custom_skill_paths:
   - @@SKILLS_DIR@@
 custom_toolsets:
 @@CUSTOM_TOOLSETS@@
-toolsets:
-  prometheus/metrics:
-    enabled: @@PROMETHEUS_ENABLED@@
-    subtype: prometheus
-    config:
-      prometheus_url: @@PROMETHEUS_URL@@
-@@BUILTIN_TOOLSETS@@  bash: {enabled: false}
-  internet: {enabled: false}
-  connectivity_check: {enabled: false}
-  robusta: {enabled: false}
-  kubernetes/core: {enabled: false}
-  kubernetes/logs: {enabled: false}
-  kubernetes/live-metrics: {enabled: false}
-  kubernetes/kube-prometheus-stack: {enabled: false}
-  helm/core: {enabled: false}
-  openshift/core: {enabled: false}
-  openshift/logs: {enabled: false}
-  openshift/security: {enabled: false}
-  openshift/live-metrics: {enabled: false}
-  docker/core: {enabled: false}

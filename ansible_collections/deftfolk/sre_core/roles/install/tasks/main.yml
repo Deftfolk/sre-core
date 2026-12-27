@@ -61,7 +61,7 @@
   when: not ansible_check_mode
   no_log: true
 
-- name: The credentials the pack's built-in toolsets read (holmes.builtin_toolsets; names only)
+- name: The credentials HolmesGPT's data sources read (holmes.config, sandbox.egress; names only)
   ansible.builtin.set_fact:
     sre_toolset_env_names: "{{ sre_pack_file | deftfolk.sre_core.sre_toolset_env }}"
   environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}

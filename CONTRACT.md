@@ -7,8 +7,10 @@ with conformance tests.
 
 ## 1. Roles (never blurred)
 
-- **HolmesGPT investigates and proposes.** Read-only toolsets only (bash, internet, kubernetes, docker and
-  every write-capable toolset explicitly off); no write credential, no container-runtime socket, no HMAC key.
+- **HolmesGPT investigates and proposes.** It runs as upstream ships it, with every toolset it has; read-only rests
+  on what it can reach, not on which tools are switched on: read-only credentials, the sandbox's egress policy (read
+  methods only, per host and per binary), and the bash toolset always off. No write credential, no
+  container-runtime socket, no HMAC key.
   It always runs in an OpenShell sandbox, in the `sre` workspace of the stack's gateway (since 1.0): credentials only as
   placeholders (the one real value it holds is the key its own API checks on incoming requests), egress
   deny-by-default and allow-listed per binary, a read-only filesystem but /tmp. It may veto

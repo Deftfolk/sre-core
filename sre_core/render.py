@@ -122,56 +122,9 @@ def _fill(text: str, v: dict[str, str], where: str) -> str:
     return out
 
 
-def _extra_endpoints(pack: Any) -> str:
-    out = []
-    for e in (pack.get("sandbox") or {}).get("extra_endpoints", ()):
-        rules = "\n".join(f'          - allow: {{method: {m}, path: "/**"}}' for m in e["methods"])
-        out.append(f"      - host: {e['host']}\n        port: {e['port']}\n        protocol: rest\n"
-                   f"        enforcement: enforce\n        rules:\n{rules}")
-    return "\n".join(out)
-
-
-# How each built-in toolset (pack.BUILTIN_TOOLSETS) reaches its backend from the OpenShell sandbox: where each
-# credential goes (the supervisor swaps the placeholder in that header only, on these endpoints only), the read
-# paths beyond GET (their search APIs are POSTs) and a default host when the toolset has one. New Relic's NerdGraph
-# is GraphQL, which can mutate: queries only (OpenShell's graphql protocol with the read-only preset).
-SANDBOX_TOOLSETS: dict[str, dict[str, Any]] = {
-    "grafana/loki": {"creds": {"api_key": ("bearer", "authorization")}},
-    "grafana/tempo": {"creds": {"api_key": ("bearer", "authorization")}},
-    "grafana/dashboards": {"creds": {"api_key": ("bearer", "authorization")}},
-    "victorialogs": {"creds": {"bearer_token": ("bearer", "authorization")}, "post": ["/select/logsql/**"]},
-    "elasticsearch/data": {"creds": {"api_key": ("header", "authorization")}, "post": ["/_search", "/**/_search", "/**/_count"]},
-    "elasticsearch/cluster": {"creds": {"api_key": ("header", "authorization")}},
-    "datadog/logs": {"creds": {"api_key": ("header", "dd-api-key"), "app_key": ("header", "dd-application-key")},
-                     "post": ["/api/v2/logs/events/search"], "default": "https://api.datadoghq.com"},
-    "datadog/metrics": {"creds": {"api_key": ("header", "dd-api-key"), "app_key": ("header", "dd-application-key")},
-                        "default": "https://api.datadoghq.com"},
-    "datadog/traces": {"creds": {"api_key": ("header", "dd-api-key"), "app_key": ("header", "dd-application-key")},
-                       "post": ["/api/v2/spans/events/search", "/api/v2/spans/analytics/aggregate"],
-                       "default": "https://api.datadoghq.com"},
-    "newrelic": {"creds": {"api_key": ("header", "api-key")}, "graphql": "/graphql"},
-}
-
-
 def sandbox_toolset_endpoints(pack: Any) -> list[dict[str, Any]]:
-    """[{name, host, port, rules, graphql, creds: [(env var, auth_style, header)]}] for the pack's built-in toolsets,
-    as the sandbox reaches them (pack.validate refuses one whose host cannot be known)."""
-    out = []
-    for name, spec in sorted((pack["holmes"].get("builtin_toolsets") or {}).items()):
-        how, cfg = SANDBOX_TOOLSETS[name], spec["config"]
-        if name == "newrelic":
-            url = urlparse("https://api.eu.newrelic.com" if cfg.get("is_eu_datacenter") else "https://api.newrelic.com")
-        else:
-            url = urlparse(str(cfg.get("api_url") or how.get("default") or ""))
-        creds = []
-        for key, (style, header) in how["creds"].items():
-            m = pack_mod.TOOLSET_ENV.match(str(cfg.get(key) or ""))
-            if m:
-                creds.append((m.group(1), style, header))
-        out.append({"name": name, "host": url.hostname, "port": url.port or (443 if url.scheme == "https" else 80),
-                    "rules": [("GET", "/**")] + [("POST", p) for p in how.get("post", [])],
-                    "graphql": how.get("graphql"), "creds": creds})
-    return out
+    """Where the sandboxed HolmesGPT connects for its data sources (pack.source_endpoints)."""
+    return pack_mod.source_endpoints(pack)
 
 
 def _endpoint_yaml(e: dict[str, Any], indent: str) -> str:
@@ -184,20 +137,109 @@ def _endpoint_yaml(e: dict[str, Any], indent: str) -> str:
 
 
 def toolsets_profile(pack: Any) -> str:
-    """The sre-toolsets provider profile: every built-in toolset that carries a credential (placeholders only)."""
+    """The sre-toolsets provider profile: every data source that carries a credential (placeholders only)."""
     eps = [e for e in sandbox_toolset_endpoints(pack) if e["creds"]]
     if not eps:
         return ""
     creds = sorted({c for e in eps for c in e["creds"]})
-    lines = ["# Managed by sre-core: credentials of the pack's built-in toolsets (holmes.builtin_toolsets). The sandbox",
+    bins = sorted({b for e in eps for b in e["binaries"]})
+    lines = ["# Managed by sre-core: credentials of HolmesGPT's data sources (holmes.config, sandbox.egress). The sandbox",
              "# holds placeholders; the supervisor adds each real value only in its header, only on these endpoints.",
-             "id: sre-toolsets", 'display_name: "SRE agent built-in data sources"', "category: other", "credentials:"]
+             "id: sre-toolsets", 'display_name: "SRE agent data sources"', "category: other", "credentials:"]
     lines += [f"  - {{name: {env.lower().replace('_', '-')}, env_vars: [{env}], required: true, auth_style: {style}, "
               f"header_name: {header}}}" for env, style, header in creds]
     lines.append("endpoints:")
     lines += [_endpoint_yaml(e, "  ") for e in eps]
-    lines.append('binaries: [{path: "/usr/local/bin/python3*"}, {path: "/venv/bin/python*"}]')
+    lines.append("binaries: [" + ", ".join(f'{{path: "{b}"}}' for b in bins) + "]")
     return "\n".join(lines) + "\n"
+
+
+def _egress_policies(pack: Any) -> str:
+    """One network policy per credential-free sandbox.egress entry, with the executables it names."""
+    out = []
+    for e in sandbox_toolset_endpoints(pack):
+        if e["creds"] or not e["name"].startswith("egress-"):
+            continue
+        bins = "\n".join(f'      - {{path: "{b}"}}' for b in e["binaries"])
+        out.append(f"  sre-{e['name']}:\n    endpoints:\n{_endpoint_yaml(e, '      ')}\n    binaries:\n{bins}")
+    return "\n".join(out)
+
+
+# The eval replays frozen fixtures: no data source but the fixtures observer may answer, so every built-in that could
+# reach something real is off there (the runner also sets ENABLED_BY_DEFAULT_TOOLSETS="").
+EVAL_OFF = ("bash", "internet", "connectivity_check", "robusta", "kubernetes/core", "kubernetes/logs",
+            "kubernetes/live-metrics", "kubernetes/kube-prometheus-stack", "helm/core", "openshift/core",
+            "openshift/logs", "openshift/security", "openshift/live-metrics", "docker/core")
+
+
+def holmes_config(pack: Any, v: dict[str, str], eval_url: str | None = None) -> dict[str, Any]:
+    """HolmesGPT's toolsets and other settings: upstream's defaults, then the pack's upstream config as it is
+    (holmes.config), then what invariant 1 forbids switched off. The core does not choose the agent's tools."""
+    hm = pack["holmes"]
+    cfg = pack_mod.plain(hm.get("config") or {})
+    toolsets: dict[str, Any] = {}
+    if v["PROMETHEUS_ENABLED"] == "true" or eval_url:
+        toolsets["prometheus/metrics"] = {"enabled": v["PROMETHEUS_ENABLED"] == "true", "subtype": "prometheus",
+                                          "config": {"prometheus_url": v["PROMETHEUS_URL"]}}
+    if not eval_url:
+        toolsets.update(pack_mod.holmes_toolsets(hm))
+    else:
+        toolsets.update({name: {"enabled": False} for name in EVAL_OFF})
+    for name in pack_mod.DENIED_TOOLSETS:
+        toolsets[name] = {"enabled": False}
+    extra = {k: x for k, x in cfg.items() if k not in ("toolsets", "max_steps")}
+    if eval_url:
+        extra.pop("mcp_servers", None)
+    return {"max_steps": cfg.get("max_steps", 20), "toolsets": toolsets, **extra}
+
+
+_PLAIN = re.compile(r"^[A-Za-z0-9_./][A-Za-z0-9 _./:@%+=,-]*$")
+_YAML_WORDS = re.compile(r"^(?:y|n|yes|no|on|off|true|false|null|~|[-+]?[0-9][0-9_.:eE+-]*|\.inf|\.nan)$", re.I)
+
+
+def _scalar(v: Any) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if v is None:
+        return "null"
+    if isinstance(v, (int, float)):
+        return json.dumps(v)
+    text = str(v)
+    if _PLAIN.match(text) and not _YAML_WORDS.match(text) and not text.endswith((" ", ":")) and ": " not in text \
+            and " #" not in text:
+        return text
+    return json.dumps(text)                         # a JSON string is a valid YAML double-quoted scalar
+
+
+def _yaml(v: Any, indent: int) -> list[str]:
+    """Block YAML lines for plain JSON data (the renderer stays standard library only)."""
+    pad = " " * indent
+    if isinstance(v, dict):
+        if not v:
+            return [pad + "{}"]
+        out = []
+        for k in sorted(v):
+            x = v[k]
+            if isinstance(x, (dict, list)) and x:
+                out.append(f"{pad}{_scalar(k)}:")
+                out += _yaml(x, indent + 2)
+            else:
+                out.append(f"{pad}{_scalar(k)}: {_yaml(x, 0)[0].strip()}")
+        return out
+    if isinstance(v, list):
+        if not v:
+            return [pad + "[]"]
+        out = []
+        for x in v:
+            lines = _yaml(x, indent + 2)
+            out.append(f"{pad}- {lines[0].strip()}")
+            out += lines[1:]
+        return out
+    return [pad + _scalar(v)]
+
+
+def _yaml_block(key: str, value: Any) -> str:
+    return "\n".join(_yaml({key: value}, 0))
 
 
 def render(pack: Any, pack_dir: Path, eval_url: str | None = None) -> dict[str, str]:
@@ -209,12 +251,11 @@ def render(pack: Any, pack_dir: Path, eval_url: str | None = None) -> dict[str, 
     toolset_files = ["core.yaml", *product]
     base = SANDBOX_DIR if (pack["holmes"]["placement"] == "sandbox" and not eval_url) else CONFIG_DIR
     v["CUSTOM_TOOLSETS"] = "\n".join(f"  - {base}/holmes/toolsets/{f}" for f in toolset_files)
-    bt = {} if eval_url else dict(pack["holmes"].get("builtin_toolsets") or {})   # an eval replays fixtures only
-    v["BUILTIN_TOOLSETS"] = "".join(
-        f"  {name}:\n    enabled: true\n    config: {json.dumps(_thaw(bt[name]['config']), sort_keys=True)}\n"
-        for name in sorted(bt))
+    hc = holmes_config(pack, v, eval_url)
+    v["MAX_STEPS"] = str(int(hc.pop("max_steps")))
     files = {
-        "holmes/config.yaml": _fill((TEMPLATES / "holmes" / "config.yaml").read_text(), v, "holmes/config.yaml"),
+        "holmes/config.yaml": _fill((TEMPLATES / "holmes" / "config.yaml").read_text(), v, "holmes/config.yaml")
+        + "".join(_yaml_block(k, hc[k]) + "\n" for k in sorted(hc)),
         "holmes/toolsets/core.yaml": _fill((TEMPLATES / "holmes" / "toolsets" / "core.yaml").read_text(), v, "core.yaml"),
         "holmes/model_list.yaml": (pack_dir / pack["holmes"]["model_list"]).read_text(),
     }
@@ -237,8 +278,9 @@ def render(pack: Any, pack_dir: Path, eval_url: str | None = None) -> dict[str, 
     if (pack.get("flow") or {}).get("enabled") and not eval_url:       # the Temporal backbone's server config
         files["temporal/dynamicconfig.yaml"] = (TEMPLATES / "temporal" / "dynamicconfig.yaml").read_text()
     if pack["holmes"]["placement"] == "sandbox" and not eval_url:
-        v["EXTRA_ENDPOINTS"] = "\n".join(filter(None, [_extra_endpoints(pack)] + [
-            _endpoint_yaml(e, "      ") for e in sandbox_toolset_endpoints(pack) if not e["creds"]]))
+        v["KNOWN_ENDPOINTS"] = "\n".join(_endpoint_yaml(e, "      ") for e in sandbox_toolset_endpoints(pack)
+                                          if not e["creds"] and not e["name"].startswith("egress-"))
+        v["EGRESS_POLICIES"] = _egress_policies(pack)
         if toolsets_profile(pack):
             files["openshell/profile-toolsets.yaml"] = toolsets_profile(pack)
         files["openshell/holmes-policy.yaml"] = _fill((TEMPLATES / "openshell" / "holmes-policy.yaml").read_text(), v,

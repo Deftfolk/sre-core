@@ -13,6 +13,8 @@ import json
 import os
 import re
 from pathlib import Path
+from urllib.parse import urlparse
+from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -190,16 +192,42 @@ def _rel(p: list[str], where: str, v: Any) -> None:
         p.append(f"{where}: a path relative to the pack directory (no /, no ..)")
 
 
-# HolmesGPT built-in toolsets a pack may enable (docs/BUILD-VS-ADOPT.md section 1): network-only data sources that
-# query (their POSTs are search APIs). Read-only rests on the credential each is given, which must be read-only.
-# Not here: kubernetes/*, argocd, helm, docker (CLIs and cluster credentials in the agent), datadog/general (any
-# endpoint), bash, internet, MCP servers.
-BUILTIN_TOOLSETS = frozenset({"grafana/loki", "grafana/tempo", "grafana/dashboards", "elasticsearch/data",
-                              "elasticsearch/cluster", "datadog/logs", "datadog/metrics", "datadog/traces",
-                              "newrelic", "victorialogs"})
+# HolmesGPT runs as upstream ships it: every toolset, MCP server and setting is upstream's own config (holmes.config,
+# passed through as it is). The core does not choose tools. It supplies credentials (OpenShell placeholders) and the
+# sandbox's network policy (sandbox.egress, read methods only), and it refuses the few things invariant 1 forbids.
+DENIED_TOOLSETS = {"bash": "runs arbitrary commands (invariant 1: the agent never executes; its allow-list matches "
+                           "prefixes, so it is not a read-only boundary)"}
+CORE_OWNED_KEYS = frozenset({"model", "custom_toolsets", "custom_skill_paths"})   # rendered by the core from the pack
 SECRET_KEYS = frozenset({"api_key", "app_key", "password", "bearer_token", "client_key", "username", "additional_headers",
-                         "headers"})
+                         "headers", "token", "client_secret", "secret", "api_token", "authorization"})
 TOOLSET_ENV = re.compile(r"^\{\{ env\.(SRE_TOOLSET_[A-Z0-9_]{1,40}) \}\}$")
+EGRESS_METHODS = frozenset({"GET", "HEAD", "POST"})        # POST only for reads that need it: search, PromQL, MCP
+AUTH_STYLES = frozenset({"bearer", "header"})
+DEFAULT_EGRESS_BINARIES = ("/usr/local/bin/python3*", "/venv/bin/python*")
+_EGRESS_PATH = re.compile(r"^/[A-Za-z0-9._~/*:@%+=-]{0,200}$")      # placed in the policy YAML: one plain path
+_EGRESS_BINARY = re.compile(r"^/[A-Za-z0-9._/*+-]{1,200}$")
+
+
+# Convenience defaults, not a gate: how some upstream toolsets reach their backend from the OpenShell sandbox, so a pack
+# need not spell out sandbox.egress for them. Where each credential goes (the supervisor swaps the placeholder in that header only, on these endpoints only), the read
+# paths beyond GET (their search APIs are POSTs) and a default host when the toolset has one. New Relic's NerdGraph
+# is GraphQL, which can mutate: queries only (OpenShell's graphql protocol with the read-only preset).
+KNOWN_SOURCES: dict[str, dict[str, Any]] = {
+    "grafana/loki": {"creds": {"api_key": ("bearer", "authorization")}},
+    "grafana/tempo": {"creds": {"api_key": ("bearer", "authorization")}},
+    "grafana/dashboards": {"creds": {"api_key": ("bearer", "authorization")}},
+    "victorialogs": {"creds": {"bearer_token": ("bearer", "authorization")}, "post": ["/select/logsql/**"]},
+    "elasticsearch/data": {"creds": {"api_key": ("header", "authorization")}, "post": ["/_search", "/**/_search", "/**/_count"]},
+    "elasticsearch/cluster": {"creds": {"api_key": ("header", "authorization")}},
+    "datadog/logs": {"creds": {"api_key": ("header", "dd-api-key"), "app_key": ("header", "dd-application-key")},
+                     "post": ["/api/v2/logs/events/search"], "default": "https://api.datadoghq.com"},
+    "datadog/metrics": {"creds": {"api_key": ("header", "dd-api-key"), "app_key": ("header", "dd-application-key")},
+                        "default": "https://api.datadoghq.com"},
+    "datadog/traces": {"creds": {"api_key": ("header", "dd-api-key"), "app_key": ("header", "dd-application-key")},
+                       "post": ["/api/v2/spans/events/search", "/api/v2/spans/analytics/aggregate"],
+                       "default": "https://api.datadoghq.com"},
+    "newrelic": {"creds": {"api_key": ("header", "api-key")}, "graphql": "/graphql"},
+}
 
 
 SRE_WORKSPACE = "sre"          # the OpenShell workspace the SRE agent's sandbox, providers and profiles live in
@@ -224,8 +252,27 @@ def openshell_cli(pack: Any, state_root: Path | None = None) -> Path | None:
     return root / osh["cli"] if osh.get("cli") else None
 
 
-def toolset_env(holmes: Any) -> list[str]:
-    """The environment variables a pack's built-in toolsets read their credentials from (sorted, unique)."""
+def holmes_toolsets(holmes: Any) -> dict[str, Any]:
+    """The pack's upstream toolset config (holmes.config.toolsets) as plain dicts, also from a loaded (frozen) pack."""
+    holmes = holmes if isinstance(holmes, Mapping) else {}
+    cfg = holmes.get("config") if isinstance(holmes.get("config"), Mapping) else {}
+    ts = cfg.get("toolsets") if isinstance(cfg.get("toolsets"), Mapping) else {}
+    return {k: plain(v) for k, v in ts.items()}
+
+
+def plain(v: Any) -> Any:
+    """Plain JSON values from a frozen pack value."""
+    if isinstance(v, Mapping):
+        return {k: plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [plain(x) for x in v]
+    return v
+
+
+def toolset_env(data: Any) -> list[str]:
+    """The environment variables holding the credentials HolmesGPT's data sources use (sorted, unique): every
+    `{{ env.SRE_TOOLSET_<NAME> }}` in holmes.config, and each sandbox.egress credential. Each is a 0600 file of that
+    name in the secrets directory; the sandbox holds only a placeholder."""
     out: set[str] = set()
 
     def walk(v: Any) -> None:
@@ -233,50 +280,156 @@ def toolset_env(holmes: Any) -> list[str]:
             m = TOOLSET_ENV.match(v)
             if m:
                 out.add(m.group(1))
-        elif isinstance(v, dict):
+        elif isinstance(v, Mapping):
             for x in v.values():
                 walk(x)
-    for spec in ((holmes or {}).get("builtin_toolsets") or {}).values():
-        walk(spec)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                walk(x)
+    data = data if isinstance(data, Mapping) else {}
+    holmes = data.get("holmes") if isinstance(data.get("holmes"), Mapping) else {}
+    walk(holmes.get("config"))
+    sandbox = data.get("sandbox") if isinstance(data.get("sandbox"), Mapping) else {}
+    for e in sandbox.get("egress") or ():
+        cred = e.get("credential") if isinstance(e, Mapping) else None
+        if isinstance(cred, Mapping) and isinstance(cred.get("env"), str) \
+                and re.fullmatch(r"SRE_TOOLSET_[A-Z0-9_]{1,40}", cred["env"]):
+            out.add(cred["env"])
     return sorted(out)
 
 
-def _builtin_toolsets(p: list[str], hm: dict) -> None:
-    bt = hm["builtin_toolsets"]
-    if not isinstance(bt, dict):
-        p.append("holmes.builtin_toolsets: an object {name: {config: {...}}}")
+def _enabled(spec: Any) -> bool:
+    return isinstance(spec, Mapping) and spec.get("enabled") is not False
+
+
+def source_endpoints(data: Any) -> list[dict[str, Any]]:
+    """Where the sandboxed HolmesGPT connects for its data sources: [{name, host, port, rules, graphql, creds:
+    [(env var, auth_style, header)], binaries}] from the enabled toolsets the core knows how to reach (KNOWN_SOURCES)
+    and from sandbox.egress. Hosts that cannot be known are left out (validate() names them)."""
+    out: list[dict[str, Any]] = []
+    for name, spec in sorted(holmes_toolsets(data.get("holmes")).items()):
+        how = KNOWN_SOURCES.get(name)
+        if not how or not _enabled(spec):
+            continue
+        cfg = spec.get("config") if isinstance(spec.get("config"), Mapping) else {}
+        if name == "newrelic":
+            url = urlparse("https://api.eu.newrelic.com" if cfg.get("is_eu_datacenter") else "https://api.newrelic.com")
+        else:
+            url = urlparse(str(cfg.get("api_url") or how.get("default") or ""))
+        if not url.hostname:
+            continue
+        creds = []
+        for key, (style, header) in how["creds"].items():
+            m = TOOLSET_ENV.match(str(cfg.get(key) or ""))
+            if m:
+                creds.append((m.group(1), style, header))
+        out.append({"name": name, "host": url.hostname, "port": url.port or (443 if url.scheme == "https" else 80),
+                    "rules": [("GET", "/**")] + [("POST", x) for x in how.get("post", [])],
+                    "graphql": how.get("graphql"), "creds": creds, "binaries": list(DEFAULT_EGRESS_BINARIES)})
+    sandbox = data.get("sandbox") if isinstance(data.get("sandbox"), Mapping) else {}
+    for i, e in enumerate(sandbox.get("egress") or ()):
+        cred = e.get("credential")
+        out.append({"name": f"egress-{i}", "host": e["host"], "port": int(e["port"]),
+                    "rules": [(r["method"], r["path"]) for r in e.get("rules") or ({"method": "GET", "path": "/**"},)],
+                    "graphql": e.get("path") if e.get("protocol") == "graphql" else None,
+                    "creds": [(cred["env"], cred["auth_style"], cred["header_name"])] if cred else [],
+                    "binaries": list(e.get("binaries") or DEFAULT_EGRESS_BINARIES)})
+    return out
+
+
+def _placed(p: list[str], d: dict) -> None:
+    """Every credential reference has a place: a known toolset's header on its host, or a sandbox.egress credential.
+    A reference with no place would leave HolmesGPT a placeholder the supervisor never swaps."""
+    try:
+        eps = source_endpoints(d)
+    except (KeyError, TypeError, ValueError):
+        return                                      # the shape problems are reported elsewhere
+    placed = {c[0] for e in eps for c in e["creds"]}
+    for name, spec in sorted(holmes_toolsets(d.get("holmes")).items()):
+        if name in KNOWN_SOURCES and _enabled(spec) and not any(e["name"] == name for e in eps):
+            p.append(f"holmes.config.toolsets.{name}.config.api_url: an http(s) URL (the sandbox's egress rule is its "
+                     "host and port)")
+    for env in toolset_env(d):
+        if env not in placed:
+            p.append(f"{env}: nowhere to place it: add a sandbox.egress entry with credential {{env: {env}, auth_style, "
+                     "header_name}} for the host that reads it")
+
+
+def _credentials_only_by_reference(p: list[str], where: str, v: Any, key: str = "") -> None:
+    """A credential is never in the pack: a secret-named key holds `{{ env.SRE_TOOLSET_<NAME> }}`, and no other value
+    may reference the environment."""
+    if isinstance(v, dict):
+        for k, x in v.items():
+            _credentials_only_by_reference(p, f"{where}.{k}", x, str(k).lower())
+    elif isinstance(v, (list, tuple)):
+        for i, x in enumerate(v):
+            _credentials_only_by_reference(p, f"{where}[{i}]", x, key)
+    elif isinstance(v, str):
+        if "{{" in v and not TOOLSET_ENV.match(v):
+            p.append(f"{where}: only a whole \"{{{{ env.SRE_TOOLSET_<NAME> }}}}\" may reference the environment")
+        elif key in SECRET_KEYS and not TOOLSET_ENV.match(v):
+            p.append(f"{where}: a credential, so \"{{{{ env.SRE_TOOLSET_<NAME> }}}}\" (its value is a 0600 file of that "
+                     "name in the secrets directory, never the pack)")
+
+
+def _holmes_config(p: list[str], hm: dict) -> None:
+    """holmes.config is upstream HolmesGPT config, passed through. The core refuses only what it owns, what invariant 1
+    forbids, and credentials written into the pack."""
+    cfg = hm.get("config", {})
+    if not isinstance(cfg, dict):
+        p.append("holmes.config: an object (upstream HolmesGPT config: toolsets, mcp_servers, max_steps, ...)")
         return
-    sandboxed = hm.get("placement") == "sandbox"
-    for name, spec in bt.items():
-        where = f"holmes.builtin_toolsets.{name}"
-        if name not in BUILTIN_TOOLSETS:
-            p.append(f"{where}: not a read-only built-in the core allows ({', '.join(sorted(BUILTIN_TOOLSETS))})")
+    for k in sorted(CORE_OWNED_KEYS & set(cfg)):
+        p.append(f"holmes.config.{k}: set by the core from the pack (holmes.model, holmes.toolsets, paths.skills)")
+    for k in ("toolsets", "mcp_servers"):
+        if k in cfg and not (isinstance(cfg[k], dict) and all(isinstance(x, dict) for x in cfg[k].values())):
+            p.append(f"holmes.config.{k}: an object {{name: {{...}}}}")
+    for name, why in DENIED_TOOLSETS.items():
+        spec = holmes_toolsets(hm).get(name)
+        if isinstance(spec, dict) and spec.get("enabled") is not False:
+            p.append(f"holmes.config.toolsets.{name}: cannot be enabled: it {why}")
+    _credentials_only_by_reference(p, "holmes.config", cfg)
+
+
+def _egress(p: list[str], eps: Any) -> None:
+    """sandbox.egress: where the sandboxed HolmesGPT may connect, with read methods only, from which executables, and the
+    credential the supervisor adds there (the agent holds a placeholder)."""
+    if not isinstance(eps, list):
+        p.append("sandbox.egress: a list of {host, port, rules?, binaries?, protocol?, credential?}")
+        return
+    for i, e in enumerate(eps):
+        where = f"sandbox.egress[{i}]"
+        if not isinstance(e, dict):
+            p.append(f"{where}: an object")
             continue
-        cfg = _keys(p, where, spec, {"config"}).get("config") if isinstance(spec, dict) else None
-        if not isinstance(cfg, dict) or not cfg:
-            p.append(f"{where}.config: a non-empty object")
-            continue
-        if sandboxed:                               # the sandbox reaches it by host, with placed credentials only
-            placeable = {"grafana/loki": {"api_key"}, "grafana/tempo": {"api_key"}, "grafana/dashboards": {"api_key"},
-                         "victorialogs": {"bearer_token"}, "elasticsearch/data": {"api_key"},
-                         "elasticsearch/cluster": {"api_key"}, "newrelic": {"api_key"}}.get(name, {"api_key", "app_key"})
-            unplaced = sorted(k for k in cfg if k in SECRET_KEYS and k not in placeable)
-            if unplaced:
-                p.append(f"{where}.config: {', '.join(unplaced)} cannot be placed by the sandbox yet (use {', '.join(sorted(placeable))})")
-            if name != "newrelic" and not name.startswith("datadog/") and not (
-                    isinstance(cfg.get("api_url"), str) and re.match(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?(/|$)", cfg["api_url"])):
-                p.append(f"{where}.config.api_url: an http(s) URL (the sandbox's egress rule is its host and port)")
-        for k, v in cfg.items():
-            if k in SECRET_KEYS:
-                vals = v.values() if isinstance(v, dict) else [v]
-                if not all(isinstance(x, str) and TOOLSET_ENV.match(x) for x in vals):
-                    p.append(f"{where}.config.{k}: a credential, so \"{{{{ env.SRE_TOOLSET_<NAME> }}}}\" (its value is a "
-                             "0600 file of that name in the secrets directory, never the pack)")
-            elif not (isinstance(v, (str, int, float, bool)) or (isinstance(v, dict) and all(
-                    isinstance(x, (str, int, float, bool)) for x in v.values()))):
-                p.append(f"{where}.config.{k}: a string, number, boolean or a flat object of them")
-            elif isinstance(v, str) and ("{{" in v or "\n" in v):
-                p.append(f"{where}.config.{k}: only credentials may reference the environment")
+        extra = set(e) - {"host", "port", "rules", "binaries", "protocol", "path", "credential"}
+        if extra:
+            p.append(f"{where}: unknown {', '.join(sorted(extra))}")
+        if not (isinstance(e.get("host"), str) and re.fullmatch(r"[A-Za-z0-9.*-]{1,253}", e["host"])):
+            p.append(f"{where}.host: a host name or IP")
+        _port(p, f"{where}.port", e.get("port"))
+        proto = e.get("protocol", "rest")
+        if proto not in ("rest", "graphql"):
+            p.append(f"{where}.protocol: rest or graphql (graphql is read-only: queries, never mutations)")
+        if proto == "graphql" and not (isinstance(e.get("path"), str) and _EGRESS_PATH.match(e["path"])):
+            p.append(f"{where}.path: the GraphQL endpoint's path")
+        rules = e.get("rules", [{"method": "GET", "path": "/**"}])
+        if not (isinstance(rules, list) and rules and all(
+                isinstance(r, dict) and set(r) == {"method", "path"} and r["method"] in EGRESS_METHODS
+                and isinstance(r["path"], str) and _EGRESS_PATH.match(r["path"]) for r in rules)):
+            p.append(f"{where}.rules: [{{method: GET|HEAD|POST, path: /...}}] (reads only; POST for search, PromQL "
+                     "and MCP calls)")
+        bins = e.get("binaries", list(DEFAULT_EGRESS_BINARIES))
+        if not (isinstance(bins, list) and bins and all(isinstance(b, str) and _EGRESS_BINARY.match(b) for b in bins)):
+            p.append(f"{where}.binaries: absolute executable paths (globs allowed in one component)")
+        cred = e.get("credential")
+        if cred is not None and not (isinstance(cred, dict) and set(cred) == {"env", "auth_style", "header_name"}
+                                     and isinstance(cred["env"], str)
+                                     and re.fullmatch(r"SRE_TOOLSET_[A-Z0-9_]{1,40}", cred["env"])
+                                     and cred["auth_style"] in AUTH_STYLES
+                                     and isinstance(cred["header_name"], str)
+                                     and re.fullmatch(r"[A-Za-z0-9-]{1,64}", cred["header_name"])):
+            p.append(f"{where}.credential: {{env: SRE_TOOLSET_<NAME>, auth_style: bearer|header, header_name}}")
 
 
 def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
@@ -380,9 +533,9 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
             p.append("integrations.openshell.host_gateway_ip: an IPv4 address (the host as sandboxes reach it)")
 
     hm = _keys(p, "holmes", d.get("holmes"), {"placement", "model", "toolsets", "model_list"},
-               frozenset({"tool_prefix", "builtin_toolsets"}))
-    if hm and "builtin_toolsets" in hm:
-        _builtin_toolsets(p, hm)
+               frozenset({"tool_prefix", "config"}))
+    if hm:
+        _holmes_config(p, hm)
     if hm and "tool_prefix" in hm and not (isinstance(hm["tool_prefix"], str) and re.fullmatch(r"[a-z][a-z0-9]{0,15}", hm["tool_prefix"])):
         p.append("holmes.tool_prefix: lowercase letters and digits (the <prefix>_ps, <prefix>_logs tool names)")
     # OpenShell is mandatory (docs/BUILD-VS-ADOPT.md decision 10; CONTRACT.md section 1): HolmesGPT always runs in
@@ -447,17 +600,9 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         _rel(p, "eval.cases", ev.get("cases"))
 
     if "sandbox" in d:
-        sb = _keys(p, "sandbox", d["sandbox"], {"extra_endpoints"})
-        eps = sb.get("extra_endpoints") if sb else []
-        if sb and (not isinstance(eps, list) or not all(
-                isinstance(e, dict) and set(e) == {"host", "port", "methods"}
-                and isinstance(e["host"], str) and re.fullmatch(r"[A-Za-z0-9.-]{1,253}", e["host"])
-                and isinstance(e["methods"], list) and set(e["methods"]) <= {"GET", "HEAD"} and e["methods"]
-                for e in eps)):
-            p.append("sandbox.extra_endpoints: [{host, port, methods: [GET|HEAD]}] (read-only only)")
-        for i, e in enumerate(eps if isinstance(eps, list) else []):
-            if isinstance(e, dict):
-                _port(p, f"sandbox.extra_endpoints[{i}].port", e.get("port"))
+        sb = _keys(p, "sandbox", d["sandbox"], set(), frozenset({"egress"}))
+        if sb and "egress" in sb:
+            _egress(p, sb["egress"])
 
     if "flow" in d:                                 # the Temporal backbone (docs/BUILD-VS-ADOPT.md section 7)
         fl = _keys(p, "flow", d["flow"], {"enabled", "port"}, frozenset({"ui_port"}))
@@ -469,6 +614,9 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
             _port(p, "flow.ui_port", fl["ui_port"])
         if fl and fl.get("enabled") is True and (d.get("actions") or {}).get("signer") != "actuator":
             p.append("flow.enabled needs actions.signer: actuator")
+
+    if not p:
+        _placed(p, d)
 
     pa = _keys(p, "paths", d.get("paths"), {"skills", "rules", "playbooks"}, frozenset({"prompts"}))
     for k in ("skills", "rules", "playbooks", "prompts"):
