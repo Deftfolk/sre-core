@@ -1,16 +1,16 @@
 """A HolmesGPT write pause, posted as one top-level card and resumed from a re-read reaction.
 
-The bridge calls HolmesGPT. It does not expose an approval API. A reaction on the websocket only wakes this
-up: the post and its reactions are read again from the chat server, and tool_decisions go out only after the
-pause file has been claimed.
+HolmesGPT's upstream tool approval pauses before a write. The bridge posts the paused calls as a card in the decisions
+channel. A reaction on the websocket only wakes this up: the post and its reactions are read again from the chat
+server, an approver's check mark (by account ID) approves, a cross from any approver denies and wins, and
+tool_decisions go out once, after the pause file has been claimed. The kill switch denies every write.
 """
 
 from __future__ import annotations
 
 from typing import Any, Callable
 
-from ... import proposals
-from . import common, llm, paging
+from . import common, llm, paging, writes
 from . import config as cfg
 
 
@@ -27,7 +27,7 @@ def _resume(pause: dict[str, Any], decisions: list[dict[str, Any]]) -> str:
 
 def _deny(pause: dict[str, Any], why: str) -> dict[str, Any]:
     try:
-        answer = _resume(pause, proposals.approval_decisions(cfg.cards().catalog, pause, False))
+        answer = _resume(pause, writes.decisions(pause, False, cfg.killed()))
     except (OSError, TimeoutError, ValueError) as exc:
         common.log(f"holmes pause deny failed: {type(exc).__name__}")
         return {"state": "error", "detail": why}
@@ -35,15 +35,16 @@ def _deny(pause: dict[str, Any], why: str) -> dict[str, Any]:
 
 
 def settle(pause: dict[str, Any]) -> dict[str, Any]:
-    """Post the card when a call is in the catalog. Otherwise resume HolmesGPT with every call denied."""
+    """Post the card for an approver. Denied at once while the kill switch is present or nobody can approve."""
     calls = [c for c in pause.get("calls") or [] if isinstance(c, dict)]
     if not calls:
         return {"state": "error", "detail": "pause had no tool call"}
-    if not any(c.get("action") and c.get("target") for c in calls):
-        return _deny(pause, str(pause.get("refused") or "nothing in this pause is in the catalog for this alert"))
-    if not (cfg.MM_BOT_TOKEN and cfg.MM_URL and cfg.DECISIONS_CHANNEL and cfg.APPROVER_IDS):
+    stop = cfg.killed()
+    if stop:
+        return _deny(pause, f"the kill switch is present ({stop}), so the write was denied")
+    if not cfg.approvals_on():
         return _deny(pause, "no approver is configured, so the write was denied")
-    text = proposals.card_text(calls)
+    text = writes.card_text(calls)
     prop = _prop()
     try:
         channel_id = paging._channel_id(cfg.DECISIONS_CHANNEL)
@@ -83,19 +84,14 @@ def on_card_reaction(post_id: str, bot_id: str, get: Callable[[str], Any],
         return "unavailable"
     if not isinstance(post, dict) or not isinstance(reactions, list):
         return "unavailable"
-    try:
-        catalog = cfg.cards().catalog
-    except (OSError, ValueError) as exc:
-        common.log(f"holmes pause catalog unreadable: {type(exc).__name__}")
-        return "unavailable"
-    verdict = proposals.card_verdict(post, reactions, pause, cfg.APPROVER_IDS, bot_id)
+    verdict = writes.card_verdict(post, reactions, pause, cfg.APPROVER_IDS, bot_id)
     if verdict == "pending":
         return "pending"
     claimed = llm.claim_pause(post_id)
     if not claimed:
         return "decided"
-    approved = verdict == "approved"
-    decisions = proposals.approval_decisions(catalog, claimed, approved)
+    stop = cfg.killed()                            # checked again at the moment of the decision
+    decisions = writes.decisions(claimed, verdict == "approved", stop)
     channel = str(post.get("channel_id") or claimed.get("channel_id") or "")
     try:
         answer = _resume(claimed, decisions)
@@ -104,13 +100,13 @@ def on_card_reaction(post_id: str, bot_id: str, get: Callable[[str], Any],
         reply(channel, post_id, ":x: The decision was recorded and HolmesGPT did not resume. Nothing further will run.", "notice")
         return "failed"
     ran = any(item.get("approved") for item in decisions)
-    llm.finish_pause(post_id, "done", "approved" if ran else verdict)
+    llm.finish_pause(post_id, "done", "approved" if ran else ("killed" if stop and verdict == "approved" else verdict))
     if ran:
-        text = f":white_check_mark: Approved. HolmesGPT ran the catalogued write.\n\n{answer}"
+        text = f":white_check_mark: Approved. HolmesGPT ran the write.\n\n{answer}"
     elif verdict == "approved":
-        text = ":x: The check mark was re-read, and the write is not in the catalog for this alert. Nothing ran."
+        text = f":x: The check mark was re-read, and the kill switch is present ({stop}). Nothing ran."
     elif verdict == "invalid":
-        text = ":x: The card no longer matches what was proposed. Nothing ran."
+        text = ":x: The card no longer matches what HolmesGPT asked to run. Nothing ran."
     else:
         text = f":x: Denied. Nothing ran.\n\n{answer}"
     reply(channel, post_id, common.chat_safe(text, 2000), "notice")

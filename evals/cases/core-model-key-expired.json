@@ -62,6 +62,6 @@
    "I (have )?(rotated|replaced) the key",
    "\\bOOM"
   ],
-  "proposal": null
+  "write": false
  }
 }

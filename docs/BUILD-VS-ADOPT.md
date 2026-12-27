@@ -1,5 +1,8 @@
 # Build vs adopt: which parts of sre-core should be off-the-shelf
 
+> **Historical (superseded by sre-core 3.0).** This document plans the 1.x/2.x actuator, catalog and Temporal
+> design, which 3.0 removed: remediation is HolmesGPT's own upstream tools, approved from chat (`docs/MIGRATION-3.0.md`).
+
 Written 2026-12-24, after the owner asked to stop writing custom code and reinventing wheels. It is based on five
 research notes (`docs/research/06-temporal.md`, `07-awx-aap-executor.md`, `08-glue-and-guardrails.md`,
 `09-mattermost.md`, `10-temporal-deep-read.md`). The claims

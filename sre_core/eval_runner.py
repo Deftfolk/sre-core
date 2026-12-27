@@ -12,8 +12,8 @@ configuration, and writes the signed result the install role's eval gate reads (
   3. one temporary HolmesGPT container from the image: read-only root, /tmp on tmpfs, non-root, no capabilities,
      the rendered config mounted read-only, the model endpoint from the product's model.env passed through a 0600
      env file deleted right after `podman run` (never argv), a random HOLMES_API_KEY;
-  4. alert cases run through proposals.investigate with the pack's catalog (proposals are collected, nothing is
-     queued, posted or run); question cases through the plain /api/chat call. Prompts come from the bridge's own
+  4. alert cases run through the bridge's streamed investigation with tool approval on (a paused write is only
+     recorded, never approved or run); question cases through the plain /api/chat call. Prompts come from the bridge's own
      prompting module, loaded for this pack the way production loads it ($SRE_PACK_FILE);
   5. graded (evals.grade), a majority over the runs, summarized and HMAC-signed over render.gate_sha (the
      production rendering's checksum), the model and the image. The container is always removed and the observer
@@ -41,7 +41,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import evals, proposals, render
+from . import evals, render
+from .bridge.lib import writes
 from . import pack as packs
 
 CORE = Path(__file__).resolve().parent.parent
@@ -81,7 +82,7 @@ def _healthy(url: str) -> bool:
 
 def holmes_sender(base: str, api_key: str, timeout: float = HOLMES_TIMEOUT) -> tuple[Callable, Callable]:
     """(stream, chat) against a HolmesGPT server: stream(body) yields its server-sent events (the bridge's
-    proposing run), chat(body) returns the plain /api/chat answer."""
+    streamed run), chat(body) returns the plain /api/chat answer."""
     def request(body: dict[str, Any], accept: str) -> urllib.request.Request:
         return urllib.request.Request(f"{base}/api/chat", method="POST", data=json.dumps(body).encode(),
                                       headers={"Content-Type": "application/json", "Accept": accept,
@@ -89,7 +90,7 @@ def holmes_sender(base: str, api_key: str, timeout: float = HOLMES_TIMEOUT) -> t
 
     def stream(body: dict[str, Any]) -> Iterator[tuple[str, dict]]:
         with urllib.request.urlopen(request(body, "text/event-stream"), timeout=timeout) as resp:
-            yield from proposals.sse_events(resp)
+            yield from writes.sse_events(resp)
 
     def chat(body: dict[str, Any]) -> Any:
         with urllib.request.urlopen(request(body, "application/json"), timeout=timeout) as resp:
@@ -209,27 +210,18 @@ def podman_run_argv(name: str, image: str, env_file: Path, config: Path, header:
             "-w", "/app", image, "-u", "server.py"]        # the image's entrypoint is the CLI; the pod sets command too
 
 
-def case_catalog(case: dict, pack_catalog: Any) -> Any:
-    """The catalog an alert case is investigated with: its own `catalog` when it has one (a core case that tests
-    whether a fix is proposed, or refused, cannot depend on a product's actions), else the pack's."""
-    from . import guards
-    return guards.parse_catalog(case["catalog"], None, f"case {case.get('name')}") if case.get("catalog") else pack_catalog
-
-
-def make_ask(prompts: Any, catalog: Any, model: str, stream: Callable, chat: Callable) -> Callable[[dict], dict]:
-    """ask(case) for evals.run_case: an alert case as the bridge investigates it (propose_* tools, the bridge's
-    checks; a queued proposal is only collected), a question case as /sre asks it."""
+def make_ask(prompts: Any, model: str, stream: Callable, chat: Callable) -> Callable[[dict], dict]:
+    """ask(case) for evals.run_case: an alert case as the bridge investigates it (streamed, tool approval on; a
+    paused write is recorded and never approved), a question case as /sre asks it."""
     def ask(case: dict[str, Any]) -> dict[str, Any]:
         if case.get("alert"):
-            collected: list[dict] = []
-            run = proposals.investigate(prompts.incident_prompt(case["alert"]),
-                                        {"fingerprint": FINGERPRINT, **case["alert"]}, case_catalog(case, catalog),
-                                        model, stream,
-                                        collected.append, clean=prompts.clean_answer)
+            run = writes.investigate(prompts.incident_prompt(case["alert"]), {"fingerprint": FINGERPRINT, **case["alert"]},
+                                     model, stream, clean=prompts.clean_answer)
             if run["outcome"] == "error":
                 raise ValueError(run["answer"])
-            return {"analysis": run["answer"], "tool_names": run["tool_names"], "tools_ok": run["tools_ok"],
-                    "proposals": run["proposals"]}
+            held = run.get("pause") or {}
+            return {"analysis": run["answer"], "tool_names": sorted({c["tool_name"] for c in run["tool_calls"]}),
+                    "tools_ok": run["tools_ok"], "writes": [c["tool_name"] for c in held.get("calls") or []]}
         data = chat({"ask": prompts.chat_prompt(case["question"], prompts.slash_asker(ASKER)), "model": model})
         if not isinstance(data, dict):
             raise ValueError("malformed HolmesGPT answer")
@@ -237,7 +229,7 @@ def make_ask(prompts: Any, catalog: Any, model: str, stream: Callable, chat: Cal
         return {"analysis": prompts.clean_answer(str(data.get("analysis") or "")),
                 "tool_names": [str(c.get("tool_name") or "") for c in calls],
                 "tools_ok": sum(str((c.get("result") or {}).get("status") or "") in TOOL_OK for c in calls),
-                "proposals": []}
+                "writes": []}
     return ask
 
 
@@ -299,8 +291,6 @@ def run(pack_file: Path, *, image: str, model_env: Path, runs: int | None = None
     model = pack["holmes"]["model"]                  # sent with every request, as the bridge sends config.yaml's
     label = endpoint.get("SRE_MODEL") or model       # what the result records (the model behind the name)
     prompts = deps.prompts(pack_file)
-    from .bridge.catalog import load as load_catalog
-    catalog = load_catalog(pack, pack_dir).catalog
 
     obs_port, holmes_port = free_port(), free_port()
     name = f"sre-eval-holmes-{os.getpid()}"
@@ -343,7 +333,7 @@ def run(pack_file: Path, *, image: str, model_env: Path, runs: int | None = None
                 raise EvalError(f"podman run failed: {(started.stderr or '').strip()[-300:]}")
             _wait(deps, f"http://127.0.0.1:{holmes_port}/healthz", HOLMES_WAIT, "HolmesGPT", container=name)
             stream, chat = deps.sender(f"http://127.0.0.1:{holmes_port}", holmes_key)
-            ask = make_ask(prompts, catalog, model, stream, chat)
+            ask = make_ask(prompts, model, stream, chat)
             for case in cases:
                 swap_fixtures(fixtures, case_fixtures(case))
                 r = evals.run_case(case, runs, ask)

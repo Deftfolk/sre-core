@@ -19,12 +19,14 @@ def test_the_deftfolk_pack_conforms():
     assert conformance.main([str(V2 / "pack.json")]) == 0
 
 
-def test_a_catalog_above_the_ceiling_or_with_an_unknown_executor_does_not_conform(tmp_path):
+def test_a_plugin_that_still_registers_an_executor_does_not_conform(tmp_path):
     shutil.copytree(V2, tmp_path / "p")
-    (tmp_path / "p" / "catalog.json").write_text(json.dumps({"actions": {"drop_db": {"kind": "sql", "targets": {
-        "postgres": {"level": "AUTO-NOTIFY"}}}}}))
+    (tmp_path / "p" / "plugins.py").write_text("def register(r):\n    r.executor('x', lambda c, p: None)\n")
+    d = json.loads((tmp_path / "p" / "pack.json").read_text())
+    d["observer"]["plugins"] = "plugins.py"
+    (tmp_path / "p" / "pack.json").write_text(json.dumps(d))
     problems = conformance.check(tmp_path / "p" / "pack.json")
-    assert any("not an executor" in x for x in problems) and any("ceiling" in x for x in problems)
+    assert any("registry.executor was removed in sre-core 3.0" in x for x in problems), problems
 
 
 def test_a_v1_pack_cannot_run_the_agent():

@@ -19,10 +19,10 @@ The gateway Deployment is the alert labels `gateway_namespace` and `gateway_name
 3. `pods_list` in that namespace. A workload pod with scheduling gate `openshell.ai/bootstrap`, or a Sandbox annotation `openshell.ai/sandbox-runtime-bootstrap-phase`, means the gateway generation has not finished. The controller is waiting. A missing bootstrap secret is the same condition. Do not apply a Sandbox to clear it.
 4. A supervisor pod is the one labeled `openshell.ai/boundary-role=supervisor`. No supervisor for a sandbox whose operating mode is `Running` means the gateway has not started that generation.
 5. `prometheus_query` the platform metric when that tool exists. `alertmanager_firing_alerts` and `alertmanager_silences` show whether the firing alert is silenced. Quote them.
-6. A node problem is `resources_get` kind `Node`. Do not cordon a node. This catalog has no node action.
-7. A log line containing `DENIED` is a policy decision. Do not propose a sandbox start and do not write a policy. Quote the line.
-8. Do not call `resources_create_or_update` or any other cluster write. A sandbox start does not repair a gateway or a controller.
-9. When the gateway Deployment is not healthy, call `propose_rollout_gateway` once. The target is the alert label `gateway_name`. When the controller Deployment is not healthy, call `propose_rollout_controller` once. The target is the alert label `controller_name`. Do not call either tool when that Deployment is healthy. A gateway rollout interrupts every sandbox.
+6. A node problem is `resources_get` kind `Node`. Do not cordon a node.
+7. A log line containing `DENIED` is a policy decision. Do not recommend a sandbox start and do not write a policy. Quote the line.
+8. Do not call `resources_create_or_update`. A sandbox start does not repair a gateway or a controller.
+9. When the gateway Deployment is not healthy, request `kubectl rollout restart deployment/<gateway_name> -n <gateway_namespace>` once with your write tool. When the controller Deployment is not healthy, request the same for `controller_name` in `controller_namespace`. Do not request either when that Deployment is healthy. A gateway rollout interrupts every sandbox. An approver decides; nothing runs before that.
 
 ## Synthesize Findings
 - **Summary:** which control plane is down, or that a sandbox is stuck between them.
@@ -33,4 +33,4 @@ The gateway Deployment is the alert labels `gateway_namespace` and `gateway_name
 - **Could not verify:** anything the tools did not return.
 
 ## Recommended Remediation Steps
-Call `propose_rollout_gateway` or `propose_rollout_controller` only for the Deployment you confirmed is not healthy. A denial or a node has no write. Never say you restarted the platform.
+Request a rollout restart only for the Deployment you confirmed is not healthy. A denial or a node has no write. Never say you restarted the platform unless the approval came back and the rollout ran.

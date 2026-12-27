@@ -50,7 +50,7 @@ def journey_post(text: str, *, root_id: str = "", props: dict[str, str] | None =
 
     Returns the new post's id, or "" when chat is not configured or the post did not land. This is the
     visible investigation (a progress line, then the findings under it). It is not an approval card:
-    the actuator posts that separately, top-level, and only a reaction on that card can approve."""
+    a paused write gets its own top-level card in the decisions channel, and only a reaction on that card approves."""
     if not (cfg.MM_BOT_TOKEN and cfg.MM_URL and cfg.CRITICAL_CHANNEL):
         return ""
     try:

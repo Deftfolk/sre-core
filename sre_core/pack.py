@@ -39,8 +39,8 @@ _METRIC_PREFIX = re.compile(r"^[a-z][a-z0-9_]{0,20}$")
 _REL = re.compile(r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]{1,200}$")      # relative, no ..
 _USER = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _SKILL = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-TOP_V2 = TOP | {"install", "holmes", "budgets", "chat", "people", "actions", "eval", "sandbox", "paths", "flow"}
-OPTIONAL_V2 = frozenset({"_doc", "sandbox", "flow"})
+TOP_V2 = TOP | {"install", "holmes", "budgets", "chat", "people", "eval", "sandbox", "paths"}
+OPTIONAL_V2 = frozenset({"_doc", "sandbox"})
 
 
 class PackError(ValueError):
@@ -165,13 +165,16 @@ def validate(data: Any) -> list[str]:
         p.append("paging.ack_prop: a Mattermost post prop name")
 
     ob = _keys(p, "observer", d.get("observer"), {"pods"},
-               frozenset({"redact", "deploy_history", "test_report", "textfile_dir", "namespaces", "platform"}) if v2 else frozenset())
+               frozenset({"redact", "deploy_history", "test_report", "textfile_dir", "namespaces", "platform", "plugins"})
+               if v2 else frozenset())
     if ob:
         _names(p, "observer.pods", ob.get("pods"))
         if v2 and "namespaces" in ob:
             _names(p, "observer.namespaces", ob.get("namespaces"))
         if v2 and "platform" in ob:
             _platform(p, ob.get("platform"))
+        if v2 and "plugins" in ob:
+            _rel(p, "observer.plugins", ob["plugins"])
 
     if not v2:
         it = _keys(p, "integrations", d.get("integrations"), {"prometheus"})
@@ -201,6 +204,8 @@ CORE_OWNED_KEYS = frozenset({"model", "custom_toolsets", "custom_skill_paths"}) 
 SECRET_KEYS = frozenset({"api_key", "app_key", "password", "bearer_token", "client_key", "username", "additional_headers",
                          "headers", "token", "client_secret", "secret", "api_token", "authorization"})
 TOOLSET_ENV = re.compile(r"^\{\{ env\.(SRE_TOOLSET_[A-Z0-9_]{1,40}) \}\}$")
+TOOLSET_REF = re.compile(r"\{\{ env\.(SRE_TOOLSET_[A-Z0-9_]{1,40}) \}\}")       # inside a value: "Bearer {{ env.X }}"
+_AUTH_PREFIX = re.compile(r"^(?:(?:Bearer|Basic|Token|ApiKey) )?$")
 EGRESS_METHODS = frozenset({"GET", "HEAD", "POST"})        # POST only for reads that need it: search, PromQL, MCP
 AUTH_STYLES = frozenset({"bearer", "header"})
 DEFAULT_EGRESS_BINARIES = ("/usr/local/bin/python3*", "/venv/bin/python*")
@@ -277,9 +282,7 @@ def toolset_env(data: Any) -> list[str]:
 
     def walk(v: Any) -> None:
         if isinstance(v, str):
-            m = TOOLSET_ENV.match(v)
-            if m:
-                out.add(m.group(1))
+            out.update(TOOLSET_REF.findall(v))
         elif isinstance(v, Mapping):
             for x in v.values():
                 walk(x)
@@ -355,6 +358,12 @@ def _placed(p: list[str], d: dict) -> None:
                      "header_name}} for the host that reads it")
 
 
+def _credential_value(v: str) -> bool:
+    """The whole value is one credential reference, optionally after an auth scheme ("Bearer {{ env.X }}")."""
+    m = TOOLSET_REF.search(v)
+    return bool(m and m.end() == len(v) and _AUTH_PREFIX.match(v[:m.start()]) and len(TOOLSET_REF.findall(v)) == 1)
+
+
 def _credentials_only_by_reference(p: list[str], where: str, v: Any, key: str = "") -> None:
     """A credential is never in the pack: a secret-named key holds `{{ env.SRE_TOOLSET_<NAME> }}`, and no other value
     may reference the environment."""
@@ -365,9 +374,11 @@ def _credentials_only_by_reference(p: list[str], where: str, v: Any, key: str = 
         for i, x in enumerate(v):
             _credentials_only_by_reference(p, f"{where}[{i}]", x, key)
     elif isinstance(v, str):
-        if "{{" in v and not TOOLSET_ENV.match(v):
-            p.append(f"{where}: only a whole \"{{{{ env.SRE_TOOLSET_<NAME> }}}}\" may reference the environment")
-        elif key in SECRET_KEYS and not TOOLSET_ENV.match(v):
+        ref = _credential_value(v)
+        if "{{" in v and not ref:
+            p.append(f"{where}: only \"{{{{ env.SRE_TOOLSET_<NAME> }}}}\", alone or after an auth scheme (\"Bearer "
+                     "{{{{ env.SRE_TOOLSET_<NAME> }}}}\"), may reference the environment")
+        elif key in SECRET_KEYS and not ref:
             p.append(f"{where}: a credential, so \"{{{{ env.SRE_TOOLSET_<NAME> }}}}\" (its value is a 0600 file of that "
                      "name in the secrets directory, never the pack)")
 
@@ -434,7 +445,7 @@ def _egress(p: list[str], eps: Any) -> None:
 
 def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
     """The sections a runnable product needs (sre-pack/v2): install, integrations, holmes, routing and observer
-    extras, budgets, chat, people, actions, eval, sandbox, paths."""
+    extras, budgets, chat, people, eval, sandbox, paths."""
     if rt:
         table = rt.get("skill_by_alert", [])
         if not isinstance(table, list) or not all(
@@ -499,7 +510,7 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
             _port(p, f"integrations.bridge.{k}", br.get(k))
     chat = _keys(p, "integrations.chat", it.get("chat"), {"kind", "url"}, frozenset({"host_url"})) if it else {}
     if chat and "host_url" in chat and not (isinstance(chat["host_url"], str) and _URL.match(chat["host_url"])):
-        p.append("integrations.chat.host_url: an http(s) URL as the host (the actuator) reaches the chat server")
+        p.append("integrations.chat.host_url: an http(s) URL as the host reaches the chat server (chat setup)")
     if chat and chat.get("kind") != "mattermost":
         p.append("integrations.chat.kind: mattermost (the only chat integration in v2)")
     if chat and not (isinstance(chat.get("url"), str) and _URL.match(chat["url"])):
@@ -561,34 +572,21 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         if bu and not (isinstance(bu.get(k), int) and not isinstance(bu.get(k), bool) and 1 <= bu[k] <= 10000):
             p.append(f"budgets.{k}: 1-10000 runs per day")
 
-    ch = _keys(p, "chat", d.get("chat"), {"bots", "slash_trigger", "proposal_prop"}, frozenset({"agent_label"}))
+    ch = _keys(p, "chat", d.get("chat"), {"bots", "slash_trigger"}, frozenset({"agent_label"}))
     if ch and "agent_label" in ch and not (isinstance(ch["agent_label"], str) and re.fullmatch(r"[A-Za-z0-9 ._-]{1,60}", ch["agent_label"])):
         p.append("chat.agent_label: plain text, how the agent signs its answers")
-    bots = _keys(p, "chat.bots", ch.get("bots"), {"sre", "actuator"}) if ch else {}
-    for k in ("sre", "actuator"):
-        if bots and not (isinstance(bots.get(k), str) and _USER.match(bots[k])):
-            p.append(f"chat.bots.{k}: a username")
-    if bots and bots.get("sre") == bots.get("actuator"):
-        p.append("chat.bots: the actuator needs its own identity (not the agent's bot)")
+    bots = _keys(p, "chat.bots", ch.get("bots"), {"sre"}) if ch else {}
+    if bots and not (isinstance(bots.get("sre"), str) and _USER.match(bots["sre"])):
+        p.append("chat.bots.sre: a username")
     if ch and not (isinstance(ch.get("slash_trigger"), str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,20}", ch["slash_trigger"])):
         p.append("chat.slash_trigger: a slash command name without /")
-    if ch and not (isinstance(ch.get("proposal_prop"), str) and _PROP.match(ch["proposal_prop"])):
-        p.append("chat.proposal_prop: a post prop name")
 
     pe = _keys(p, "people", d.get("people"), {"owners", "operators", "viewers", "approvers"})
     for k in ("owners", "operators", "viewers", "approvers"):
         if pe and not (isinstance(pe.get(k), list) and all(isinstance(u, str) and _USER.match(u) for u in pe[k])):
             p.append(f"people.{k}: a list of usernames")
     if pe and isinstance(pe.get("approvers"), list) and not pe["approvers"]:
-        p.append("people.approvers: at least one (nobody could approve an action)")
-
-    ac = _keys(p, "actions", d.get("actions"), {"catalog", "signer"}, frozenset({"plugins"}))
-    if ac:
-        _rel(p, "actions.catalog", ac.get("catalog"))
-        if ac.get("signer") not in ("actuator", "bridge"):
-            p.append("actions.signer: actuator or bridge")
-        if "plugins" in ac:
-            _rel(p, "actions.plugins", ac["plugins"])
+        p.append("people.approvers: at least one (nobody could approve a write)")
 
     ev = _keys(p, "eval", d.get("eval"), {"min_pass_rate", "runs", "cases"})
     if ev and not (isinstance(ev.get("min_pass_rate"), (int, float)) and not isinstance(ev.get("min_pass_rate"), bool)
@@ -604,22 +602,11 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         if sb and "egress" in sb:
             _egress(p, sb["egress"])
 
-    if "flow" in d:                                 # the Temporal backbone (docs/BUILD-VS-ADOPT.md section 7)
-        fl = _keys(p, "flow", d["flow"], {"enabled", "port"}, frozenset({"ui_port"}))
-        if fl and not isinstance(fl.get("enabled"), bool):
-            p.append("flow.enabled: true or false")
-        if fl:
-            _port(p, "flow.port", fl.get("port"))
-        if fl and "ui_port" in fl:
-            _port(p, "flow.ui_port", fl["ui_port"])
-        if fl and fl.get("enabled") is True and (d.get("actions") or {}).get("signer") != "actuator":
-            p.append("flow.enabled needs actions.signer: actuator")
-
     if not p:
         _placed(p, d)
 
-    pa = _keys(p, "paths", d.get("paths"), {"skills", "rules", "playbooks"}, frozenset({"prompts"}))
-    for k in ("skills", "rules", "playbooks", "prompts"):
+    pa = _keys(p, "paths", d.get("paths"), {"skills", "rules"}, frozenset({"prompts"}))
+    for k in ("skills", "rules", "prompts"):
         if pa and (k in pa or k != "prompts"):
             _rel(p, f"paths.{k}", pa.get(k))
 
@@ -629,11 +616,10 @@ def referenced_paths(data: Any) -> list[tuple[str, str, bool]]:
     if not isinstance(data, dict) or data.get("schema") != SCHEMA_V2:
         return []
     out = [(f"holmes.toolsets[{i}]", f, False) for i, f in enumerate(data["holmes"]["toolsets"])]
-    out += [("holmes.model_list", data["holmes"]["model_list"], False), ("actions.catalog", data["actions"]["catalog"], False),
-            ("eval.cases", data["eval"]["cases"], True)]
-    out += [(f"paths.{k}", data["paths"][k], True) for k in ("skills", "rules", "playbooks")]
-    if "plugins" in data["actions"]:
-        out.append(("actions.plugins", data["actions"]["plugins"], False))
+    out += [("holmes.model_list", data["holmes"]["model_list"], False), ("eval.cases", data["eval"]["cases"], True)]
+    out += [(f"paths.{k}", data["paths"][k], True) for k in ("skills", "rules")]
+    if "plugins" in data["observer"]:
+        out.append(("observer.plugins", data["observer"]["plugins"], False))
     if "prompts" in data["paths"]:
         out.append(("paths.prompts", data["paths"]["prompts"], True))
     if "owners_file" in data["routing"]:

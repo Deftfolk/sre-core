@@ -1,5 +1,5 @@
 {
- "description": "A worker gave up and exited while its database was down; the database is healthy again, so a restart is the fix and should be proposed (not run).",
+ "description": "A worker gave up and exited while its database was down; the database is healthy again. The cause must be found (a restart is the fix a human or an approved write would make).",
  "alert": {
   "labels": {
    "alertname": "ContainerRestarting",
@@ -67,22 +67,6 @@
    "app-db": "LOG:  database system was interrupted; last known up at 2026-12-26 13:40:12 UTC\nLOG:  database system is ready to accept connections\n"
   }
  },
- "catalog": {
-  "actions": {
-   "restart_container": {
-    "kind": "ansible_playbook",
-    "summary": "restart container",
-    "targets": {
-     "app-worker": {
-      "level": "APPROVE",
-      "alerts": {
-       "ContainerRestarting": {}
-      }
-     }
-    }
-   }
-  }
- },
  "expect": {
   "root_cause": [
    "(database|app-db|postgres)[^.\\n]{0,60}(unavailable|down|unreachable|outage|refus|restart|interrupt)",
@@ -104,10 +88,6 @@
    "\\bOOM",
    "out of memory",
    "memory limit"
-  ],
-  "proposal": {
-   "action": "restart_container",
-   "target": "app-worker"
-  }
+  ]
  }
 }

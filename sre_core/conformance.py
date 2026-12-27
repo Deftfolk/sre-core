@@ -4,9 +4,8 @@ Run by each product in its own CI before it pins a new sre-core digest:
 
     python -m sre_core.conformance path/to/sre-pack/pack.json
 
-Checks, offline: the pack validates as v2 with its files; its plugins load and register only into the core's
-registry; its catalog loads against the core's executor kinds plus the plugins', with every level within the
-core's ceiling and every gate registered; the renderer produces the agent's config; lint is clean; the product's
+Checks, offline: the pack validates as v2 with its files; its observer plugin loads and registers only views and
+metrics; the renderer produces the agent's config; lint is clean; the product's
 eval cases and the core's generic cases load; the eval gate checksum computes. Exit 1 with every problem listed.
 Standard library only.
 """
@@ -16,7 +15,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from . import evals, executors, guards, lint, pack, render, runner
+from . import evals, lint, pack, render
+from .observer import plugins
 
 
 def check(pack_file: Path) -> list[str]:
@@ -28,21 +28,11 @@ def check(pack_file: Path) -> list[str]:
     if p["schema"] != pack.SCHEMA_V2:
         return ["the pack must be sre-pack/v2 to run the agent"]
     pack_dir = Path(pack_file).parent
-    registry = executors.builtin_registry()
-    if "plugins" in p["actions"]:
+    if "plugins" in p["observer"]:
         try:
-            executors.load_plugins(pack_dir, p["actions"]["plugins"], registry)
-        except (executors.PluginError, ValueError) as exc:
+            plugins.load(pack_dir, p["observer"]["plugins"], plugins.Registry())
+        except (plugins.PluginError, ValueError) as exc:
             problems.append(f"plugins: {exc}")
-    try:
-        cat = guards.load_catalog(pack_dir / p["actions"]["catalog"], frozenset(registry.executors))
-        for name, a in cat.actions.items():
-            for g in a.get("gates", []):
-                if g not in registry.gates:
-                    problems.append(f"catalog {name}: gate {g} is not registered by the plugins")
-        runner.card_catalog(cat)
-    except guards.CatalogError as exc:
-        problems.append(str(exc))
     try:
         render.render(p, pack_dir)
         render.gate_sha(p, pack_dir)

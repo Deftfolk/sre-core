@@ -73,18 +73,18 @@ class FakeMM:
 def test_a_first_run_creates_everything_and_a_second_run_writes_nothing(tmp_path):
     mm, p, secrets = FakeMM(), pack.load(V2), tmp_path / "secrets"
     did = chatops.setup(mm, p, secrets, "http://bridge:19704/sre")
-    assert "bot sre created" in did and "bot sre-actuator created" in did and "critical webhook created" in did
+    assert "bot sre created" in did and "critical webhook created" in did
+    assert not any("actuator" in d for d in did)                                # one bot: the agent's
     n = len(mm.writes)
     assert chatops.setup(mm, p, secrets, "http://bridge:19704/sre") == [] and len(mm.writes) == n
     ids = json.loads((secrets / "ids.json").read_text())
-    assert ids["approver_ids"] == [mm.users["owner"]["id"]] and ids["sre_bot_id"] != ids["actuator_bot_id"]
-    for f in ("sre_chat_token", "actuator_chat_token", "critical_webhook_url", "slash_token", "ids.json"):
+    assert ids["approver_ids"] == [mm.users["owner"]["id"]] and "actuator_bot_id" not in ids
+    assert ids["decisions_channel_id"] == mm.channels["decisions"]["id"]          # where the write cards go
+    for f in ("sre_chat_token", "critical_webhook_url", "slash_token", "ids.json"):
         assert stat.S_IMODE((secrets / f).stat().st_mode) == 0o600, f
     hook = mm.hooks[0]
     assert hook["channel_locked"] is True and hook["channel_id"] == mm.channels["sre-critical"]["id"]
-    actuator = mm.users["sre-actuator"]["id"]
-    assert f"/channels/{mm.channels['decisions']['id']}/members/{actuator}" in mm.channel_members
-    assert not any(actuator in m for m in mm.channel_members if mm.channels["sre"]["id"] in m)    # decisions only
+    assert not (secrets / "actuator_chat_token").exists()
 
 
 def test_a_human_or_admin_account_with_the_bots_name_is_refused(tmp_path):

@@ -1,5 +1,5 @@
-"""The chat bridge (docs/PLAN.md B3), configured only from a product pack (Deftfolk's here). The key check is
-end to end across the core: a card the bridge posts passes the actuator's own approval checks."""
+"""The chat bridge (docs/PLAN.md B3), configured only from a product pack (Deftfolk's here), and the chat side of
+HolmesGPT's write approvals: a paused write becomes one card, and only an approver's re-read reaction resumes it."""
 
 from __future__ import annotations
 
@@ -15,23 +15,20 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 V2 = ROOT / "tests" / "fixtures" / "deftfolk-v2"
-KEY = "bridge-test-key-" + "k" * 24
 APPROVER, BOT, CHANNEL, POST = "o" * 26, "b" * 26, "c" * 26, "p" * 26
 # The bridge reads its configuration once, at import, from the environment and the pack.
-os.environ.update({"SRE_PACK_FILE": str(V2 / "pack.json"), "ACTIONS_HMAC_KEY": KEY, "ACTIONS_APPROVER_IDS": APPROVER,
+os.environ.update({"SRE_PACK_FILE": str(V2 / "pack.json"), "ACTIONS_APPROVER_IDS": APPROVER,
                    "MATTERMOST_BOT_TOKEN": "bot-token", "OPS_CONFIG_DIR": str(ROOT / "tests" / "no-config-dir")})
 
-from sre_core import actuator as engine  # noqa: E402
-from sre_core import runner  # noqa: E402
 from sre_core.bridge import prompting as pr  # noqa: E402
-from sre_core.bridge.lib import approvals, config as cfg, incident, telemetry  # noqa: E402
+from sre_core.bridge.lib import config as cfg, incident, telemetry  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 26, 15, 0, tzinfo=dt.timezone.utc)
 
 
 def test_every_product_fact_comes_from_the_pack():
     assert cfg.PACK["id"] == "deftfolk-sre" and cfg.AGENT_LABEL == "deftfolk-sre SRE agent"
-    assert cfg.METRIC_PREFIX == "deftfolk" and cfg.PROPOSAL_PROP == "sre_proposal_id"
+    assert cfg.METRIC_PREFIX == "deftfolk"
     assert cfg.MM_URL == "http://deftfolk-mattermost:8065" and cfg.ALERTMANAGER == "http://127.0.0.1:19701"
     assert (cfg.DAILY_CAP, cfg.CHAT_DAILY_CAP, cfg.SLASH_PORT) == (50, 200, 19704)
     assert cfg.TEAM == "deftfolk" and cfg.DECISIONS_CHANNEL == "decisions" and cfg.HERMES_TEAMS == {"crew"}
@@ -63,57 +60,6 @@ def test_the_owners_map_and_routing_come_from_the_pack(tmp_path):
 def test_bridge_metrics_take_the_packs_prefix():
     text = telemetry.Metrics().render()
     assert "deftfolk_bridge_investigations_total" in text and "__P__" not in text and "altinfra" not in text
-
-
-class FakeMM:
-    """The chat server as the bridge sees it (posting) and as the actuator sees it (reading)."""
-
-    def __init__(self):
-        self.posts = {}
-
-    def http(self, method, url, token=None, body=None):
-        if method == "GET" and "/channels/name/" in url:
-            return {"id": CHANNEL}
-        if method == "POST" and url.endswith("/posts"):
-            self.posts[POST] = {"id": POST, "user_id": BOT, "channel_id": body["channel_id"], "root_id": "", "edit_at": 0,
-                                "delete_at": 0, "message": body["message"], "props": body["props"],
-                                "create_at": int((NOW + dt.timedelta(seconds=2)).timestamp() * 1000)}
-            return {"id": POST}
-        raise AssertionError(f"unexpected {method} {url}")
-
-    # actuator side
-    def bot_id(self):
-        return BOT
-
-    def get(self, path):
-        if path.endswith("/reactions"):
-            return [{"post_id": POST, "user_id": APPROVER, "emoji_name": "white_check_mark", "delete_at": 0,
-                     "create_at": int((NOW + dt.timedelta(minutes=3)).timestamp() * 1000)}]
-        return self.posts.get(path.rsplit("/", 1)[-1])
-
-
-def test_a_card_the_bridge_posts_is_approvable_by_the_core_actuator(tmp_path):
-    mm = FakeMM()
-    acts = approvals.Actions(tmp_path / "actions.json", http=mm.http, clock=lambda: NOW, spawn=lambda fn: None,
-                             gh_factory=lambda: None)
-    out = acts.propose({"action": "restart_container", "params": {"target": "searxng"}, "reason": "SearxngDown"})
-    assert out["posted"] is True
-    st = json.loads((tmp_path / "actions.json").read_text())
-    p = st["proposals"][out["id"]]["proposal"]
-    post = mm.posts[POST]
-    assert post["props"] == {"sre_proposal_id": p["id"]}
-    # the actuator, built from the same pack, verifies the very card the bridge posted
-    pack_dir = tmp_path / "pack"
-    shutil.copytree(V2, pack_dir)
-    secrets = tmp_path / "secrets"
-    secrets.mkdir()
-    (secrets / "actions_hmac_key").write_text(KEY)
-    (secrets / "ids.json").write_text(json.dumps({"approver_ids": [APPROVER], "decisions_channel_id": CHANNEL}))
-    r = runner.from_files(pack_dir / "pack.json", secrets, tmp_path / "state", "dry-run")
-    verdict, why, d = engine.approval({"proposal": p, "post_id": POST}, r.cfg, r.key, NOW + dt.timedelta(minutes=5), mm,
-                                      r.cards, r.texts)
-    assert verdict == "approved", why
-    assert d.by == APPROVER
 
 
 def test_without_github_incidents_live_in_the_data_volume_and_the_investigation_goes_to_chat(tmp_path, monkeypatch):
@@ -172,44 +118,35 @@ def test_an_investigation_opens_one_thread_and_the_answer_stays_in_it(tmp_path, 
     gh = github.LocalIssues(tmp_path / "issues.json")
     alert = {"fingerprint": "fp9", "startsAt": "2026-12-26T14:00:00Z", "status": {"state": "active"},
              "labels": {"alertname": "SearxngDown", "severity": "warning"}, "annotations": {}}
-    holmes = lambda prompt, *a, **k: {"result": "searxng exited", "tools": 2, "proposals": [
-        {"action": "restart_container", "target": "searxng", "status": "queued"}]}  # noqa: E731
+    holmes = lambda prompt, *a, **k: {"result": "searxng exited", "tools": 2,  # noqa: E731
+                                      "pause": {"calls": [{"tool_call_id": "c1", "tool_name": "run_kubectl_command"}]}}
+    monkeypatch.setattr(incident.pause_card, "settle", lambda pause: {"state": "posted", "post_id": "x" * 26})
     incident.incidents(gh, dry_run=False, state_path=tmp_path / "state.json", holmes=holmes, now=NOW, alerts=[alert])
     assert calls[0][1] == "" and "Investigating" in calls[0][0] and "SearxngDown" in calls[0][0]
     assert calls[1][1] == "j" * 26 and "searxng exited" in calls[1][0]
-    assert "A fix was proposed" in calls[1][0] and "Reactions on this post do nothing" in calls[1][0]
+    assert "HolmesGPT paused before a write" in calls[1][0] and "Reactions on this post do nothing" in calls[1][0]
 
 
-def test_an_incident_summary_with_a_proposal_points_to_the_card_not_to_itself(monkeypatch):
+def test_an_incident_summary_with_a_paused_write_points_to_the_card_not_to_itself(monkeypatch):
     monkeypatch.setattr(cfg, "MM_WEBHOOK", "http://mm/hooks/secret")
     posts = []
     post = lambda url, body, token=None: posts.append(body) or 200            # noqa: E731
     alert = {"labels": {"alertname": "SearxngDown", "severity": "warning"}}
-    run = {"result": "searxng exited", "tools": 3, "proposals": [{"action": "restart_container", "target": "searxng",
-                                                                  "status": "queued"}]}
-    incident.notify_incident(alert, 6, run, post=post)
-    text = posts[-1]["text"]
-    assert "**A fix was proposed** (`restart_container` on `searxng`)" in text and "Reactions on this post do nothing" in text
-    incident.notify_incident(alert, 6, {**run, "proposals": [{"action": "x", "target": "y", "status": "refused"}]}, post=post)
-    assert "A fix was proposed" not in posts[-1]["text"]
+    incident.notify_incident(alert, 6, {"result": "searxng exited", "tools": 3}, post=post)
+    assert "paused before a write" not in posts[-1]["text"]
     incident.notify_incident(alert, 6, {"result": "paused", "tools": 1, "pause_settled": {"state": "posted"}}, post=post)
     assert "HolmesGPT paused before a write" in posts[-1]["text"] and "Reactions on this post do nothing" in posts[-1]["text"]
+    assert f"~{cfg.DECISIONS_CHANNEL}" in posts[-1]["text"]
 
 
-def test_a_catalogued_pause_posts_one_card_and_a_check_mark_resumes_once(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from sre_core.bridge.lib import common, llm, paging, pause_card
-    from sre_core.guards import Catalog
+def _approvals(monkeypatch, tmp_path):
+    from sre_core.bridge.lib import common, paging
     monkeypatch.setattr(cfg, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(cfg, "CONFIG_DIR", tmp_path / "config")
     monkeypatch.setattr(cfg, "MM_URL", "http://mm")
     monkeypatch.setattr(cfg, "MM_BOT_TOKEN", "bot-token")
     monkeypatch.setattr(cfg, "APPROVER_IDS", frozenset({APPROVER}))
     monkeypatch.setattr(paging, "_channel_ids", {cfg.DECISIONS_CHANNEL: CHANNEL})
-    catalog = Catalog({"resume_sandbox": {
-        "kind": "holmes_resume",
-        "mcp": {"tools": ["resources_create_or_update"], "match": "demo-agent"},
-        "targets": {"demo-agent": {"level": "APPROVE", "alerts": {"SandboxSuspended": {}}}}}})
-    monkeypatch.setattr(cfg, "cards", lambda: SimpleNamespace(catalog=catalog))
     posted = []
 
     def http(method, url, token=None, body=None, auth_scheme="Bearer"):
@@ -217,36 +154,81 @@ def test_a_catalogued_pause_posts_one_card_and_a_check_mark_resumes_once(tmp_pat
         return {"id": POST, "channel_id": CHANNEL}
 
     monkeypatch.setattr(common, "http_json", http)
-    pause = {"model": "m", "conversation_history": [{"role": "system", "content": "s"}],
-             "calls": [{"tool_call_id": "call-1", "tool_name": "resources_create_or_update",
-                        "description": "set it running", "params": {"name": "sre--demo-agent"},
-                        "action": "resume_sandbox", "target": "demo-agent"}],
-             "alert": {"fingerprint": "abcdef1234", "labels": {"alertname": "SandboxSuspended"}}}
-    assert pause_card.settle(pause) == {"state": "posted", "post_id": POST}
+    return posted
+
+
+PAUSE = {"model": "m", "conversation_history": [{"role": "system", "content": "s"}],
+         "calls": [{"tool_call_id": "call-1", "tool_name": "run_kubectl_command",
+                    "description": "kubectl rollout restart deployment/agent-sandbox-controller -n agent-sandbox-system",
+                    "params": {"command": "kubectl rollout restart deployment/agent-sandbox-controller"}}],
+         "alert": {"fingerprint": "abcdef1234", "labels": {"alertname": "SandboxControllerDown"}}}
+
+
+def _card_get(saved, emoji="white_check_mark"):
+    def get(path):
+        if path.endswith("/reactions"):
+            return [{"post_id": POST, "user_id": APPROVER, "emoji_name": emoji, "delete_at": 0}]
+        return {"id": POST, "user_id": BOT, "channel_id": CHANNEL, "message": saved["message"], "edit_at": 0,
+                "props": {saved["prop"]: "1"}}
+    return get
+
+
+def test_any_upstream_write_pause_posts_one_card_and_a_check_mark_resumes_once(tmp_path, monkeypatch):
+    from sre_core.bridge.lib import llm, pause_card
+    posted = _approvals(monkeypatch, tmp_path)
+    assert pause_card.settle(PAUSE) == {"state": "posted", "post_id": POST}          # no catalog: upstream's own tool
     assert "root_id" not in posted[0] and posted[0]["channel_id"] == CHANNEL
     assert posted[0]["props"][f"{cfg.PROP_PREFIX}_holmes_pause"] == "1"
+    assert "`run_kubectl_command`" in posted[0]["message"] and "rollout restart" in posted[0]["message"]
     saved = llm.load_pause(POST)
     assert saved["state"] == "pending" and saved["message"] == posted[0]["message"]
     resumed = []
     monkeypatch.setattr(llm, "resume", lambda history, model, decisions: resumed.append(decisions) or "ran")
-
-    def get(path):
-        if path.endswith("/reactions"):
-            return [{"post_id": POST, "user_id": APPROVER, "emoji_name": "white_check_mark", "delete_at": 0}]
-        return {"id": POST, "user_id": BOT, "channel_id": CHANNEL, "message": saved["message"], "edit_at": 0,
-                "props": {saved["prop"]: "1"}}
-
     replies = []
-    assert pause_card.on_card_reaction(POST, BOT, get, lambda *a: replies.append(a)) == "approved"
+    assert pause_card.on_card_reaction(POST, BOT, _card_get(saved), lambda *a: replies.append(a)) == "approved"
     assert resumed[0] == [{"tool_call_id": "call-1", "approved": True}]
     assert llm.load_pause(POST)["state"] == "done"
-    assert pause_card.on_card_reaction(POST, BOT, get, lambda *a: replies.append(a)) == "decided"
-    assert len(resumed) == 1 and "Approved" in replies[0][2]
+    assert pause_card.on_card_reaction(POST, BOT, _card_get(saved), lambda *a: replies.append(a)) == "decided"
+    assert len(resumed) == 1 and "Approved. HolmesGPT ran the write." in replies[0][2]
 
-    monkeypatch.setattr(llm, "resume", lambda history, model, decisions: "ran")
-    bare = {**pause, "calls": [{**pause["calls"][0], "action": "", "target": ""}]}
-    refused = pause_card.settle(bare)
-    assert refused["state"] == "refused" and refused["answer"] == "ran" and len(posted) == 1
+
+def test_a_deny_wins_and_nothing_runs(tmp_path, monkeypatch):
+    from sre_core.bridge.lib import llm, pause_card
+    _approvals(monkeypatch, tmp_path)
+    assert pause_card.settle(PAUSE)["state"] == "posted"
+    resumed = []
+    monkeypatch.setattr(llm, "resume", lambda history, model, decisions: resumed.append(decisions) or "not run")
+    replies = []
+    assert pause_card.on_card_reaction(POST, BOT, _card_get(llm.load_pause(POST), "x"),
+                                       lambda *a: replies.append(a)) == "denied"
+    assert resumed[0][0]["approved"] is False and "Denied" in replies[0][2]
+
+
+def test_the_kill_switch_denies_before_the_card_and_at_the_moment_of_approval(tmp_path, monkeypatch):
+    from sre_core.bridge.lib import llm, pause_card
+    posted = _approvals(monkeypatch, tmp_path)
+    resumed = []
+    monkeypatch.setattr(llm, "resume", lambda history, model, decisions: resumed.append(decisions) or "not run")
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "disabled").write_text("")
+    refused = pause_card.settle(PAUSE)                                    # switched off: no card, every call denied
+    assert refused["state"] == "refused" and not posted and resumed[-1][0]["approved"] is False
+    (tmp_path / "config" / "disabled").unlink()
+    assert pause_card.settle(PAUSE)["state"] == "posted"
+    (tmp_path / "config" / "disabled").write_text("")                    # switched off after the card was posted
+    replies = []
+    assert pause_card.on_card_reaction(POST, BOT, _card_get(llm.load_pause(POST)),
+                                       lambda *a: replies.append(a)) == "denied"
+    assert resumed[-1][0]["approved"] is False and "kill switch" in replies[0][2]
+
+
+def test_without_an_approver_a_write_is_denied_not_posted(tmp_path, monkeypatch):
+    from sre_core.bridge.lib import llm, pause_card
+    posted = _approvals(monkeypatch, tmp_path)
+    monkeypatch.setattr(cfg, "APPROVER_IDS", frozenset())
+    monkeypatch.setattr(llm, "resume", lambda history, model, decisions: "not run")
+    out = pause_card.settle(PAUSE)
+    assert out["state"] == "refused" and "no approver" in out["detail"] and not posted
 
 
 def test_a_pause_reaction_re_reads_with_get_not_the_two_argument_api(tmp_path, monkeypatch):

@@ -1,5 +1,8 @@
 # Remediation and enterprise readiness: assessment and roadmap
 
+> **Historical (superseded by sre-core 3.0).** This document plans the 1.x/2.x actuator, catalog and Temporal
+> design, which 3.0 removed: remediation is HolmesGPT's own upstream tools, approved from chat (`docs/MIGRATION-3.0.md`).
+
 Written 2026-12-24, from four research passes (a code audit of this repository, a HolmesGPT deep dive, a NeuBird
 teardown and a survey of about 20 AI SRE vendors) and a follow-up on HolmesGPT after Robusta's acquisition. Code
 claims were checked against `main` at `175d6c8`. Vendor numbers are the vendors' own unless marked otherwise; none

@@ -179,16 +179,9 @@ def notify_incident(alert: dict[str, Any], number: int, run: dict[str, Any], pos
                 f"Investigation: {github.issue_link(f'#{number}', number)}")
     else:                                   # no issue to open: the investigation itself, in chat
         text = f"{head}local issue #{number}{grounded}\n\n{common.chat_safe(run.get('result', ''))}"
-    queued = [x for x in run.get("proposals") or [] if x.get("status") == "queued"]
-    if queued:                              # people reacted here instead of on the card (live run, 2026-12-25)
-        q = queued[0]
-        text += (f"\n\n:point_right: **A fix was proposed** (`{common.chat_safe(str(q.get('action')), 60)}` on "
-                 f"`{common.chat_safe(str(q.get('target')), 60)}`). Approve or deny it on the :warning: "
-                 f"**Action proposed** card the actuator posts in ~{cfg.DECISIONS_CHANNEL}. Reactions on this post "
-                 "do nothing.")
-    elif (run.get("pause_settled") or {}).get("state") == "posted":
-        text += (f"\n\n:warning: **HolmesGPT paused before a write.** Approve or deny the top-level card in "
-                 f"~{cfg.DECISIONS_CHANNEL}. Reactions on this post do nothing.")
+    if (run.get("pause_settled") or {}).get("state") == "posted":   # people reacted here instead of on the card
+        text += (f"\n\n:warning: **HolmesGPT paused before a write.** Approve or deny the :warning: **Write requested** "
+                 f"card in ~{cfg.DECISIONS_CHANNEL}. Reactions on this post do nothing.")
     props = paging.bridge_props("incident", run)
     if root_id:
         return bool(paging.journey_post(text, root_id=root_id, props=props, post=post))
@@ -320,14 +313,14 @@ def incidents(gh: github.GitHub, *, dry_run: bool, state_path: Path, fetch=fetch
         opened = paging.journey_post(
             f":hourglass_flowing_sand: **Investigating** `{common.chat_safe(labels.get('alertname'), 80)}` "
             f"({common.chat_safe(labels.get('severity') or 'warning', 20)}). Reading workload state, logs and "
-            f"metrics. Nothing is changed. A catalogued write, if HolmesGPT asks for one, is posted for approval in "
+            f"metrics. Nothing is changed. A write, if HolmesGPT asks for one, is posted for approval in "
             f"~{cfg.DECISIONS_CHANNEL}.")
         if opened:
             inv["journey_post_id"] = opened
             save()
         prompt = pr.incident_prompt(alert)
         taken.append(("investigate", fp))
-        run = llm.run_holmes_proposing(prompt, alert) if holmes is llm.run_holmes and cfg.proposals_on() else holmes(prompt)
+        run = llm.run_holmes_streaming(prompt, alert) if holmes is llm.run_holmes and cfg.approvals_on() else holmes(prompt)
         if run.get("pause"):
             try:
                 settled = pause_card.settle(run["pause"])

@@ -127,11 +127,9 @@
   },
   "chat": {
     "bots": {
-      "sre": "sre",
-      "actuator": "sre-actuator"
+      "sre": "sre"
     },
-    "slash_trigger": "sre",
-    "proposal_prop": "sre_proposal_id"
+    "slash_trigger": "sre"
   },
   "people": {
     "owners": [
@@ -142,10 +140,6 @@
     "approvers": [
       "owner"
     ]
-  },
-  "actions": {
-    "catalog": "catalog.json",
-    "signer": "actuator"
   },
   "eval": {
     "min_pass_rate": 0.8,
@@ -168,7 +162,6 @@
   },
   "paths": {
     "skills": "skills",
-    "rules": "rules",
-    "playbooks": "playbooks"
+    "rules": "rules"
   }
 }

@@ -125,30 +125,31 @@ def run_holmes(prompt: str, max_steps: int = 25, history: list[dict[str, str]] |
             "model": model, "ok": ok > 0, "tools": tools, "tools_ok": ok, "raw": data}
 
 
-def run_holmes_proposing(prompt: str, alert: dict[str, Any]) -> dict[str, Any]:
-    """An alert investigation with the catalog's propose_* tools (pause mode, streamed). Same result shape as
-    run_holmes, plus `proposals`. Requests are queued for the actuator; nothing is signed here."""
-    from ... import proposals
+def run_holmes_streaming(prompt: str, alert: dict[str, Any]) -> dict[str, Any]:
+    """An alert investigation with HolmesGPT's upstream tool approval on (streamed). Same result shape as run_holmes,
+    plus `pause` when HolmesGPT stopped before a write, and `raw` with every tool call for the record."""
+    from . import writes
     started = time.monotonic()
     model = holmes_model()
     if not model:
         return {"result": "_HolmesGPT failed (no model configured); see the bridge log._", "steps": 0, "seconds": 0,
-                "model": "unset", "ok": False, "tools": 0, "tools_ok": 0, "error": True, "proposals": []}
+                "model": "unset", "ok": False, "tools": 0, "tools_ok": 0, "error": True}
 
     def send(body: dict[str, Any]):
         req = urllib.request.Request(f"{cfg.HOLMES_URL}/api/chat", method="POST", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json", "Accept": "text/event-stream",
                                               "X-API-Key": cfg.holmes_api_key()})
         with urllib.request.urlopen(req, timeout=cfg.HOLMES_TIMEOUT) as resp:
-            yield from proposals.sse_events(resp)
+            yield from writes.sse_events(resp)
 
-    out = proposals.investigate(prompt, alert, cfg.cards().catalog, model, send,
-                                proposals.queue_to(cfg.DATA_DIR / cfg.PROPOSAL_QUEUE),
-                                stops=[(cfg.CONFIG_DIR / "disabled", "the SRE kill switch is on")], clean=pr.clean_answer)
+    out = writes.investigate(prompt, alert, model, send, killed=cfg.killed(), clean=pr.clean_answer)
     error = out["outcome"] == "error"
     return {"result": out["answer"], "steps": 0, "seconds": round(time.monotonic() - started), "model": model,
-            "ok": out["tools_ok"] > 0, "tools": out["tools"], "tools_ok": out["tools_ok"], "proposals": out["proposals"],
-            "pause": out.get("pause"), **({"error": True} if error else {})}
+            "ok": out["tools_ok"] > 0, "tools": out["tools"], "tools_ok": out["tools_ok"], "pause": out.get("pause"),
+            "raw": {"analysis": out["answer"], "tool_calls": [
+                {"tool_name": c["tool_name"], "params": c["params"],
+                 "result": {"status": c["status"], "data": c["data"]}} for c in out["tool_calls"]]},
+            **({"error": True} if error else {})}
 
 
 def resume(history: list, model: str, decisions: list[dict[str, Any]]) -> str:
@@ -163,8 +164,8 @@ def resume(history: list, model: str, decisions: list[dict[str, Any]]) -> str:
                                           "X-API-Key": cfg.holmes_api_key()})
     answer = ""
     with urllib.request.urlopen(req, timeout=cfg.HOLMES_TIMEOUT) as resp:
-        from ... import proposals
-        for event, data in proposals.sse_events(resp):
+        from . import writes
+        for event, data in writes.sse_events(resp):
             if event == "ai_answer_end":
                 answer = str(data.get("analysis") or "")
             elif event == "error":

@@ -88,7 +88,7 @@ HISTORY_FIELDS = ("issue", "status", "last_day", "alertname", "opened_at", "reso
 def mirror_history(path: Path, state: dict[str, Any]) -> None:
     """history/state.json = the incident `alerts` map only, and only HISTORY_FIELDS of each record
     (the bridge's bookkeeping stays private). HolmesGPT's incident/history toolset mounts history/
-    and investigations/ read-only; it never sees the data volume's root (actions.json proposals,
+    and investigations/ read-only; it never sees the data volume's root (holmes-pauses/,
     chatops.json, the heartbeat)."""
     alerts = {fp: {k: r[k] for k in HISTORY_FIELDS if k in r}
               for fp, r in (state.get("alerts") or {}).items() if isinstance(r, dict)}

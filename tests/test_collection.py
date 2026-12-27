@@ -36,11 +36,9 @@ def test_the_filter_plugin_returns_the_cores_pack_and_render():
     assert f["sre_eval_ok"](str(V2), "")["ok"] is False
 
 
-def _render(name, placement="sandbox", signer="actuator", flow=None, toolset_env=None, ca=None):
+def _render(name, placement="sandbox", toolset_env=None, ca=None):
     p = _filters()["sre_pack"](str(V2))
-    p["holmes"]["placement"], p["actions"]["signer"] = placement, signer
-    if flow is not None:
-        p["flow"] = flow
+    p["holmes"]["placement"] = placement
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(COLL / "roles" / "install" / "templates")),
                              undefined=jinja2.StrictUndefined)
     env.filters["to_json"] = json.dumps
@@ -49,33 +47,32 @@ def _render(name, placement="sandbox", signer="actuator", flow=None, toolset_env
     return env.get_template(name).render(
         sre_p=p, sre_image="ghcr.io/deftfolk/sre-core@sha256:" + "a" * 64, sre_image_core_dir="/opt/sre-core",
         sre_config_dir="/h/.deftfolk/sre/config", sre_state="/h/.deftfolk/sre", sre_secrets_dir="/h/secrets",
-        sre_core_dir="/h/sre-core", sre_python="/usr/bin/python3", sre_actuator_mode="dry-run",
-        sre_chat_host_url="http://127.0.0.1:8065", sre_holmes_url="https://sre--holmesgpt--api.openshell.localhost:19705",
+        sre_core_dir="/h/sre-core", sre_python="/usr/bin/python3",
+        sre_holmes_url="https://sre--holmesgpt--api.openshell.localhost:19705",
         sre_spec_sha="x", sre_images=json.loads((ROOT / "images.json").read_text()),
-        sre_sec={"holmes_api_key": "h", "observer_token": "o", "actions_hmac_key": "K", "temporal_db_password": "T"},
-        sre_flow_venv="/h/.deftfolk/sre/flow-venv", sre_toolset_env=toolset_env or {},
+        sre_sec={"holmes_api_key": "h", "holmes_approval_key": "A", "observer_token": "o"},
+        sre_toolset_env=toolset_env or {},
         sre_osh_ca_bundle=ca or "", sre_osh=json.loads((ROOT / "openshell.json").read_text()),
         sre_ids={"approver_ids": ["a" * 26]}, sre_model_env={"OPENAI_API_BASE": "http://m", "OPENAI_API_KEY": "mk"})
 
 
-def _containers(placement, signer, flow=None, toolset_env=None):
-    pod = yaml.safe_load(_render("pod.yaml.j2", placement, signer, flow, toolset_env))
+def _containers(placement, toolset_env=None):
+    pod = yaml.safe_load(_render("pod.yaml.j2", placement, toolset_env))
     return {c["name"]: c for c in pod["spec"]["containers"]}, pod
 
 
-def test_the_bridge_never_holds_the_signing_key_when_the_actuator_signs():
-    cs, _ = _containers("sandbox", "actuator")
+def test_the_bridge_holds_no_signing_key_no_model_key_and_holmesgpt_is_its_sandbox():
+    cs, _ = _containers("sandbox")
     assert "holmes" not in cs and "bridge" in cs                          # HolmesGPT is always its sandbox
-    assert "ACTIONS_HMAC_KEY" not in {e["name"] for e in cs["bridge"]["env"]}
-    assert "ACTIONS_HMAC_KEY" not in _render("secrets.yaml.j2", "sandbox", "actuator")
-    cs, _ = _containers("sandbox", "bridge")
-    assert "holmes" not in cs and "ACTIONS_HMAC_KEY" in {e["name"] for e in cs["bridge"]["env"]}
-    secrets = _render("secrets.yaml.j2", "sandbox", "actuator")
+    env = {e["name"] for e in cs["bridge"]["env"]}
+    assert "ACTIONS_HMAC_KEY" not in env and "ACTIONS_APPROVER_IDS" in env   # it answers write pauses from chat
+    secrets = _render("secrets.yaml.j2", "sandbox")
     assert "OPENAI_API_KEY" not in secrets and "observer-header" not in secrets   # the sandbox's are providers
+    assert "ACTIONS_HMAC_KEY" not in secrets and "holmes_approval" not in secrets.lower()
 
 
 def test_every_container_is_non_root_read_only_and_ports_bind_loopback():
-    cs, pod = _containers("pod", "actuator")
+    cs, pod = _containers("pod")
     for c in [*cs.values(), *pod["spec"]["initContainers"]]:
         sc = c["securityContext"]
         assert sc["readOnlyRootFilesystem"] and not sc["allowPrivilegeEscalation"] and "ALL" in sc["capabilities"]["drop"]
@@ -84,15 +81,26 @@ def test_every_container_is_non_root_read_only_and_ports_bind_loopback():
         assert all(p.get("hostIP") == "127.0.0.1" for p in c.get("ports", []))
     assert "OPENAI_API_KEY" not in {e["name"] for e in cs["bridge"]["env"]}   # the model key stays with HolmesGPT
     assert {"containerPort": 19704, "hostPort": 19704, "hostIP": "127.0.0.1"} in cs["bridge"]["ports"]  # the slash command
+    assert not any(n.startswith("temporal") for n in cs)                    # no Temporal since 3.0
 
 
-def test_the_launchd_jobs_take_the_products_label_and_run_from_the_core():
+def test_the_observer_is_the_only_launchd_job_and_runs_from_the_core():
     obs = plistlib.loads(_render("observer.plist.j2").encode())
-    act = plistlib.loads(_render("actuator.plist.j2").encode())
-    assert obs["Label"] == "com.deftfolk.ops-observer" and act["Label"] == "com.deftfolk.sre-actuator"
-    assert obs["ProgramArguments"][1:3] == ["-m", "sre_core.observer"] and act["StartInterval"] == 60
+    assert obs["Label"] == "com.deftfolk.ops-observer"
+    assert obs["ProgramArguments"][1:3] == ["-m", "sre_core.observer"]
     assert obs["EnvironmentVariables"]["PYTHONPATH"] == "/h/sre-core"
     assert "token" not in json.dumps(obs).lower().replace("--token-file", "").replace("observer_token", "")
+    templates = {f.name for f in (COLL / "roles" / "install" / "templates").iterdir()}
+    assert "actuator.plist.j2" not in templates and "flow-worker.plist.j2" not in templates
+    tasks = (COLL / "roles" / "install" / "tasks" / "main.yml").read_text()
+    assert "for job in sre-actuator sre-flow-worker" in tasks                # an upgrade removes the 2.x jobs
+
+
+def test_holmesgpt_runs_with_upstream_tool_approval_and_a_stable_signing_key():
+    tasks = (COLL / "roles" / "install" / "tasks" / "openshell_sandbox.yml").read_text()
+    assert 'ENABLE_CHAT_API_TOOL_APPROVAL: "true"' in tasks
+    assert 'HOLMES_APPROVAL_SIGNING_KEY: "{{ sre_sec.holmes_approval_key }}"' in tasks      # secret_env, not argv
+    assert "holmes_approval_key" in (COLL / "roles" / "install" / "tasks" / "main.yml").read_text()
 
 
 @pytest.mark.skipif(not shutil.which("ansible-playbook"), reason="ansible not installed")
@@ -106,7 +114,7 @@ def test_the_playbooks_pass_ansible_syntax_check():
 
 
 def test_every_container_has_limits_and_a_liveness_probe_and_bundled_monitoring_is_in_the_pod():
-    cs, pod = _containers("pod", "actuator")
+    cs, pod = _containers("pod")
     assert {"bridge", "prometheus", "alertmanager"} <= set(cs) and "holmes" not in cs
     for c in cs.values():
         assert c["resources"]["limits"]["memory"] and (c["livenessProbe"].get("httpGet") or c["livenessProbe"]["exec"])
@@ -117,61 +125,11 @@ def test_every_container_has_limits_and_a_liveness_probe_and_bundled_monitoring_
     assert cs["prometheus"]["ports"][0] == {"containerPort": 9090, "hostPort": 19700, "hostIP": "127.0.0.1"}
 
 
-# ── the Temporal backbone in the pod (T1, #42) ──────────────────────────────────────────────────────────────
-
-FLOW = {"enabled": True, "port": 19707, "ui_port": 19708}
-
-
-def test_flow_adds_temporal_to_the_pod_hardened_like_every_other_container():
-    cs, pod = _containers("pod", "actuator", FLOW)
-    assert {"temporal-db", "temporal-setup", "temporal", "temporal-ui"} <= set(cs)
-    for c in [*cs.values(), *pod["spec"]["initContainers"]]:
-        sc = c["securityContext"]
-        assert sc["readOnlyRootFilesystem"] and not sc["allowPrivilegeEscalation"] and "ALL" in sc["capabilities"]["drop"]
-    for c in cs.values():
-        assert c["securityContext"]["runAsNonRoot"] and c["resources"]["limits"]["memory"] and c["livenessProbe"]
-        assert all(p.get("hostIP") == "127.0.0.1" for p in c.get("ports", []))
-        assert "@sha256:" in c["image"]
-    assert cs["temporal"]["ports"] == [{"containerPort": 7233, "hostPort": 19707, "hostIP": "127.0.0.1"}]
-    assert cs["temporal-ui"]["ports"] == [{"containerPort": 8080, "hostPort": 19708, "hostIP": "127.0.0.1"}]
-    assert "ports" not in cs["temporal-db"] and "listen_addresses=127.0.0.1" in cs["temporal-db"]["args"]
-    env = {e["name"]: e for e in cs["temporal"]["env"]}
-    assert env["NUM_HISTORY_SHARDS"]["value"] == "512" and "secretKeyRef" in env["POSTGRES_PWD"]["valueFrom"]
-    assert "temporal-db" in pod["spec"]["initContainers"][0]["command"][2]
-    for c in cs.values():                                  # nothing in the pod holds the signing key
-        assert "ACTIONS_HMAC_KEY" not in {e["name"] for e in c.get("env", [])}
-    secrets = list(yaml.safe_load_all(_render("secrets.yaml.j2", "pod", "actuator", FLOW)))
-    assert secrets[-1]["stringData"] == {"POSTGRES_PASSWORD": "T"}
-
-
-def test_without_flow_the_pod_and_secrets_render_exactly_as_before():
-    for placement in ("pod", "sandbox"):
-        assert _render("pod.yaml.j2", placement) == _render("pod.yaml.j2", placement, flow={"enabled": False, "port": 1})
-        cs, _ = _containers(placement, "actuator")
-        assert not any(n.startswith("temporal") for n in cs)
-    assert "temporal" not in _render("secrets.yaml.j2", "pod")
-    ui_off = {**FLOW}
-    ui_off.pop("ui_port")
-    cs, _ = _containers("pod", "actuator", ui_off)
-    assert "temporal" in cs and "temporal-ui" not in cs
-
-
-def test_the_flow_worker_job_runs_the_worker_from_its_venv_on_temporals_loopback_port():
-    w = plistlib.loads(_render("flow-worker.plist.j2", "pod", "actuator", FLOW).encode())
-    args = w["ProgramArguments"]
-    assert w["Label"] == "com.deftfolk.sre-flow-worker" and w["KeepAlive"] is True
-    assert args[:3] == ["/h/.deftfolk/sre/flow-venv/bin/python", "-m", "sre_core.flow.worker"]
-    assert args[args.index("--temporal") + 1] == "127.0.0.1:19707" and "--kill-switch" in args
-    assert "token" not in json.dumps(w).lower()
-
-
-
-
 def test_toolset_credentials_never_reach_the_agent_pod():
     creds = {"SRE_TOOLSET_LOKI_KEY": "glsa-secret"}                   # they go to the sandbox as provider placeholders
-    pod, secrets = _render("pod.yaml.j2", "sandbox", toolset_env=creds), _render("secrets.yaml.j2", "sandbox", toolset_env=creds)
+    pod, secrets = _render("pod.yaml.j2", "sandbox", creds), _render("secrets.yaml.j2", "sandbox", creds)
     assert "SRE_TOOLSET_LOKI_KEY" not in pod and "glsa-secret" not in pod and "glsa-secret" not in secrets
-    assert pod == _render("pod.yaml.j2", "sandbox", toolset_env={})
+    assert pod == _render("pod.yaml.j2", "sandbox", {})
 
 
 # ── the bundled OpenShell platform (O1, #48) ────────────────────────────────────────────────────────────────

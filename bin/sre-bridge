@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Entry point of the chat bridge inside the image: python /opt/sre-core/bin/sre-bridge [--loop | --proposals-take | ...]."""
+"""Entry point of the chat bridge inside the image: python /opt/sre-core/bin/sre-bridge [--loop | --health-check WHEN]."""
 import sys
 from pathlib import Path
 

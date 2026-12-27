@@ -3,12 +3,12 @@ writes only what is missing, so a second run makes no writes.
 
 From the pack (mattermost.team, mattermost.channels, chat.bots, chat.slash_trigger, people):
   - the channels exist (critical, decisions, engineering, conversation channels);
-  - two bot accounts: the agent's (`chat.bots.sre`: posts investigations, conversations, cards in pod mode) and the
-    actuator's (`chat.bots.actuator`: its own identity, the decisions channel only). Each must be a real bot with
-    only the system_user role — a human account or an admin with that name is refused;
+  - the agent's bot account (`chat.bots.sre`: posts investigations, conversations, and the cards approvers answer when
+    HolmesGPT pauses before a write). It must be a real bot with only the system_user role — a human account or an
+    admin with that name is refused;
   - an incoming webhook for critical pages, owned by the agent's bot and LOCKED to the critical channel;
   - the slash command (POST to the bridge);
-  - tokens and IDs written to the secrets directory (0600, never in a repo): sre_chat_token, actuator_chat_token,
+  - tokens and IDs written to the secrets directory (0600, never in a repo): sre_chat_token,
     critical_webhook_url, slash_token, ids.json (approver, owner, operator, viewer account IDs; channel IDs).
 
 `http(method, path, body=None) -> (status, json)` is the Mattermost REST API v4 as an admin (the install passes it).
@@ -81,8 +81,7 @@ def setup(http: Http, pack: Any, secrets: Path, slash_url: str) -> list[str]:
         check_bot_account(u, username)
         return u["id"]
 
-    sre_id = bot(chat["bots"]["sre"], "SRE agent (investigate-only)")
-    act_id = bot(chat["bots"]["actuator"], "SRE actuator (approved actions only)")
+    sre_id = bot(chat["bots"]["sre"], "SRE agent (writes only after an approver allows them)")
 
     def member(path: str, uid: str, label: str, body: dict) -> None:
         st, members = http("GET", path.replace("/members", f"/members/{uid}"))
@@ -92,14 +91,11 @@ def setup(http: Http, pack: Any, secrets: Path, slash_url: str) -> list[str]:
                 raise ChatSetupError(f"cannot add {label} ({st})")
             did.append(f"{label} added")
 
-    for uid, name in ((sre_id, chat["bots"]["sre"]), (act_id, chat["bots"]["actuator"])):
-        member(f"/teams/{tid}/members", uid, f"{name} to team {mm['team']}", {"team_id": tid, "user_id": uid})
+    member(f"/teams/{tid}/members", sre_id, f"{chat['bots']['sre']} to team {mm['team']}", {"team_id": tid, "user_id": sre_id})
     for cname in dict(wanted):
         member(f"/channels/{ids[cname]}/members", sre_id, f"{chat['bots']['sre']} to {cname}", {"user_id": sre_id})
-    member(f"/channels/{ids[ch['decisions']]}/members", act_id, f"{chat['bots']['actuator']} to {ch['decisions']}",
-           {"user_id": act_id})                              # the actuator posts and reads in the decisions channel only
 
-    for uid, fname, desc in ((sre_id, "sre_chat_token", "sre agent"), (act_id, "actuator_chat_token", "sre actuator")):
+    for uid, fname, desc in ((sre_id, "sre_chat_token", "sre agent"),):
         if not (secrets / fname).is_file():
             st, tok = http("POST", f"/users/{uid}/tokens", {"description": desc})
             if st not in (200, 201):
@@ -148,7 +144,7 @@ def setup(http: Http, pack: Any, secrets: Path, slash_url: str) -> list[str]:
                 "operator_ids": sorted(account(u) for u in people["operators"]),
                 "viewer_ids": sorted(account(u) for u in people["viewers"]),
                 "decisions_channel_id": ids[ch["decisions"]], "critical_channel_id": ids[ch["critical"]],
-                "sre_bot_id": sre_id, "actuator_bot_id": act_id}
+                "sre_bot_id": sre_id}
     text = json.dumps(resolved, indent=1, sort_keys=True) + "\n"
     if not (secrets / "ids.json").is_file() or (secrets / "ids.json").read_text() != text:
         _write_secret(secrets / "ids.json", text)

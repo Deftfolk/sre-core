@@ -77,8 +77,10 @@
         LITELLM_LOCAL_MODEL_COST_MAP: "True"
         HOME: /tmp
         OPENAI_API_BASE: "{{ sre_model_env.OPENAI_API_BASE }}"
+        ENABLE_CHAT_API_TOOL_APPROVAL: "true"     # upstream tool approval: a write pauses until the bridge answers
         SRE_MODEL: "{{ sre_model_env.SRE_MODEL | default('') }}"
-      secret_env: {HOLMES_API_KEY: "{{ sre_sec.holmes_api_key }}"}
+      secret_env: {HOLMES_API_KEY: "{{ sre_sec.holmes_api_key }}",
+                   HOLMES_APPROVAL_SIGNING_KEY: "{{ sre_sec.holmes_approval_key }}"}   # approvals survive a restart
       services: [{port: 5050, name: api}]
   no_log: true
 

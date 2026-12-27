@@ -15,15 +15,6 @@ from . import common, github, llm, paging, store, telemetry
 from . import config as cfg
 
 
-class _Acts:
-    """The product's actions (pack catalog), read when used: tests and the bridge set cfg.CARDS once."""
-
-    def __getattr__(self, name):
-        return getattr(cfg.cards(), name)
-
-
-acts = _Acts()
-
 DIGEST_SLOT = (9, 0)                                   # ET weekdays, after the 08:45 pre-open health check
 
 
@@ -152,13 +143,15 @@ def build_digest(state: dict[str, Any], data_dir: Path, now: dt.datetime) -> str
     parse twice. Firing incidents, approvals waiting, the latest health verdict, yesterday's work."""
     firing = sorted((r.get("alertname") or "?", r.get("issue")) for r in (state.get("alerts") or {}).values()
                     if r.get("status") == "firing")
-    try:
-        props = json.loads((data_dir / cfg.ACTIONS_STATE).read_text()).get("proposals") or {}
-    except (OSError, ValueError):
-        props = {}
-    waiting = [r["proposal"] for r in props.values() if isinstance(r, dict) and isinstance(r.get("proposal"), dict)
-               and r.get("post_id") and not r.get("bridge_decision") and not r.get("outcome")
-               and not acts_expired(r["proposal"], now)]
+    waiting = []                                       # HolmesGPT writes waiting on a card (lib/pause_card.py)
+    for f in sorted((data_dir / "holmes-pauses").glob("*.json")) if (data_dir / "holmes-pauses").is_dir() else []:
+        try:
+            pause = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(pause, dict) and pause.get("state") == "pending":
+            waiting.append(", ".join(str(c.get("tool_name") or "tool") for c in pause.get("calls") or []
+                                     if isinstance(c, dict)) or "a write")
     since = (now.astimezone(dt.timezone.utc) - dt.timedelta(hours=24)).isoformat(timespec="seconds")
     kinds: dict[str, int] = {}
     verdict, base = "no health check yet today", data_dir / "investigations"
@@ -176,8 +169,8 @@ def build_digest(state: dict[str, Any], data_dir: Path, now: dt.datetime) -> str
     lines = [f":clipboard: **Daily digest {day}**"]
     lines.append(f"- **Firing incidents:** {len(firing)}" + "".join(
         f"\n  - {common.chat_safe(n, 80)} — {github.issue_link(f'#{i}', i)}" for n, i in firing[:10]))
-    lines.append(f"- **Approvals waiting:** {len(waiting)}" + "".join(
-        f"\n  - {acts_describe(p)} · expires {p.get('expires_at')}" for p in waiting[:10]))
+    lines.append(f"- **Writes waiting for approval:** {len(waiting)}" + "".join(
+        f"\n  - `{common.chat_safe(w, 80)}` in ~{cfg.DECISIONS_CHANNEL}" for w in waiting[:10]))
     try:
         chat = json.loads((data_dir / cfg.CHAT_STATE).read_text())
     except (OSError, ValueError):
@@ -199,20 +192,6 @@ def paging_line() -> str:
     if cfg.PAGING_MODE == "mac-only":
         return "Mac only (no phone pages, no dead-man switch)"
     return "off-host (phone pages + dead-man switch; OffHostPagingNotConfigured fires while either is missing)"
-
-
-def acts_expired(p: dict[str, Any], now: dt.datetime) -> bool:
-    try:
-        return acts.expired(p, now)
-    except Exception:  # noqa: BLE001 — unreadable = treat as expired (never shown as actionable)
-        return True
-
-
-def acts_describe(p: dict[str, Any]) -> str:
-    try:
-        return acts.describe(p)
-    except Exception:  # noqa: BLE001
-        return f"`{common.chat_safe(str(p.get('action')), 40)}`"
 
 
 def post_digest(state_path: Path, current: dt.datetime) -> None:

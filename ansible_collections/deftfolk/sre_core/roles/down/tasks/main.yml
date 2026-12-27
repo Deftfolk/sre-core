@@ -10,7 +10,7 @@
   ansible.builtin.shell:
     cmd: |
       out=""
-      for job in sre-actuator sre-flow-worker ops-observer; do        # the flow worker holds the signing key too
+      for job in ops-observer sre-actuator sre-flow-worker; do        # the 2.x actuator jobs too, if still loaded
         label="{{ sre_p.namespace.label_prefix }}$job"
         launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 && { launchctl bootout "gui/$(id -u)/$label"; out="$out $label"; }
       done

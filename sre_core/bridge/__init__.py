@@ -1,1 +1,1 @@
-"""The chat bridge: alert intake, HolmesGPT investigations, conversations, proposals (docs/PLAN.md B3)."""
+"""The chat bridge: alert intake, HolmesGPT investigations, conversations, approvals of its writes."""

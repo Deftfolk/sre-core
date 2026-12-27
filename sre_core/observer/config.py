@@ -60,11 +60,11 @@ def configure(pack: Any, *, token_file: Path | None = None, expected_jobs: tuple
     FIXTURES = fixtures
     global COLLECTORS
     COLLECTORS = {}
-    plugins = (pack.get("actions") or {}).get("plugins") if hasattr(pack, "get") else None
+    plugins = (pack.get("observer") or {}).get("plugins") if hasattr(pack, "get") else None
     if pack_dir is not None and plugins:
-        from .. import executors
-        reg = executors.Registry()
-        executors.load_plugins(Path(pack_dir), plugins, reg)
+        from . import plugins as product
+        reg = product.Registry()
+        product.load(Path(pack_dir), plugins, reg)
         COLLECTORS = dict(reg.collectors)
         global PRODUCT_METRICS
         PRODUCT_METRICS = dict(reg.metrics)

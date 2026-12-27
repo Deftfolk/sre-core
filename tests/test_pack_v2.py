@@ -29,8 +29,8 @@ def test_a_v1_pack_still_loads_to_the_same_mapping():
 def test_a_v2_pack_loads_with_every_section_and_its_files():
     p = pack.load(V2)
     assert p["schema"] == pack.SCHEMA_V2 and p["holmes"]["placement"] == "sandbox"
-    assert p["chat"]["bots"]["actuator"] == "sre-actuator" and p["namespace"]["metric_prefix"] == "deftfolk"
-    assert {n for n, _, _ in pack.referenced_paths(json.loads(V2.read_text()))} >= {"actions.catalog", "paths.skills"}
+    assert p["chat"]["bots"] == {"sre": "sre"} and p["namespace"]["metric_prefix"] == "deftfolk"
+    assert {n for n, _, _ in pack.referenced_paths(json.loads(V2.read_text()))} >= {"eval.cases", "paths.skills"}
 
 
 def _v2():
@@ -50,9 +50,11 @@ def _v2():
     (lambda d: d["holmes"].update(model_list="../secrets.yaml"), "relative to the pack"),
     (lambda d: d["routing"].update(skill_by_alert=[["(", "x"]]), "bad regex"),
     (lambda d: d["observer"].update(redact=["["]), "bad regex"),
-    (lambda d: d["chat"]["bots"].update(actuator="sre"), "its own identity"),
+    (lambda d: d["chat"]["bots"].update(actuator="sre-actuator"), "unknown actuator"),       # removed in 3.0
     (lambda d: d["people"].update(approvers=[]), "at least one"),
-    (lambda d: d["actions"].update(signer="anyone"), "actions.signer"),
+    (lambda d: d.update(actions={"catalog": "catalog.json", "signer": "actuator"}), "unknown actions"),  # 3.0
+    (lambda d: d.update(flow={"enabled": True, "port": 1}), "unknown flow"),
+    (lambda d: d["observer"].update(plugins="/abs.py"), "relative to the pack"),
     (lambda d: d["eval"].update(min_pass_rate=0.5), "never lower it"),
     (lambda d: d["eval"].update(runs=2), "odd number"),
     (lambda d: d["sandbox"]["egress"][0].update(rules=[{"method": "DELETE", "path": "/**"}]), "reads only"),
@@ -67,11 +69,11 @@ def test_an_invalid_v2_pack_is_refused_and_says_why(mutate, problem):
 
 def test_a_v2_pack_whose_files_are_missing_is_refused(tmp_path):
     shutil.copytree(V2.parent, tmp_path / "p")
-    (tmp_path / "p" / "catalog.json").unlink()
+    (tmp_path / "p" / "model_list.yaml").unlink()
     shutil.rmtree(tmp_path / "p" / "skills")
     with pytest.raises(pack.PackError) as e:
         pack.load(tmp_path / "p" / "pack.json")
-    assert "actions.catalog: catalog.json is not a file" in str(e.value) and "paths.skills" in str(e.value)
+    assert "holmes.model_list: model_list.yaml is not a file" in str(e.value) and "paths.skills" in str(e.value)
 
 
 def test_the_sandbox_section_is_optional():
@@ -89,33 +91,6 @@ def test_observer_namespaces_name_the_kubernetes_workloads():
     assert any("observer.namespaces" in x for x in pack.validate(d))
 
 
-
-
-def test_flow_is_optional_and_validated():
-    d = _v2()
-    assert "flow" not in d and pack.validate(d) == []
-    d["flow"] = {"enabled": True, "port": 19707, "ui_port": 19708}
-    assert pack.validate(d) == []
-    for bad, problem in [({"enabled": "yes", "port": 19707}, "flow.enabled"), ({"enabled": True}, "missing port"),
-                         ({"enabled": True, "port": 0}, "flow.port"), ({"enabled": True, "port": 1, "ui_port": -1}, "flow.ui_port"),
-                         ({"enabled": True, "port": 1, "extra": 1}, "unknown extra")]:
-        d["flow"] = bad
-        assert any(problem in x for x in pack.validate(d)), (bad, pack.validate(d))
-    d["flow"] = {"enabled": True, "port": 19707}
-    d["actions"]["signer"] = "bridge"
-    assert any("flow.enabled needs actions.signer: actuator" in x for x in pack.validate(d))
-
-
-def test_flow_renders_temporals_dynamic_config_only_when_enabled(tmp_path):
-    from sre_core import render
-    shutil.copytree(V2.parent, tmp_path / "p")
-    f = tmp_path / "p" / "pack.json"
-    assert "temporal/dynamicconfig.yaml" not in render.render(pack.load(f), f.parent)
-    d = json.loads(f.read_text())
-    d["flow"] = {"enabled": True, "port": 19707}
-    f.write_text(json.dumps(d))
-    out = render.render(pack.load(f), f.parent)
-    assert out["temporal/dynamicconfig.yaml"].count("limit.maxIDLength") == 1 and "forceSearchAttributes" not in out["temporal/dynamicconfig.yaml"]
 
 
 LOKI = {"grafana/loki": {"enabled": True, "config": {"api_url": "http://loki.internal:3100",
@@ -225,7 +200,7 @@ def test_sandbox_egress_becomes_policy_or_a_placeholder_credential(tmp_path):
     assert "thanos.example" not in [e["host"] for e in pol["sre-metrics"]["endpoints"]]
 
 
-def test_openshell_bundled_or_the_products_own_gateway_and_the_cli_the_observer_and_actuator_share():
+def test_openshell_bundled_or_the_products_own_gateway_and_the_cli_the_observer_uses():
     d = _v2()
     assert d["integrations"]["openshell"] == {"mode": "bundled", "gateway_port": 19705} and pack.validate(d) == []
     root = Path(d["namespace"]["state_root"]).expanduser()
@@ -280,3 +255,18 @@ def test_sandboxed_toolsets_get_egress_and_a_credential_profile_with_placeholder
     hosts = [e["host"] for e in policy["network_policies"]["sre-metrics"]["endpoints"]]
     assert "vl.internal" in hosts and "loki.internal" not in hosts
     assert "glsa" not in out["openshell/profile-toolsets.yaml"] and "{{" not in out["openshell/profile-toolsets.yaml"]
+
+
+def test_a_credential_may_follow_an_auth_scheme_in_a_header_value():
+    d = _v2()
+    d["holmes"]["config"] = {"mcp_servers": {"remediation": {"config": {
+        "url": "http://rem.sre.svc.cluster.local:8000/mcp", "mode": "streamable-http",
+        "headers": {"Authorization": "Bearer {{ env.SRE_TOOLSET_REMEDIATION }}"}}}}}
+    d["sandbox"]["egress"] = [{"host": "rem.sre.svc.cluster.local", "port": 8000,
+                               "rules": [{"method": "POST", "path": "/mcp"}],
+                               "credential": {"env": "SRE_TOOLSET_REMEDIATION", "auth_style": "bearer",
+                                              "header_name": "authorization"}}]
+    assert pack.validate(d) == [] and pack.toolset_env(d) == ["SRE_TOOLSET_REMEDIATION"]
+    for bad in ["Bearer literal-token", "x{{ env.SRE_TOOLSET_REMEDIATION }}", "Bearer {{ env.HOME }}"]:
+        d["holmes"]["config"]["mcp_servers"]["remediation"]["config"]["headers"]["Authorization"] = bad
+        assert pack.validate(d), bad

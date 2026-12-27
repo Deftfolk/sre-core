@@ -7,22 +7,21 @@ two products on one host are two units side by side that share nothing but the h
                        product host (Podman)
  ┌──────────────────────────────────────────────────────────────────────────────┐
  │  pod <product>-sre            network <product>-sre    volume <product>-sre-data │
- │   ├─ bridge         alerts → HolmesGPT → chat; queues proposals (no signing key) │
- │   ├─ holmes         HolmesGPT, read-only tools        (absent when sandboxed)    │
+ │   ├─ bridge         alerts → HolmesGPT → chat; answers write pauses from chat     │
  │   ├─ prometheus     agent's monitoring                (only when bundled)        │
  │   └─ alertmanager                                     (only when bundled)        │
  │                                                                                  │
  │  host service  observer   127.0.0.1:<port>, bearer token, read-only podman view  │
- │  host service  actuator   every 60 s: signs, posts cards, executes approved once │
+ │  OpenShell     HolmesGPT  its sandbox (upstream, tool approval on), placeholders  │
  └──────────────────────────────────────────────────────────────────────────────┘
         │ chat (the product's own Mattermost)      │ model endpoint (shared)
 ```
 
 | Unit | How it runs | Holds |
 |---|---|---|
-| pod `<product>-sre` | `podman kube play`, restart Always, its own network | bridge: chat bot token, HolmesGPT API key. holmes: the model key. Never the actuator's keys. |
+| pod `<product>-sre` | `podman kube play`, restart Always, its own network | bridge: chat bot token, HolmesGPT API key. Never the model key. |
 | observer | host service (launchd), KeepAlive | its bearer token; reads only the product's pods (pack `observer.pods`) |
-| actuator | host service, every 60 s | the signing key, its own chat bot token, the ledger and audit log; nothing of it is mounted into a container |
+| HolmesGPT | an OpenShell sandbox in the gateway's `sre` workspace | placeholders only; the model key and data-source credentials stay with the gateway's providers; its approval signing key |
 
 ## Rules
 
@@ -37,8 +36,9 @@ two products on one host are two units side by side that share nothing but the h
 - **Config** is rendered from the pack (no secrets) and mounted read-only.
 - **Data**: the volume `<product>-sre-data` (incident history, Prometheus and Alertmanager data) is created once
   and never removed by any role; back it up with the product's backups.
-- **HolmesGPT in a sandbox** (pack `holmes.placement: sandbox`) runs on the product's existing OpenShell gateway
-  with a deny-by-default policy rendered from the pack; the pod then holds no HolmesGPT container.
+- **HolmesGPT in a sandbox** (always, since 1.0) runs on the product's OpenShell gateway with a deny-by-default
+  policy rendered from the pack, and with upstream tool approval on: every write waits for an approver's reaction
+  on the bridge's card. The pod holds no HolmesGPT container.
 
 ## Lifecycle (one Ansible collection: deftfolk.sre_core)
 
@@ -46,5 +46,5 @@ two products on one host are two units side by side that share nothing but the h
 |---|---|---|
 | install / upgrade | `install` | the eval gate passes first; the pod is recreated only when its spec checksum changes; a re-run reports `changed=0` |
 | stop | `down` | pod and host services stopped; volume, secrets and config kept |
-| verify | `test` | pod running, observer and bridge answer, actuator's last run exited 0 |
+| verify | `test` | pod running, observer and bridge answer, HolmesGPT answers through the gateway |
 | roll back | `install` with the previous image digest | the same path as an upgrade |

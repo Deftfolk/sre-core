@@ -1,5 +1,5 @@
 """Conversations: DM @sre or @mention it; the thread keeps the context. Also the listener for
-reactions (page acknowledgements, proposal reactions mirrored for approvals).
+reactions (page acknowledgements, and approvals of HolmesGPT's paused writes).
 
 Mirrors a proven Mattermost bridge design (WebSocket + decide() + per-thread queue):
  - Transport: the Mattermost WebSocket (/api/v4/websocket, authentication_challenge with the bot
@@ -40,7 +40,6 @@ from typing import Any, Callable
 from .. import prompting as pr
 
 from . import (
-    approvals,
     common,
     identity,
     llm,
@@ -103,11 +102,10 @@ class Conversations:
     def __init__(self, chat: slash.Chat, *, http=None, post=None, holmes=None, clock=time.time,
                  spawn: Callable[[Callable[[], None]], None] | None = None, sleep=time.sleep,
                  connect: Callable[[str], Any] | None = None, typing: Callable[[str, str], Callable[[], None]] | None = None,
-                 metrics: telemetry.Metrics | None = None, data_dir: Path | None = None, actions: approvals.Actions | None = None,
+                 metrics: telemetry.Metrics | None = None, data_dir: Path | None = None,
                  answer: bool = True) -> None:
         self.chat, self.clock, self.sleep, self.metrics = chat, clock, sleep, metrics or telemetry.METRICS
-        self.answer = answer                   # False: reactions only (guarded actions on, conversations off)
-        self.actions = actions                 # proposals: reactions mirrored (decision D6)
+        self.answer = answer                   # False: reactions only (write approvals on, conversations off)
         self.http = http or common.http_json
         self.post = post or (lambda *a: common.post_json(*a))
         self.holmes = holmes or (lambda prompt, history: llm.run_holmes(prompt, history=history))
@@ -270,8 +268,8 @@ class Conversations:
                    for p in (t.get("posts") or {}).values())
 
     def on_reaction(self, reaction: dict[str, Any], removed: bool = False) -> str:
-        """A reaction: on one of the bridge's proposals → Actions.on_reaction (mirrored, advisory); a
-        check mark on a critical page by an allowed account acknowledges it (once). Returns the outcome."""
+        """A reaction: on a HolmesGPT write card → pause_card (decided from the re-read card); a check mark on a
+        critical page by an allowed account acknowledges it (once). Returns the outcome."""
         emoji = str(reaction.get("emoji_name") or "")
         uid, pid = str(reaction.get("user_id") or ""), str(reaction.get("post_id") or "")
         if not cfg.MM_ID.match(uid) or not cfg.MM_ID.match(pid) or uid == (self.me or {}).get("id"):
@@ -286,13 +284,6 @@ class Conversations:
             return pause_card.on_card_reaction(
                 pid, str((self.me or {}).get("id") or ""),
                 lambda path: self._api("GET", path), self.reply)
-        if emoji in approvals.PROPOSAL_EMOJI and self.actions is not None:
-            post = self._api("GET", f"/posts/{pid}") or {}
-            props = post.get("props") if isinstance(post.get("props"), dict) else {}
-            if props.get(approvals.PROPOSAL_PROP):
-                return self.actions.on_reaction(post, uid, emoji, int(reaction.get("create_at") or 0),
-                                                bot_id=(self.me or {}).get("id", ""), removed=removed,
-                                                username=str(self.user(uid).get("username") or ""))
         if removed or emoji not in paging.ACK_EMOJI:
             return "not-ack"
         sender = self.user(uid)
@@ -477,10 +468,9 @@ class Conversations:
 
 def start_listener(chat_path: Path) -> threading.Thread:
     """The Mattermost WebSocket listener as a daemon thread (--loop only; it never touches the
-    incident loop): conversations when they are on, and reactions (page acknowledgements, proposal
-    reactions mirrored for guarded actions) whenever the bot token is set."""
-    actions = approvals.Actions(chat_path.with_name(cfg.ACTIONS_STATE)) if approvals.actions_on() else None
-    conv = Conversations(slash.Chat(chat_path), actions=actions, answer=conversations_on())
+    incident loop): conversations when they are on, and reactions (page acknowledgements, write approvals)
+    whenever the bot token is set."""
+    conv = Conversations(slash.Chat(chat_path), answer=conversations_on())
 
     def run() -> None:
         try:
@@ -492,8 +482,8 @@ def start_listener(chat_path: Path) -> threading.Thread:
     t.start()
     common.log(f"mattermost listener: on; conversations {'on' if conv.answer else 'off'} (channels "
         f"{','.join(sorted(cfg.CONV_CHANNELS))}; no mention needed in {','.join(sorted(cfg.CONV_FREE)) or 'none'} "
-        f"and bot threads; direct messages {'on' if cfg.CONV_DIRECT else 'off'}); proposal reactions "
-        f"{'on' if actions else 'off'}")
+        f"and bot threads; direct messages {'on' if cfg.CONV_DIRECT else 'off'}); write approvals "
+        f"{'on' if cfg.approvals_on() else 'off'}")
     return t
 
 

@@ -18,6 +18,6 @@ Conclude from the evidence above in this reply format:
   proof; say what is missing) or `needs investigation` (name the tool call that would settle it).
 - **Impact:** what stops or degrades for the product's users, in plain words.
 - **Immediate mitigation (for a human):** the quickest safe step with the exact command. You never run it and never
-  say it was done. If a guarded action fits (the product's catalog), say an approver can approve its card.
+  say it was done. If one specific write fixes it, request it with your write tool; an approver decides in chat.
 - **Root-cause fix:** the lasting change and where it is made (usually a reviewed change in the product's repo).
 - **Could not verify:** what you could not check, and why.

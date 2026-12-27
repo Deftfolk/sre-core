@@ -13,7 +13,7 @@ One renderer for every user: the install roles, lint and the evals. It writes:
 None of the files holds a secret: tokens are read from header files at run time.
 
 gate_sha() is the eval gate's checksum: everything the model reasons with (templates, rendered toolsets, prompts,
-skills, eval cases, the catalog, the model). A change to any of them needs a new passing eval.
+skills, eval cases, the model). A change to any of them needs a new passing eval.
 Standard library only.
 """
 
@@ -275,8 +275,6 @@ def render(pack: Any, pack_dir: Path, eval_url: str | None = None) -> dict[str, 
     for d in sorted(SKILLS.iterdir()) if SKILLS.is_dir() else []:
         if d.is_dir() and not (own / d.name).is_dir():           # a product skill of the same name replaces it
             files[f"skills/{d.name}/SKILL.md"] = _fill((d / "SKILL.md").read_text(), v, f"skills/{d.name}")
-    if (pack.get("flow") or {}).get("enabled") and not eval_url:       # the Temporal backbone's server config
-        files["temporal/dynamicconfig.yaml"] = (TEMPLATES / "temporal" / "dynamicconfig.yaml").read_text()
     if pack["holmes"]["placement"] == "sandbox" and not eval_url:
         v["KNOWN_ENDPOINTS"] = "\n".join(_endpoint_yaml(e, "      ") for e in sandbox_toolset_endpoints(pack)
                                           if not e["creds"] and not e["name"].startswith("egress-"))
@@ -309,7 +307,6 @@ def gate_sha(pack: Any, pack_dir: Path) -> str:
     if "prompts" in pack["paths"]:
         _tree(h, pack_dir / pack["paths"]["prompts"], "pack-prompts")
     _tree(h, pack_dir / pack["eval"]["cases"], "pack-cases")
-    _tree(h, pack_dir / pack["actions"]["catalog"], "catalog")
     return h.hexdigest()
 
 
@@ -318,7 +315,7 @@ def eval_ok(pack: Any, pack_dir: Path, last: dict | None) -> tuple[bool, str]:
     if not isinstance(last, dict) or not last:
         return False, "no eval result: run the eval"
     if last.get("gate_sha") != gate_sha(pack, pack_dir):
-        return False, "skills, prompts, toolsets, cases, the catalog or the model changed since the last eval"
+        return False, "skills, prompts, toolsets, cases or the model changed since the last eval"
     need = max(EVAL_FLOOR, float(pack["eval"]["min_pass_rate"]))
     rate = float(last.get("pass_rate") or 0)
     if rate < need:

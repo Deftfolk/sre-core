@@ -16,15 +16,15 @@ The namespace is the alert label `sandbox_namespace`. The short name is the labe
 4. `pods_list` in that namespace. Quote a scheduling gate, and `pods_log` the supervisor pod labeled `openshell.ai/boundary-role=supervisor` when one exists. A line with `DENIED` names a host, port, method, or path the policy refused.
 5. Choose one case:
    - `operatingMode` is `Suspended`, both Deployments are healthy, and there is no bootstrap-phase annotation and no `openshell.ai/bootstrap` scheduling gate: fetch `sandbox-remediation` and follow it.
-   - The pod has scheduling gate `openshell.ai/bootstrap`, or the bootstrap-phase annotation is set: the gateway generation is unfinished. The controller is waiting on the gateway. Do not propose a start and do not apply a Sandbox.
-   - A `DENIED` line is the failure: the policy refused that destination. Starting the sandbox does not change the policy. Do not propose a start.
-   - `operatingMode` is `Running`, the Ready condition is true, and a container in the workload pod is failing: the agent process is the fault. Quote `pods_log` for the container named `agent`. Do not propose a start. Start is not a restart of a Ready sandbox.
+   - The pod has scheduling gate `openshell.ai/bootstrap`, or the bootstrap-phase annotation is set: the gateway generation is unfinished. The controller is waiting on the gateway. A start is not the fix, and do not apply a Sandbox.
+   - A `DENIED` line is the failure: the policy refused that destination. Starting the sandbox does not change the policy.
+   - `operatingMode` is `Running`, the Ready condition is true, and a container in the workload pod is failing: the agent process is the fault. Quote `pods_log` for the container named `agent`. Start is not a restart of a Ready sandbox.
 
 ## Synthesize Findings
 - **Summary:** which of the four cases it is.
 - **Diagnosis:** quote the Sandbox, the Deployments, and the log line you used. Mark each `confirmed`.
 - **Impact:** which agent stops, and whether the other sandboxes are still Ready.
-- **Immediate mitigation (for a human):** the case's next step. You never run it. A stopped sandbox is a gateway start an approver allows. A denial is a policy change. A platform fault is the Deployment named by `openshell-platform`.
+- **Immediate mitigation (for a human):** the case's next step. You never run it. A stopped sandbox is a gateway start a human runs. A denial is a policy change. A platform fault is the Deployment named by `openshell-platform`.
 - **Root-cause fix:** why it reached this case.
 - **Could not verify:** anything the tools did not return.
 

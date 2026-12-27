@@ -1,5 +1,8 @@
 # Plan: from library to runnable SRE agent product
 
+> **Historical (superseded by sre-core 3.0).** This document plans the 1.x/2.x actuator, catalog and Temporal
+> design, which 3.0 removed: remediation is HolmesGPT's own upstream tools, approved from chat (`docs/MIGRATION-3.0.md`).
+
 Today sre-core is a library (`pack`, `cards`, `actuator` engine). Everything needed to *run* an SRE agent — the
 bridge, observer, HolmesGPT config, skills, evals, sandbox policies, alert rules, image, install automation,
 chat setup — still lives in the products (Altoguarda's deploy repo, Deftfolk's `deploy/sre`). This plan moves

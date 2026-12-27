@@ -114,7 +114,7 @@ def test_a_products_collector_is_served_read_only_and_redacted(tmp_path):
     (pack_dir / "plugins.py").write_text(
         "def register(r):\n    r.collector('deftfolk', lambda: {'stop_switch': {'on': True}, 'token': 'token=hunter2'})\n")
     d = json.loads((pack_dir / "pack.json").read_text())
-    d["actions"]["plugins"] = "plugins.py"
+    d["observer"]["plugins"] = "plugins.py"
     (pack_dir / "pack.json").write_text(json.dumps(d))
     config.configure(pack.load(pack_dir / "pack.json"), token_file=tmp_path / "t", state_root=tmp_path, pack_dir=pack_dir)
     code, body = server.route("/v1/deftfolk", {})

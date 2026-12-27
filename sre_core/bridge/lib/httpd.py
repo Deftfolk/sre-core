@@ -43,8 +43,8 @@ def serve_metrics(port: int | None = None, metrics: telemetry.Metrics | None = N
 
 
 class _SlashHandler(BaseHTTPRequestHandler):
-    """POST /holmes (the /sre slash command) only. There is no /actions route: approvals are
-    reactions verified by the actuator (decision D6)."""
+    """POST /holmes (the /sre slash command) only. There is no approval route: a write is approved by a reaction on
+    the bridge's card, re-read from the chat server."""
     server_version = "ops-bridge"
     timeout = cfg.HTTP_HANDLER_TIMEOUT            # socket timeout per request: a slow client cannot pin a thread
     chat: slash.Chat

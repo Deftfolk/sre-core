@@ -13,7 +13,8 @@ Layout (bridgelib/, dependencies point one way, top to bottom; nothing imports t
   llm            one HolmesGPT run (explicit model)   paging    webhook posts, the critical relay
   slash          /sre (Chat: guardrails, delivery)    incident  alerts → issues → investigations
   health         health checks and the digest         websocket minimal RFC 6455 client
-  approvals      guarded-action proposals (D6)        conversations  DMs/@sre threads, reactions
+  writes         HolmesGPT write pauses (upstream)    conversations  DMs/@sre threads, reactions
+  pause_card     a write pause as a card, approved from the re-read reactions
   httpd          the /holmes and /metrics servers
 
   --loop (the pod's mode; holds bridge.lock): one tick every LOOP_SECONDS, in this order, each step
@@ -40,7 +41,7 @@ Layout (bridgelib/, dependencies point one way, top to bottom; nothing imports t
            "[health] YYYY-MM-DD"; older open [health] issues are closed.
         4. the weekday digest in the decisions channel.
       State is saved after every side effect. A state file that cannot be parsed is moved aside
-      (<name>.corrupt-<ts>), logged and counted; actions.json fails closed instead.
+      (<name>.corrupt-<ts>), logged and counted.
   --health-check pre-open|post-close|auto: one health check now (takes bridge.lock).
 
 Watch the watcher (--loop only): Prometheus text on :METRICS_PORT (names take the pack's metric prefix):
@@ -69,17 +70,10 @@ operators may ask, owners approve, viewers and everyone else are refused. Empty 
       @sre, or @sre in CHATOPS_CHANNELS (no mention needed in CHATOPS_FREE_CHANNELS), is answered in
       a thread; follow-ups keep the context (rebuilt from the thread).
 
-Guarded actions: the bridge only REQUESTS and MIRRORS, it never
-executes and never decides.
-  --actions-propose (JSON on stdin; the host runs it through `podman exec`): validated against the
-      allow-list (ops_actions.py), signed (proposal integrity, 30-minute expiry), posted by the bot to
-      the decisions channel with the pack's proposal prop = <id>. The post id is recorded in actions.json.
-  Approval = an approver's :white_check_mark: reaction on that post, deny = :x:. The bridge mirrors a
-      reaction into a thread reply and records it as `bridge_decision` (advisory). The host
-      ops-actuator verifies the reaction itself through the Mattermost API before acting.
-  --actions-export: open proposals (no outcome, posted, recent) as JSON, for the actuator.
-  --actions-outcome (JSON on stdin): the actuator's result, posted in the proposal's thread and on
-      the GitHub issue.
+HolmesGPT's writes: HolmesGPT remediates with its upstream tools. A write pauses the stream (upstream tool
+approval, approval_required); the bridge posts the paused calls as a card in the decisions channel, re-reads the
+card and its reactions from Mattermost (an approver's account ID; a deny wins) and resumes HolmesGPT with
+tool_decisions once (lib/pause_card.py). The kill switch denies every write.
 
 Alerts of a delegated team belong to another agent; this bridge never touches them. Feed posts
 (incidents, handoffs, health checks, the digest, "resolved") are Mattermost `silent` posts: in the
@@ -104,7 +98,6 @@ from typing import Any, Callable
 
 from . import prompting as pr  # noqa: E402
 from .lib import (  # noqa: E402
-    approvals,
     common,
     conversations,
     github,
@@ -239,11 +232,11 @@ def loop(gh_factory: Callable[[], github.GitHub] = github.client, *, iterations:
         f"metrics :{cfg.METRICS_PORT}, at most {cfg.MAX_RUNS_PER_TICK} HolmesGPT runs per tick")
     httpd.serve_metrics()
     common.log(f"chatops: notify={'on' if cfg.MM_WEBHOOK else 'off'} critical={'severity=critical' if cfg.MM_WEBHOOK else 'off'} "
-        f"slash={'on' if cfg.MM_SLASH_TOKEN else 'off'} actions={'on' if approvals.actions_on() else 'off'} "
+        f"slash={'on' if cfg.MM_SLASH_TOKEN else 'off'} write-approvals={'on' if cfg.approvals_on() else 'off'} "
         f"conversations={'on' if conversations.conversations_on() else 'off'} people={len(cfg.ALLOWED_IDS)} approvers={len(cfg.APPROVER_IDS)}")
     if cfg.MM_SLASH_TOKEN:
         httpd.start_slash_server(state_path.with_name(cfg.CHAT_STATE))
-    if cfg.MM_URL and cfg.MM_BOT_TOKEN and (conversations.conversations_on() or approvals.actions_on()):
+    if cfg.MM_URL and cfg.MM_BOT_TOKEN and (conversations.conversations_on() or cfg.approvals_on()):
         conversations.start_listener(state_path.with_name(cfg.CHAT_STATE))
     gh = gh_factory()                                       # one App token, refreshed near expiry
     n = 0
@@ -289,30 +282,10 @@ def main(argv: list[str] | None = None) -> int:
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--loop", action="store_true", help="run forever (the pod's mode)")
     mode.add_argument("--health-check", choices=["pre-open", "post-close", "auto"])
-    mode.add_argument("--actions-propose", action="store_const", const="propose", dest="actions",
-                      help="Step 8: sign + post a proposal to the decisions channel (JSON on stdin; the host runs it via podman exec)")
-    mode.add_argument("--actions-export", action="store_const", const="export", dest="actions",
-                      help="Step 8: open posted proposals without an outcome, as JSON (for the host ops-actuator)")
-    mode.add_argument("--actions-outcome", action="store_const", const="outcome", dest="actions",
-                      help="Step 8: record + post the actuator's outcome (JSON on stdin)")
-    mode.add_argument("--proposals-take", action="store_true",
-                      help="print the queued HolmesGPT proposal requests and mark them taken (JSON; the actuator signs them)")
-    mode.add_argument("--proposals-ack", nargs="+", metavar="QUEUE_ID",
-                      help="remove taken requests the actuator has recorded")
     ap.add_argument("--dry-run", action="store_true", help="no GitHub writes (health: print the answer)")
     args = ap.parse_args(argv)
     if args.loop:
         return loop()
-    if args.proposals_take:
-        from .. import proposals
-        print(json.dumps(proposals.take(cfg.DATA_DIR / cfg.PROPOSAL_QUEUE), sort_keys=True))
-        return 0
-    if args.proposals_ack:
-        from .. import proposals
-        print(json.dumps({"acked": proposals.ack(cfg.DATA_DIR / cfg.PROPOSAL_QUEUE, args.proposals_ack)}))
-        return 0
-    if args.actions:
-        return approvals.actions_cli(args.actions)
     lock = take_lock(blocking=False)
     if lock is None:
         common.log("another bridge run holds the lock; exiting")

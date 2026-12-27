@@ -3,8 +3,7 @@
 The only place configuration lives. Modules read it at call time as `cfg.NAME` (never copied into
 their own globals), so a test patches it here and every module sees the change. Standard library only.
 
-Product facts (repo, team, channels, routing, schedule, paging prop, label prefix, endpoints, budgets, the
-action catalog) come from the product pack ($SRE_PACK_FILE, else <OPS_CONFIG_DIR>/sre-pack/pack.json); the
+Product facts (repo, team, channels, routing, schedule, paging prop, label prefix, endpoints, budgets) come from the product pack ($SRE_PACK_FILE, else <OPS_CONFIG_DIR>/sre-pack/pack.json); the
 environment still overrides each one. No pack, or an invalid one, stops the bridge at import.
 """
 
@@ -50,24 +49,7 @@ PACK = sre_pack.load(_PACK_PATH)        # no pack: PackError "no pack file" (the
 PACK_FILE = Path(_PACK_PATH)
 _V2 = PACK["schema"] == sre_pack.SCHEMA_V2
 _IT = PACK["integrations"] if _V2 else {}
-_CARDS = None
 
-
-def proposals_on() -> bool:
-    """HolmesGPT proposes through frontend tools and the actuator signs (pack actions.signer: actuator)."""
-    return bool(_V2 and PACK["actions"]["signer"] == "actuator")
-
-
-PROPOSAL_QUEUE = "proposals"           # under DATA_DIR: requests the actuator takes (--proposals-take)
-
-
-def cards():
-    """The product's actions (pack catalog.json), loaded on first use."""
-    global _CARDS
-    if _CARDS is None:
-        from ..catalog import load
-        _CARDS = load(PACK, PACK_FILE.parent)
-    return _CARDS
 
 # ── endpoints and paths ───────────────────────────────────────────────────────────
 REPO = os.environ.get("SRE_INCIDENT_REPO", PACK["github"]["incident_repo"])
@@ -127,7 +109,6 @@ def holmes_api_key() -> str:
 STATE_FILE = "state.json"
 HISTORY_DIR = "history"
 CHAT_STATE = "chatops.json"            # next to state.json; its own lock (the slash thread writes it)
-ACTIONS_STATE = "actions.json"         # next to state.json; cross-process lock (exec'd CLI + server)
 
 # ── budgets and loop tunables ─────────────────────────────────────────────────────
 # Budgets (2026-12-20, founder: the shared 10/day cap blocked chat). Separate, so chat can never
@@ -155,7 +136,6 @@ HERMES_TEAMS = frozenset(PACK["routing"]["delegated_teams"])     # teams another
 DELEGATED_TEAMS = HERMES_TEAMS
 METRIC_PREFIX = PACK["namespace"].get("metric_prefix", "sre")     # <prefix>_bridge_* metrics, <prefix>_holmes post props
 PROP_PREFIX = METRIC_PREFIX
-PROPOSAL_PROP = PACK["chat"]["proposal_prop"] if _V2 else "sre_proposal_id"
 AGENT_LABEL = (PACK["chat"].get("agent_label") if _V2 else None) or f"{PACK['id']} SRE agent"
 SKILL_BY_ALERT = [tuple(r) for r in PACK["routing"].get("skill_by_alert", ())]       # [(alertname regex, skill)]
 DEFAULT_SKILL = PACK["routing"].get("default_skill", "container-crashloop")
@@ -207,6 +187,18 @@ CONV_CHANNELS = frozenset(csv(os.environ.get("CHATOPS_CHANNELS") or ",".join(_CH
 CONV_DIRECT = _flag("CHATOPS_DIRECT_MESSAGES", "1")
 CONV_EPOCH = os.environ.get("CONVERSATION_EPOCH", "").strip()
 
-# ── guarded actions (Step 8, decision D6) ─────────────────────────────────────────
-ACTIONS_KEY = os.environ.get("ACTIONS_HMAC_KEY", "").encode()          # proposal integrity only
+# ── HolmesGPT's writes: upstream tool approval, answered from Mattermost ─────────────
+# A write HolmesGPT wants to run (its upstream remediation tools pause with approval_required) is posted as a card
+# in the decisions channel; an approver's reaction, re-read from the chat server by account ID, answers it.
 APPROVER_IDS = ids(os.environ.get("ACTIONS_APPROVER_IDS", ""))          # Mattermost account IDs (D7)
+
+
+def approvals_on() -> bool:
+    """Writes can be approved from chat: a bot, the decisions channel and at least one approver."""
+    return bool(MM_URL and MM_BOT_TOKEN and DECISIONS_CHANNEL and APPROVER_IDS)
+
+
+def killed() -> str:
+    """The kill switch file, when present: the agent is off and no write is approved."""
+    f = CONFIG_DIR / "disabled"
+    return str(f) if f.exists() else ""
