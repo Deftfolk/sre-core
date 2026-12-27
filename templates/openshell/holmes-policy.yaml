@@ -1,6 +1,7 @@
 # sre-core: the HolmesGPT sandbox policy, rendered from the product pack. Deny by default: the model endpoint
 # and the observer come only from their providers (the agent holds placeholders; the supervisor adds the real
-# key or token on those endpoints only). Prometheus and Alertmanager are read with GET (and PromQL POST) only;
+# key or token on those endpoints only). Prometheus and Alertmanager are read with GET (and PromQL POST) only, unless a
+# sandbox.egress entry names the same host (a private-CA HTTPS host reached through a raw tunnel);
 # a known data source without a credential is a GET endpoint here, and each sandbox.egress entry is its own policy
 # with read methods only, for the executables it names. HolmesGPT keeps every upstream toolset; this
 # policy, not the toolset list, decides what it can reach. No shell toolset. Writable: /tmp, and /sandbox
@@ -13,21 +14,5 @@ filesystem_policy:
 landlock:
   compatibility: best_effort
 network_policies:
-  sre-metrics:
-    endpoints:
-      - host: @@PROMETHEUS_HOST@@
-        port: @@PROMETHEUS_PORT@@
-        protocol: rest
-        enforcement: enforce
-        rules:
-          - allow: {method: GET, path: "/api/v1/**"}
-          - allow: {method: POST, path: "/api/v1/query"}
-          - allow: {method: POST, path: "/api/v1/query_range"}
-          - allow: {method: GET, path: "/-/healthy"}
-@@ALERTMANAGER_ENDPOINT@@
-@@KNOWN_ENDPOINTS@@
-    binaries:                       # OpenShell matches each connection to one of these executables (globs: one component)
-      - {path: "/usr/local/bin/python3*"}
-      - {path: "/venv/bin/python*"}
-      - {path: /usr/bin/curl}
+@@METRICS_POLICY@@
 @@EGRESS_POLICIES@@

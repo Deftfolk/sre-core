@@ -1,0 +1,37 @@
+# deftfolk.sre_core.down on install.target openshift: scale the bridge, the observer and upstream's remediation server
+# to zero and stop the HolmesGPT sandbox. Keeps the namespace, the data volume, the secrets and the RBAC, so install
+# brings it back unchanged. Nothing here deletes an object.
+- name: OpenShift names
+  ansible.builtin.set_fact:
+    sre_n: "{{ sre_pack_file | deftfolk.sre_core.sre_openshift_names }}"
+    sre_rem: "{{ sre_pack_file | deftfolk.sre_core.sre_remediation }}"
+  environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
+
+- name: Scale the workloads to zero
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      n=$(oc get deployment -n "{{ item.ns }}" "{{ item.name }}" -o jsonpath='{.spec.replicas}' 2>/dev/null || echo 0)
+      if [ "${n:-0}" != 0 ]; then oc scale deployment -n "{{ item.ns }}" "{{ item.name }}" --replicas=0 >/dev/null; echo SCALED; fi
+  loop: >-
+    {{ [{'ns': sre_n.namespace, 'name': sre_n.bridge}, {'ns': sre_n.namespace, 'name': sre_n.observer}]
+       + ([{'ns': sre_rem.namespace, 'name': sre_rem.release ~ '-k8s-remediation-mcp-server'}] if sre_rem else []) }}
+  loop_control: {label: "{{ item.name }}"}
+  register: sre_scaled
+  changed_when: "'SCALED' in sre_scaled.stdout"
+  when: not ansible_check_mode
+
+- name: Stop the HolmesGPT sandbox (kept, with its config)
+  vars:
+    cli: "{{ sre_p.namespace.state_root | expanduser }}/sre/openshell/os"
+    ws: "{{ sre_p.integrations.openshell.workspace | default('sre') }}"
+    name: "{{ (sre_p.holmes.sandbox | default({})).name | default('holmesgpt') }}"
+  ansible.builtin.shell:
+    cmd: |
+      [ -x "{{ cli }}" ] || exit 0
+      if OPENSHELL_WORKSPACE="{{ ws }}" "{{ cli }}" sandbox get "{{ name }}" 2>/dev/null | grep -Eq 'Phase:\s+(Ready|Starting|Provisioning)'; then
+        OPENSHELL_WORKSPACE="{{ ws }}" "{{ cli }}" sandbox stop "{{ name }}" >/dev/null && echo STOPPED
+      fi
+  register: sre_sandbox_stop
+  changed_when: "'STOPPED' in sre_sandbox_stop.stdout"
+  when: not ansible_check_mode

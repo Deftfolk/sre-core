@@ -22,7 +22,7 @@ import re
 import time
 from typing import Any, Callable, Iterable, Iterator
 
-MAX_ROUNDS = 5
+MAX_ROUNDS = 5                  # default; the bridge passes the pack's settings.max_write_rounds
 TOOL_OK = {"success", "no_data", "ok", "SUCCESS"}
 APPROVE_EMOJI = frozenset({"white_check_mark", "heavy_check_mark", "ballot_box_with_check"})
 DENY_EMOJI = "x"
@@ -145,7 +145,7 @@ def _tool_call(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def investigate(prompt: str, alert: dict[str, Any], model: str, send: Callable[[dict], Iterator[tuple[str, dict]]],
-                killed: str = "", clean: Callable[[str], str] = str) -> dict[str, Any]:
+                killed: str = "", clean: Callable[[str], str] = str, max_rounds: int = MAX_ROUNDS) -> dict[str, Any]:
     """One streamed investigation with HolmesGPT's tool approval on. Result: outcome ok|ungrounded|error, answer,
     tools, tools_ok, tool_calls (every call seen, for the record), seconds, and pause when HolmesGPT stopped before
     a write."""
@@ -154,7 +154,7 @@ def investigate(prompt: str, alert: dict[str, Any], model: str, send: Callable[[
     calls: list[dict[str, Any]] = []
     answer, held = None, None
     try:
-        for _ in range(MAX_ROUNDS):
+        for _ in range(max_rounds):
             paused = None
             for event, data in send(body):
                 if event == "tool_calling_result":

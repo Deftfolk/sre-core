@@ -1,5 +1,5 @@
 {
-  "_doc": "Third-party images the core runs in a product's agent pod (bundled monitoring), pinned by multi-arch index digest. Bump only after reading the release notes; products re-run their eval on the release; holmes: the upstream HolmesGPT image the agent sandbox runs as is (the same digest image/Containerfile builds FROM).",
+  "_doc": "Third-party images the core runs in a product's agent pod (bundled monitoring), pinned by multi-arch index digest. Bump only after reading the release notes; products re-run their eval on the release; holmes: the upstream HolmesGPT image the agent sandbox runs as is (the same digest image/Containerfile builds FROM). holmes_chart: upstream's Helm chart for the same HolmesGPT release; an openshift install renders its Holmes ClusterRole and the Kubernetes Remediation MCP server from it (helm template), sha256-checked.",
   "prometheus": "docker.io/prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c",
   "alertmanager": "docker.io/prom/alertmanager@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36",
   "holmes": "docker.io/robustadev/holmes@sha256:4003351d21897f36d0b30b68a69574683f944246e018415bf90a600992de5a9a",
@@ -7,5 +7,10 @@
     "prometheus": "v3.17.0",
     "alertmanager": "v0.35.1",
     "holmes": "0.50.0"
+  },
+  "holmes_chart": {
+    "url": "https://robusta-charts.storage.googleapis.com/holmes-0.50.0.tgz",
+    "version": "0.50.0",
+    "sha256": "287dccfd001a095e49f71f34c77b6fe6540e010122790182bcea76e6d2602c3a"
   }
 }

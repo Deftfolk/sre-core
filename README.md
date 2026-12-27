@@ -41,37 +41,15 @@ sre-core does not rebuild what HolmesGPT has. It integrates what upstream does n
 Podman workloads have no upstream remediation tool: on a Podman product Holmes investigates and recommends, and a
 human runs the fix.
 
-### Remediation on OpenShift (tested 2026-12-27)
+### Remediation on OpenShift
 
-Upstream's Kubernetes Remediation MCP server, rendered from upstream's Helm chart
-(`mcpAddons.kubernetesRemediation.enabled=true`), with Holmes in the OpenShell sandbox. A denied
-`kubectl scale` left the Deployment unchanged; an approved one ran once and the replicas changed. Holmes gets the
-server exactly as upstream's chart renders its `mcp_servers` entry, with the token as a placeholder:
-
-```json
-"holmes": {"config": {"mcp_servers": {"kubernetes_remediation": {
-  "description": "Kubernetes remediation & deep diagnostics - execute kubectl and run diagnostic pods",
-  "approval_required_tools": ["run_kubectl_command"],
-  "config": {"url": "http://<release>-k8s-remediation-mcp-server.<ns>.svc.cluster.local:8000/mcp",
-             "mode": "streamable-http",
-             "extra_headers": {"Authorization": "Bearer {{ env.SRE_TOOLSET_REMEDIATION }}"}}}}}},
-"sandbox": {"egress": [{"host": "<release>-k8s-remediation-mcp-server.<ns>.svc.cluster.local", "port": 8000,
-  "rules": [{"method": "POST", "path": "/mcp"}, {"method": "GET", "path": "/mcp"}],
-  "credential": {"env": "SRE_TOOLSET_REMEDIATION", "auth_style": "bearer", "header_name": "authorization"}}]}
-```
-
-Three things the chart does not do for this setup:
-
-- **OpenShift's `restricted-v2` refuses the server's pod**: the chart pins `runAsUser: 1000` and ignores
-  `openshift: true`. Remove that field and let OpenShift assign the user.
-- **Its NetworkPolicy admits only pods labelled `app: holmes`** in its own namespace. Holmes connects from the
-  OpenShell supervisor in the gateway's namespace: disable the chart's policy and admit those pods instead.
-- **The token Secret must hold the token without a trailing newline** (`--from-literal`, not a file from `echo`),
-  or the server answers 401 to the right token.
-
-The chart's ClusterRole lets the server patch, scale and delete workloads, exec into pods and patch nodes across the
-cluster. A write still runs only after an approver's check mark on the card; narrow the role to the namespaces you
-want Holmes to repair.
+With `integrations.remediation.enabled`, the OpenShift install deploys upstream's Kubernetes Remediation MCP server
+from upstream's own chart (`helm template`, pinned in `images.json`) and wires it into HolmesGPT's config, with its
+token as an OpenShell placeholder. The install applies the three changes that chart needs on OpenShift: no pinned
+`runAsUser` (restricted-v2 assigns the user), a NetworkPolicy that admits the OpenShell gateway's supervisor pods
+instead of upstream's `app: holmes` one, and a token without a trailing newline. With
+`integrations.remediation.namespaces`, its ClusterRole becomes one Role per namespace, so writes reach only those.
+Tested on 2026-12-27: a denied `kubectl scale` left the Deployment unchanged; an approved one ran once.
 
 ## Architecture
 
@@ -229,6 +207,8 @@ for a stopped sandbox, a sandbox that is up but failing, and the gateway versus 
 
 ## Install
 
+### A Podman host
+
 sre-core ships as a signed container image and an Ansible collection (`deftfolk.sre_core`). A product verifies
 the image, pins it by digest and runs the collection's playbooks with its pack:
 
@@ -252,6 +232,55 @@ ansible-playbook ansible_collections/deftfolk/sre_core/playbooks/install.yml -e 
 
 Roll back by running `install.yml` with the previous digest. See [`docs/TOPOLOGY.md`](docs/TOPOLOGY.md) for the
 hardening every container gets (non-root, read-only root filesystem, no capabilities, resource limits).
+
+### OpenShift (`install.target: openshift`)
+
+The same collection installs into a namespace of a cluster that already runs OpenShell. It runs where `oc` is logged
+in and `helm` is installed. What it does:
+
+- **The bridge and the observer** as Deployments (restricted-v2: no fixed user, no capabilities, a read-only root),
+  their RBAC, the pack as a ConfigMap, a data volume, and Services. HolmesGPT is reached through the gateway
+  Service, with the gateway's CA.
+- **A read-only identity for HolmesGPT**: a ServiceAccount bound to upstream's own Holmes ClusterRole (rendered from
+  upstream's chart, any `secrets` rule removed), to `cluster-monitoring-view` and to Alertmanager's read API. Its token
+  and the cluster CAs are written to the secrets directory as `holmes-reader-token`, `cluster-ca.crt` and
+  `service-ca.crt`.
+- **HolmesGPT on the cluster's gateway**, through the pinned CLI logged in with the gateway's OIDC client credentials.
+  Upstream's toolsets get real credentials the way upstream expects: the token arrives as secret env
+  (`holmes.secret_env`), the CAs are uploaded (`holmes.trust`), and the start script writes a kubeconfig for
+  `kubernetes/*` (`holmes.kubeconfig`). Hosts signed by a private CA are raw tunnels in the sandbox policy
+  (`sandbox.egress` with `tls: passthrough`), scoped to the executables that use them.
+- **Upstream's remediation server** when the pack enables it (above).
+
+```bash
+ansible-playbook ansible_collections/deftfolk/sre_core/playbooks/install_openshift.yml -e '{
+  "sre_pack_file": "/path/to/sre-pack/pack.json", "sre_secrets_dir": "/path/to/secrets",
+  "sre_core_dir": "/path/to/sre-core", "sre_image": "ghcr.io/deftfolk/sre-core@sha256:<digest>"}'
+ansible-playbook ansible_collections/deftfolk/sre_core/playbooks/test_openshift.yml -e '{...the same...}'
+```
+
+The secrets directory needs `model.env`, the chat setup's tokens and `ids.json`, the gateway's CA (`ca_file`) and its
+OIDC client secret (`oidc.secret_file`). The kill switch is a ConfigMap:
+`oc -n <namespace> create configmap <prefix>-kill-switch --from-literal=disabled=on` refuses every write; delete it to
+resume. `down_openshift.yml` scales the workloads to zero and stops the sandbox. `tests/fixtures/openshift-v3` is a
+complete OpenShift pack.
+
+**Tested live on 2026-12-27** on an OpenShift 4.20 cluster with Red Hat OpenShift AI's OpenShell gateway: the install
+converged (a re-run reports `changed=0`), `test_openshift.yml` passed, a real alert was investigated with upstream's
+`kubernetes/*` and `prometheus/metrics` toolsets, HolmesGPT asked to `kubectl scale`, an approver's check mark on the
+card in Mattermost was re-read, and upstream's remediation server ran the write once. What that cluster needed:
+
+- **`integrations.openshell.cli_version`** set to the gateway's version (`0.1.3` there). A newer CLI's upload
+  protocol is refused by an older supervisor; each version's CLI is pinned in `openshell.json`.
+- **`ca_file`** holding the gateway's CA (`ca.crt` in the gateway's `openshell-server-tls` Secret) and, for the OIDC
+  login, the cluster's ingress CA (`default-ingress-cert` in `openshift-config-managed`). CLI 0.1.3 verifies a
+  gateway with its own CA only through mTLS files, so `insecure: true` is needed for that CLI's own connection; the
+  bridge still verifies the gateway with `ca_file`.
+- **The upstream Kubernetes toolsets enabled** in `holmes.config.toolsets` (`kubernetes/core` stays off otherwise in
+  that HolmesGPT release).
+- **`settings.conversations: 0`** for a second bridge that shares a chat bot with another, so only one answers DMs.
+- **A separate `integrations.openshell.workspace`** for a test install next to a live one: the providers (`sre-llm`,
+  `sre-ops`, ...) are per workspace.
 
 ## The eval gate
 
@@ -285,20 +314,20 @@ HMAC-signed and bound to the checksum, the model and the image.
 - [`CONTRACT.md`](CONTRACT.md): roles, autonomy levels and guards
 - [`AGENTS.md`](AGENTS.md): the invariants and how a change is proven
 - [`docs/MIGRATION-3.0.md`](docs/MIGRATION-3.0.md): moving to 3.0 (upstream remediation, approved from chat)
+- [`docs/MIGRATION-3.1.md`](docs/MIGRATION-3.1.md): the OpenShift install, settings, real credentials for private-CA hosts
 - [`docs/MIGRATION-2.0.md`](docs/MIGRATION-2.0.md): moving a pack to 2.0 (HolmesGPT's upstream config)
 - [`docs/TOPOLOGY.md`](docs/TOPOLOGY.md): deployment, hardening and lifecycle
 - [`docs/research/`](docs/research/): research notes and audits (historical: they describe the 1.x actuator)
 
 ## Status
 
-**Last release: 3.0.0.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
-pauses from Mattermost. [Deftfolk](https://github.com/Deftfolk) runs 1.1.2 in production until it migrates.
+**Last release: 3.1.0.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
+pauses from Mattermost. 3.1 adds the OpenShift install (`docs/MIGRATION-3.1.md`), tested live end to end (above). [Deftfolk](https://github.com/Deftfolk) runs 1.1.2 in production until it migrates.
 
-Not yet: a deployment path for OpenShift in this repository (the install targets a Podman host with a bundled or
-external OpenShell gateway), separate requester and approver identities with a two-person rule
+Not yet: separate requester and approver identities with a two-person rule
 ([#58](https://github.com/Deftfolk/sre-core/issues/58)), and an adopter kit for new products
 ([#60](https://github.com/Deftfolk/sre-core/issues/60)). A placeholder credential cannot reach an HTTPS upstream
-signed by a private CA (OpenShell 0.1.x), so the cluster is read through an in-cluster MCP server.
+signed by a private CA (OpenShell 0.1.x): such hosts get real read-only credentials through a raw tunnel instead.
 
 ## Contributing
 

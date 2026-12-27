@@ -1,0 +1,235 @@
+# deftfolk.sre_core.install for install.target openshift. Runs where `oc` is logged in to the cluster (and `helm` is
+# installed, to render upstream's chart). Idempotent: `oc apply` of the same documents reports `unchanged`.
+#
+#   upstream   upstream HolmesGPT's chart (images.json holmes_chart, sha256-checked) rendered with `helm template`:
+#              its Holmes ClusterRole for HolmesGPT's read-only account (sre_core.upstream.reader) and, with
+#              integrations.remediation.enabled, its Kubernetes Remediation MCP server (sre_core.upstream.remediation)
+#   workloads  the bridge and the observer, their RBAC, ConfigMaps, Services and data volume (sre_core.render)
+#   secrets    created from the secrets directory with `oc apply` on stdin; never written to a manifest file
+#   reader     HolmesGPT's read-only ServiceAccount token and the cluster CAs, written to the secrets directory as
+#              holmes-reader-token, cluster-ca.crt and service-ca.crt (the names a pack's holmes.secret_env and
+#              holmes.trust refer to)
+#   holmes     HolmesGPT in the cluster's OpenShell gateway (tasks/openshell_sandbox.yml), through the pinned CLI
+#              logged in with the gateway's OIDC client credentials
+- name: The cluster tools are there and logged in
+  ansible.builtin.command:
+    argv: [oc, whoami]
+  register: sre_oc_whoami
+  changed_when: false
+  check_mode: false
+
+- name: helm renders upstream's chart
+  ansible.builtin.command:
+    argv: [helm, version, --short]
+  changed_when: false
+  check_mode: false
+
+- name: OpenShift names and facts
+  ansible.builtin.set_fact:
+    sre_n: "{{ sre_pack_file | deftfolk.sre_core.sre_openshift_names }}"
+    sre_rem: "{{ sre_pack_file | deftfolk.sre_core.sre_remediation }}"
+    sre_osh: "{{ lookup('ansible.builtin.file', sre_core_dir ~ '/openshell.json') | from_json }}"
+    sre_gw: "{{ sre_p.integrations.openshell }}"
+  environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
+
+- name: The namespace exists (install.create_namespace) or is there
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      oc get namespace "{{ sre_n.namespace }}" >/dev/null 2>&1 && exit 0
+      {% if sre_p.install.create_namespace | default(false) %}oc create namespace "{{ sre_n.namespace }}" >/dev/null; echo CREATED
+      {% else %}echo "namespace {{ sre_n.namespace }} does not exist (set install.create_namespace)" >&2; exit 1{% endif %}
+  register: sre_ns
+  changed_when: "'CREATED' in sre_ns.stdout"
+  when: not ansible_check_mode
+
+# ── upstream's chart ──
+- name: Upstream HolmesGPT's chart (pinned, sha256-checked)
+  ansible.builtin.get_url:
+    url: "{{ sre_images.holmes_chart.url }}"
+    dest: "{{ sre_state }}/holmes-chart-{{ sre_images.holmes_chart.version }}.tgz"
+    checksum: "sha256:{{ sre_images.holmes_chart.sha256 }}"
+    mode: "0600"
+  register: sre_chart
+
+- name: Upstream's Holmes ClusterRole (rendered by upstream's chart)
+  ansible.builtin.command:
+    argv: [helm, template, "{{ sre_n.holmes_reader }}", "{{ sre_chart.dest }}", --namespace, "{{ sre_n.namespace }}",
+           --set, openshift=true, --show-only, templates/holmesgpt-service-account.yaml]
+  register: sre_up_reader
+  changed_when: false
+  check_mode: false
+
+- name: Upstream's Kubernetes Remediation MCP server (rendered by upstream's chart)
+  ansible.builtin.command:
+    argv: [helm, template, "{{ sre_rem.release }}", "{{ sre_chart.dest }}", --namespace, "{{ sre_rem.namespace }}",
+           --set, mcpAddons.kubernetesRemediation.enabled=true,
+           --set, mcpAddons.kubernetesRemediation.networkPolicy.enabled=false,
+           --set, "mcpAddons.auth.existingSecret={{ sre_rem.release }}-mcp-auth",
+           --show-only, templates/mcp-servers/kubernetes-remediation/deployment.yaml,
+           --show-only, templates/mcp-servers/kubernetes-remediation/rbac.yaml]
+  register: sre_up_rem
+  changed_when: false
+  check_mode: false
+  when: sre_rem is mapping
+
+- name: The gateway Service's address (the bridge reaches HolmesGPT through it)
+  ansible.builtin.command:
+    argv: [oc, get, service, -n, "{{ sre_gw.service.namespace }}", "{{ sre_gw.service.name }}", -o, "jsonpath={.spec.clusterIP}"]
+  register: sre_gw_ip
+  changed_when: false
+  check_mode: false
+
+- name: The bridge, the observer and HolmesGPT's read-only account (rendered by the core)
+  ansible.builtin.set_fact:
+    sre_manifests: "{{ sre_pack_file | deftfolk.sre_core.sre_openshift_manifests(sre_image, sre_gw_ip.stdout, sre_image_core_dir) }}"
+    sre_reader_yaml: "{{ sre_up_reader.stdout | deftfolk.sre_core.sre_upstream_reader(sre_pack_file) }}"
+    sre_rem_yaml: "{{ (sre_up_rem.stdout | deftfolk.sre_core.sre_upstream_remediation(sre_pack_file)) if sre_rem else '' }}"
+  environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
+
+# ── secrets (stdin only) ──
+- name: Secrets from the secrets directory (in memory, applied on stdin)
+  ansible.builtin.set_fact:
+    sre_k8s_secrets: >-
+      {{ [{'apiVersion': 'v1', 'kind': 'Secret', 'type': 'Opaque',
+           'metadata': {'name': sre_n.bridge_env, 'namespace': sre_n.namespace},
+           'data': ({'HOLMES_API_KEY': sre_sec.holmes_api_key,
+                          'MATTERMOST_BOT_TOKEN': sre_sec.sre_chat_token | default(''),
+                          'MATTERMOST_WEBHOOK_URL': (sre_p.integrations.chat.url ~ sre_sec.critical_webhook_url | default('')) if sre_sec.critical_webhook_url | default('') else '',
+                          'MATTERMOST_SLASH_TOKEN': sre_sec.slash_token | default(''),
+                          'ACTIONS_APPROVER_IDS': (sre_ids.approver_ids | default([])) | join(','),
+                          'CHATOPS_OWNER_IDS': (sre_ids.owner_ids | default([])) | join(','),
+                          'CHATOPS_OPERATOR_IDS': (sre_ids.operator_ids | default([])) | join(',')} | deftfolk.sre_core.sre_secret_data)},
+          {'apiVersion': 'v1', 'kind': 'Secret', 'type': 'Opaque',
+           'metadata': {'name': sre_n.observer_token, 'namespace': sre_n.namespace},
+           'data': ({'token': sre_sec.observer_token} | deftfolk.sre_core.sre_secret_data)},
+          {'apiVersion': 'v1', 'kind': 'Secret', 'type': 'Opaque',
+           'metadata': {'name': sre_n.openshell_ca, 'namespace': sre_n.namespace},
+           'data': ({'ca.crt': lookup('ansible.builtin.file', sre_secrets_dir ~ '/' ~ sre_gw.ca_file)} | deftfolk.sre_core.sre_secret_data)}]
+         + ([{'apiVersion': 'v1', 'kind': 'Secret', 'type': 'Opaque',
+              'metadata': {'name': sre_rem.release ~ '-mcp-auth', 'namespace': sre_rem.namespace},
+              'data': ({'token': sre_toolset_env.SRE_TOOLSET_REMEDIATION} | deftfolk.sre_core.sre_secret_data)}] if sre_rem else []) }}
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Apply the secrets
+  ansible.builtin.command:
+    argv: [oc, apply, -f, "-"]
+    stdin: "{{ {'apiVersion': 'v1', 'kind': 'List', 'items': sre_k8s_secrets} | to_json }}"
+  register: sre_apply_secrets
+  changed_when: "' configured' in sre_apply_secrets.stdout or ' created' in sre_apply_secrets.stdout"
+  no_log: true
+  when: not ansible_check_mode
+
+# ── manifests ──
+- name: Apply the bridge, observer and RBAC (in file order), then upstream's Holmes ClusterRole and remediation server
+  ansible.builtin.command:
+    argv: [oc, apply, -f, "-"]
+    stdin: "{{ item.value }}"
+  loop: >-
+    {{ (sre_manifests | dict2items | sort(attribute='key'))
+       + [{'key': 'upstream-reader', 'value': sre_reader_yaml}]
+       + ([{'key': 'upstream-remediation', 'value': sre_rem_yaml}] if sre_rem else []) }}
+  loop_control: {label: "{{ item.key }}"}
+  register: sre_apply
+  changed_when: "' configured' in sre_apply.stdout or ' created' in sre_apply.stdout"
+  when: not ansible_check_mode
+
+- name: A changed ConfigMap or Secret restarts the workloads that read it
+  ansible.builtin.command:
+    argv: [oc, rollout, restart, -n, "{{ sre_n.namespace }}", "deployment/{{ sre_n.bridge }}", "deployment/{{ sre_n.observer }}"]
+  when: >-
+    not ansible_check_mode and (sre_apply_secrets.changed
+    or (sre_apply.results | selectattr('item.key', 'equalto', '20-config.yaml') | map(attribute='changed') | first))
+
+- name: The workloads are rolled out
+  ansible.builtin.command:
+    argv: [oc, rollout, status, -n, "{{ item.ns }}", "deployment/{{ item.name }}", --timeout=300s]
+  loop: >-
+    {{ [{'ns': sre_n.namespace, 'name': sre_n.observer}, {'ns': sre_n.namespace, 'name': sre_n.bridge}]
+       + ([{'ns': sre_rem.namespace, 'name': sre_rem.release ~ '-k8s-remediation-mcp-server'}] if sre_rem else []) }}
+  loop_control: {label: "{{ item.name }}"}
+  changed_when: false
+  when: not ansible_check_mode
+
+# ── HolmesGPT's read-only identity: token and CAs into the secrets directory ──
+- name: HolmesGPT's read-only token and the cluster CAs (written only when they changed)
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      umask 077
+      d="{{ sre_secrets_dir }}"; changed=
+      for i in $(seq 1 30); do
+        tok="$(oc get secret -n "{{ sre_n.namespace }}" "{{ sre_n.holmes_reader_token }}" -o jsonpath='{.data.token}' 2>/dev/null || true)"
+        [ -n "$tok" ] && break; sleep 2
+      done
+      [ -n "$tok" ] || { echo "the token Secret {{ sre_n.holmes_reader_token }} was not filled" >&2; exit 1; }
+      put() { new="$(mktemp)"; printf '%s' "$2" > "$new"; if ! cmp -s "$new" "$d/$1"; then mv "$new" "$d/$1"; changed=1; else rm -f "$new"; fi; }
+      put holmes-reader-token "$(printf '%s' "$tok" | base64 -d)"
+      put cluster-ca.crt "$(oc get secret -n "{{ sre_n.namespace }}" "{{ sre_n.holmes_reader_token }}" -o jsonpath='{.data.ca\.crt}' | base64 -d)"
+      put service-ca.crt "$(oc get configmap -n "{{ sre_n.namespace }}" openshift-service-ca.crt -o jsonpath='{.data.service-ca\.crt}')"
+      [ -z "$changed" ] || echo CHANGED
+  register: sre_reader_files
+  changed_when: "'CHANGED' in sre_reader_files.stdout"
+  no_log: true
+  when: not ansible_check_mode
+
+# ── the pinned OpenShell CLI, logged in to the cluster's gateway with its OIDC client credentials ──
+- name: OpenShell CLI directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "{{ '0755' if item == sre_state ~ '/openshell' else '0700' }}"   # the same mode openshell_sandbox.yml sets
+  loop: ["{{ sre_state }}/openshell", "{{ sre_state }}/openshell/bin", "{{ sre_state }}/openshell/dl", "{{ sre_state }}/openshell/config"]
+
+- name: This host's CLI build
+  ansible.builtin.command:
+    argv: [uname, -s, -m]
+  register: sre_osh_uname
+  changed_when: false
+  check_mode: false
+
+- name: The cluster gateway's CLI version is pinned in openshell.json (integrations.openshell.cli_version)
+  ansible.builtin.assert:
+    that: "sre_gw.cli_version is not defined or sre_gw.cli_version in sre_osh.cli_versions | default({})"
+    fail_msg: "integrations.openshell.cli_version {{ sre_gw.cli_version | default('') }} is not pinned in openshell.json cli_versions"
+    quiet: true
+
+- name: The pinned OpenShell CLI for this host (the gateway's own version when the pack names one)
+  vars:
+    os_arch: "{{ sre_osh_uname.stdout.split() }}"
+    key: "{{ 'darwin-arm64' if os_arch[0] == 'Darwin' else ('linux-' ~ ('aarch64' if os_arch[1] in ['aarch64', 'arm64'] else 'x86_64')) }}"
+    def: "{{ sre_osh.cli_versions[sre_gw.cli_version] if sre_gw.cli_version is defined else sre_osh.cli }}"
+  ansible.builtin.set_fact:
+    sre_osh_cli: "{{ def.files[key] | combine({'url': def.url | replace('{file}', def.files[key].file)}) }}"
+    sre_osh_cli_version: "{{ sre_gw.cli_version | default(sre_osh.version) }}"
+
+- name: Download the pinned OpenShell CLI
+  ansible.builtin.get_url:
+    url: "{{ sre_osh_cli.url }}"
+    dest: "{{ sre_state }}/openshell/dl/{{ sre_osh_cli_version }}-{{ sre_osh_cli.file }}"
+    checksum: "sha256:{{ sre_osh_cli.sha256 }}"
+    mode: "0600"
+  register: sre_osh_dl
+
+- name: Install the OpenShell CLI (its archive's sha256 was checked)
+  ansible.builtin.command:
+    argv: [tar, -xzf, "{{ sre_osh_dl.dest }}", -C, "{{ sre_state }}/openshell/bin"]
+  when: sre_osh_dl.changed or not (sre_state ~ '/openshell/bin/openshell') is file
+
+- name: The CLI wrapper for the cluster's gateway (OIDC client credentials; the secret stays in its file)
+  ansible.builtin.template:
+    src: openshell/os-oidc.sh.j2
+    dest: "{{ sre_state }}/openshell/os"
+    mode: "0700"
+
+- name: The gateway answers the CLI
+  ansible.builtin.command:
+    argv: ["{{ sre_state }}/openshell/os", status]
+  register: sre_gw_status
+  changed_when: false
+  failed_when: sre_gw_status.rc != 0 or 'Connected' not in sre_gw_status.stdout
+  when: not ansible_check_mode
+
+- name: HolmesGPT in the cluster's OpenShell gateway
+  ansible.builtin.include_tasks: openshell_sandbox.yml

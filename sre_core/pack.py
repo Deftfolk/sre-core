@@ -39,8 +39,50 @@ _METRIC_PREFIX = re.compile(r"^[a-z][a-z0-9_]{0,20}$")
 _REL = re.compile(r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]{1,200}$")      # relative, no ..
 _USER = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _SKILL = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-TOP_V2 = TOP | {"install", "holmes", "budgets", "chat", "people", "eval", "sandbox", "paths"}
-OPTIONAL_V2 = frozenset({"_doc", "sandbox"})
+TOP_V2 = TOP | {"install", "holmes", "budgets", "chat", "people", "eval", "sandbox", "paths", "settings"}
+OPTIONAL_V2 = frozenset({"_doc", "sandbox", "settings"})
+TARGETS = ("podman", "openshift")
+_K8S_NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+_QUANTITY = re.compile(r"^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$")
+_CPU = re.compile(r"^[0-9]+(\.[0-9]+)?m?$")
+_SECRET_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")       # a file name in the secrets directory
+
+# The bridge's operating values (pack settings): name -> (default, minimum, maximum). The environment variable in
+# SETTING_ENV overrides the pack, which overrides the default.
+SETTINGS: dict[str, tuple[float, float, float]] = {
+    "loop_seconds": (120, 10, 3600),
+    "max_runs_per_tick": (2, 1, 50),
+    "github_steps_per_tick": (30, 1, 500),
+    "investigation_attempts": (3, 1, 10),
+    "retry_minutes": (10, 1, 1440),
+    "reinvestigate_cooldown_hours": (6, 0, 720),
+    "health_attempts": (2, 1, 10),
+    "alert_keep_days": (30, 1, 3650),
+    "record_keep_days": (30, 1, 3650),
+    "holmes_timeout_seconds": (900, 30, 7200),
+    "holmes_ready_wait_seconds": (60, 0, 3600),
+    "max_write_rounds": (5, 1, 20),
+    "conversation_max_turns": (6, 1, 50),
+    "conversation_turn_chars": (4000, 200, 100000),
+    "conversation_seed_chars": (8000, 200, 200000),
+    "conversation_queue": (3, 1, 50),
+    "conversations": (1, 0, 1),                    # 1: answer DMs and @-mentions; 0: alerts and write approvals only
+}
+SETTING_ENV = {"loop_seconds": "OPS_LOOP_SECONDS", "max_runs_per_tick": "OPS_MAX_RUNS_PER_TICK",
+               "reinvestigate_cooldown_hours": "SRE_REINVESTIGATE_COOLDOWN_HOURS",
+               "holmes_timeout_seconds": "HOLMES_TIMEOUT_SECONDS", "holmes_ready_wait_seconds": "HOLMES_READY_WAIT_SECONDS"}
+
+
+def setting(pack: Any, name: str) -> float:
+    """One operating value: its environment variable, else the pack's settings, else the default."""
+    default, low, high = SETTINGS[name]
+    env = SETTING_ENV.get(name)
+    if env and os.environ.get(env, "").strip():
+        return type(default)(float(os.environ[env]))
+    sec = pack.get("settings") if isinstance(pack, Mapping) else None
+    if isinstance(sec, Mapping) and name in sec:
+        return type(default)(sec[name])
+    return default
 
 
 class PackError(ValueError):
@@ -205,6 +247,10 @@ SECRET_KEYS = frozenset({"api_key", "app_key", "password", "bearer_token", "clie
                          "headers", "token", "client_secret", "secret", "api_token", "authorization"})
 TOOLSET_ENV = re.compile(r"^\{\{ env\.(SRE_TOOLSET_[A-Z0-9_]{1,40}) \}\}$")
 TOOLSET_REF = re.compile(r"\{\{ env\.(SRE_TOOLSET_[A-Z0-9_]{1,40}) \}\}")       # inside a value: "Bearer {{ env.X }}"
+SECRET_REF = re.compile(r"\{\{ env\.(SRE_SECRET_[A-Z0-9_]{1,40}) \}\}")        # a real value from holmes.secret_env
+CRED_REF = re.compile(r"\{\{ env\.(SRE_(?:TOOLSET|SECRET)_[A-Z0-9_]{1,40}) \}\}")
+_SECRET_ENV = re.compile(r"^SRE_SECRET_[A-Z0-9_]{1,40}$")
+_CIDR = re.compile(r"^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)/(?:3[0-2]|[12]?\d)$")
 _AUTH_PREFIX = re.compile(r"^(?:(?:Bearer|Basic|Token|ApiKey) )?$")
 EGRESS_METHODS = frozenset({"GET", "HEAD", "POST"})        # POST only for reads that need it: search, PromQL, MCP
 AUTH_STYLES = frozenset({"bearer", "header"})
@@ -298,6 +344,9 @@ def toolset_env(data: Any) -> list[str]:
         if isinstance(cred, Mapping) and isinstance(cred.get("env"), str) \
                 and re.fullmatch(r"SRE_TOOLSET_[A-Z0-9_]{1,40}", cred["env"]):
             out.add(cred["env"])
+    rm = (data.get("integrations") or {}).get("remediation") if isinstance(data.get("integrations"), Mapping) else None
+    if isinstance(rm, Mapping) and rm.get("enabled") is True:
+        out.add(REMEDIATION_TOKEN_ENV)
     return sorted(out)
 
 
@@ -329,10 +378,27 @@ def source_endpoints(data: Any) -> list[dict[str, Any]]:
         out.append({"name": name, "host": url.hostname, "port": url.port or (443 if url.scheme == "https" else 80),
                     "rules": [("GET", "/**")] + [("POST", x) for x in how.get("post", [])],
                     "graphql": how.get("graphql"), "creds": creds, "binaries": list(DEFAULT_EGRESS_BINARIES)})
+    try:
+        rem = remediation(data) if install_target(data) == "openshift" else None
+    except (KeyError, TypeError):
+        rem = None
+    if rem:                                         # upstream's remediation server: the core wires it
+        out.append({"name": "remediation", "host": rem["host"], "port": rem["port"],
+                    "rules": [("POST", "/mcp"), ("GET", "/mcp")], "graphql": None,
+                    "creds": [(rem["token_env"], "bearer", "authorization")], "binaries": list(DEFAULT_EGRESS_BINARIES)})
+    otel = ((data.get("holmes") or {}).get("otel") or {}) if isinstance(data.get("holmes"), Mapping) else {}
+    if otel.get("endpoint"):
+        u = urlparse(str(otel["endpoint"]))
+        if u.hostname:
+            path = "/**"
+            out.append({"name": "otel", "host": u.hostname, "port": u.port or (443 if u.scheme == "https" else 80),
+                        "rules": [("POST", path)], "graphql": None, "creds": [],
+                        "binaries": list(DEFAULT_EGRESS_BINARIES), "protocol": "tcp" if otel.get("protocol", "grpc") == "grpc" else "rest"})
     sandbox = data.get("sandbox") if isinstance(data.get("sandbox"), Mapping) else {}
     for i, e in enumerate(sandbox.get("egress") or ()):
         cred = e.get("credential")
         out.append({"name": f"egress-{i}", "host": e["host"], "port": int(e["port"]),
+                    "tls": e.get("tls"), "allowed_ips": list(e.get("allowed_ips") or ()),
                     "rules": [(r["method"], r["path"]) for r in e.get("rules") or ({"method": "GET", "path": "/**"},)],
                     "graphql": e.get("path") if e.get("protocol") == "graphql" else None,
                     "creds": [(cred["env"], cred["auth_style"], cred["header_name"])] if cred else [],
@@ -360,8 +426,8 @@ def _placed(p: list[str], d: dict) -> None:
 
 def _credential_value(v: str) -> bool:
     """The whole value is one credential reference, optionally after an auth scheme ("Bearer {{ env.X }}")."""
-    m = TOOLSET_REF.search(v)
-    return bool(m and m.end() == len(v) and _AUTH_PREFIX.match(v[:m.start()]) and len(TOOLSET_REF.findall(v)) == 1)
+    m = CRED_REF.search(v)
+    return bool(m and m.end() == len(v) and _AUTH_PREFIX.match(v[:m.start()]) and len(CRED_REF.findall(v)) == 1)
 
 
 def _credentials_only_by_reference(p: list[str], where: str, v: Any, key: str = "") -> None:
@@ -376,8 +442,8 @@ def _credentials_only_by_reference(p: list[str], where: str, v: Any, key: str = 
     elif isinstance(v, str):
         ref = _credential_value(v)
         if "{{" in v and not ref:
-            p.append(f"{where}: only \"{{{{ env.SRE_TOOLSET_<NAME> }}}}\", alone or after an auth scheme (\"Bearer "
-                     "{{{{ env.SRE_TOOLSET_<NAME> }}}}\"), may reference the environment")
+            p.append(f"{where}: only \"{{{{ env.SRE_TOOLSET_<NAME> }}}}\" (a placeholder) or \"{{{{ env.SRE_SECRET_<NAME> }}}}\" "
+                     "(a real value from holmes.secret_env), alone or after an auth scheme, may reference the environment")
         elif key in SECRET_KEYS and not ref:
             p.append(f"{where}: a credential, so \"{{{{ env.SRE_TOOLSET_<NAME> }}}}\" (its value is a 0600 file of that "
                      "name in the secrets directory, never the pack)")
@@ -413,7 +479,7 @@ def _egress(p: list[str], eps: Any) -> None:
         if not isinstance(e, dict):
             p.append(f"{where}: an object")
             continue
-        extra = set(e) - {"host", "port", "rules", "binaries", "protocol", "path", "credential"}
+        extra = set(e) - {"host", "port", "rules", "binaries", "protocol", "path", "credential", "tls", "allowed_ips"}
         if extra:
             p.append(f"{where}: unknown {', '.join(sorted(extra))}")
         if not (isinstance(e.get("host"), str) and re.fullmatch(r"[A-Za-z0-9.*-]{1,253}", e["host"])):
@@ -424,6 +490,15 @@ def _egress(p: list[str], eps: Any) -> None:
             p.append(f"{where}.protocol: rest or graphql (graphql is read-only: queries, never mutations)")
         if proto == "graphql" and not (isinstance(e.get("path"), str) and _EGRESS_PATH.match(e["path"])):
             p.append(f"{where}.path: the GraphQL endpoint's path")
+        if "tls" in e and e["tls"] != "passthrough":
+            p.append(f"{where}.tls: passthrough (a raw tunnel for an HTTPS host whose certificate the supervisor cannot "
+                     "verify, such as a private CA; omit it for inspected read rules)")
+        if e.get("tls") == "passthrough" and ({"credential", "rules", "protocol", "path"} & set(e)):
+            p.append(f"{where}: tls passthrough is a raw tunnel: no credential (the client sends a real one from "
+                     "holmes.secret_env), no rules, no protocol")
+        if "allowed_ips" in e and not (isinstance(e["allowed_ips"], list) and e["allowed_ips"] and all(
+                isinstance(x, str) and _CIDR.match(x) for x in e["allowed_ips"])):
+            p.append(f"{where}.allowed_ips: IPv4 CIDRs the host may resolve to (a private destination)")
         rules = e.get("rules", [{"method": "GET", "path": "/**"}])
         if not (isinstance(rules, list) and rules and all(
                 isinstance(r, dict) and set(r) == {"method", "path"} and r["method"] in EGRESS_METHODS
@@ -441,6 +516,104 @@ def _egress(p: list[str], eps: Any) -> None:
                                      and isinstance(cred["header_name"], str)
                                      and re.fullmatch(r"[A-Za-z0-9-]{1,64}", cred["header_name"])):
             p.append(f"{where}.credential: {{env: SRE_TOOLSET_<NAME>, auth_style: bearer|header, header_name}}")
+
+
+def _resources(p: list[str], where: str, v: Any, parts: set[str]) -> None:
+    """{part: {cpu, memory}} requests (limits are the same values)."""
+    res = _keys(p, where, v, set(), frozenset(parts))
+    for part, spec in (res or {}).items():
+        r = _keys(p, f"{where}.{part}", spec, set(), frozenset({"cpu", "memory"}))
+        for k, rx in (("cpu", _CPU), ("memory", _QUANTITY)):
+            if r and k in r and not (isinstance(r[k], str) and rx.match(r[k])):
+                p.append(f"{where}.{part}.{k}: a Kubernetes quantity")
+
+
+def _openshell_cluster(p: list[str], v: Any) -> None:
+    """The cluster's own OpenShell gateway (install.target openshift): where the CLI reaches it, the OIDC client the
+    install logs in with (client credentials; the secret is a file in the secrets directory), and the gateway's
+    Service the bridge reaches HolmesGPT through."""
+    osh = _keys(p, "integrations.openshell", v, {"mode", "endpoint", "gateway", "service", "oidc", "ca_file"},
+                frozenset({"workspace", "insecure", "supervisor_labels", "cli_version"}))
+    if not osh:
+        return
+    if not (isinstance(osh.get("endpoint"), str) and _URL.match(osh["endpoint"])):
+        p.append("integrations.openshell.endpoint: the gateway's https URL as the install host reaches it")
+    if "cli_version" in osh and not (isinstance(osh["cli_version"], str) and re.fullmatch(r"\d+\.\d+\.\d+", osh["cli_version"])):
+        p.append("integrations.openshell.cli_version: the gateway's OpenShell version (x.y.z), pinned in openshell.json")
+    for k in ("gateway", "workspace"):
+        if k in osh and not (isinstance(osh[k], str) and _K8S_NAME.match(osh[k])):
+            p.append(f"integrations.openshell.{k}: a name")
+    if "insecure" in osh and not isinstance(osh["insecure"], bool):
+        p.append("integrations.openshell.insecure: true or false (true skips the gateway's TLS check)")
+    if "ca_file" in osh and not (isinstance(osh["ca_file"], str) and _SECRET_FILE.match(osh["ca_file"])):
+        p.append("integrations.openshell.ca_file: a file name in the secrets directory (the gateway's CA)")
+    svc = _keys(p, "integrations.openshell.service", osh.get("service"), {"namespace", "name", "port"})
+    for k in ("namespace", "name"):
+        if svc and not (isinstance(svc.get(k), str) and _K8S_NAME.match(svc[k])):
+            p.append(f"integrations.openshell.service.{k}: a Kubernetes name")
+    if svc:
+        _port(p, "integrations.openshell.service.port", svc.get("port"))
+    oi = _keys(p, "integrations.openshell.oidc", osh.get("oidc"), {"issuer", "client_id", "secret_file"},
+               frozenset({"audience"}))
+    if oi and not (isinstance(oi.get("issuer"), str) and _URL.match(oi["issuer"])):
+        p.append("integrations.openshell.oidc.issuer: an https URL")
+    for k in ("client_id", "audience"):
+        if oi and k in oi and not (isinstance(oi[k], str) and re.fullmatch(r"[A-Za-z0-9._:/-]{1,200}", oi[k])):
+            p.append(f"integrations.openshell.oidc.{k}: a client identifier")
+    if oi and not (isinstance(oi.get("secret_file"), str) and _SECRET_FILE.match(oi["secret_file"])):
+        p.append("integrations.openshell.oidc.secret_file: a file name in the secrets directory")
+    lab = osh.get("supervisor_labels", {"openshell.ai/boundary-role": "supervisor"})
+    if not (isinstance(lab, dict) and lab and all(isinstance(k, str) and isinstance(x, str) and re.fullmatch(
+            r"[A-Za-z0-9./_-]{1,120}", k) and re.fullmatch(r"[A-Za-z0-9._-]{0,63}", x) for k, x in lab.items())):
+        p.append("integrations.openshell.supervisor_labels: {label: value} of the gateway's supervisor pods")
+
+
+def _remediation(p: list[str], v: Any, target: str) -> None:
+    """Upstream HolmesGPT's Kubernetes Remediation MCP server, deployed by the install from upstream's chart."""
+    rm = _keys(p, "integrations.remediation", v, {"enabled"}, frozenset({"namespace", "release", "namespaces"}))
+    if rm and not isinstance(rm.get("enabled"), bool):
+        p.append("integrations.remediation.enabled: true or false")
+    if rm and rm.get("enabled") and target != "openshift":
+        p.append("integrations.remediation: only on openshift (upstream remediation acts on Kubernetes; a Podman "
+                 "product investigates only)")
+    for k in ("namespace", "release"):
+        if rm and k in rm and not (isinstance(rm[k], str) and _K8S_NAME.match(rm[k])):
+            p.append(f"integrations.remediation.{k}: a Kubernetes name")
+    if rm and "namespaces" in rm:
+        if not (isinstance(rm["namespaces"], list) and rm["namespaces"] and all(
+                isinstance(x, str) and _K8S_NAME.match(x) for x in rm["namespaces"])):
+            p.append("integrations.remediation.namespaces: the namespaces writes may reach (narrows upstream's "
+                     "ClusterRole to one Role per namespace)")
+
+
+def install_target(pack: Any) -> str:
+    ins = pack.get("install") if isinstance(pack, Mapping) else None
+    return str(ins.get("target", "podman")) if isinstance(ins, Mapping) else "podman"
+
+
+def openshell_workspace(pack: Any) -> str:
+    osh = (pack.get("integrations") or {}).get("openshell") or {}
+    return str(osh.get("workspace") or SRE_WORKSPACE)
+
+
+def remediation(pack: Any) -> dict[str, Any] | None:
+    """The remediation server's facts (enabled packs only): release, namespace, the Service URL HolmesGPT calls."""
+    rm = (pack.get("integrations") or {}).get("remediation") or {}
+    if not rm.get("enabled"):
+        return None
+    ns = str(rm.get("namespace") or pack["install"]["namespace"])
+    release = str(rm.get("release") or f"{pack['install']['secret_prefix']}-remediation")
+    host = f"{release}-k8s-remediation-mcp-server.{ns}.svc.cluster.local"
+    return {"release": release, "namespace": ns, "host": host, "port": 8000, "url": f"http://{host}:8000/mcp",
+            "namespaces": list(rm.get("namespaces") or ()), "token_env": REMEDIATION_TOKEN_ENV}
+
+
+REMEDIATION_TOKEN_ENV = "SRE_TOOLSET_REMEDIATION"
+
+
+def secret_env(pack: Any) -> dict[str, str]:
+    """{env var: secrets-dir file} of the real values HolmesGPT's sandbox receives as secret env (holmes.secret_env)."""
+    return {str(k): str(v) for k, v in ((pack.get("holmes") or {}).get("secret_env") or {}).items()}
 
 
 def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
@@ -481,18 +654,36 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
             if k in ob:
                 _rel(p, f"observer.{k}", ob[k])
 
-    ins = _keys(p, "install", d.get("install"), {"pod", "volume", "networks", "secret_prefix"})
-    for k in ("pod", "volume", "secret_prefix"):
-        if ins and not (isinstance(ins.get(k), str) and _NAME.match(ins[k])):
-            p.append(f"install.{k}: a name")
-    if ins:
-        _names(p, "install.networks", ins.get("networks"))
+    target = (d.get("install") or {}).get("target", "podman") if isinstance(d.get("install"), dict) else "podman"
+    if target not in TARGETS:
+        p.append("install.target: podman (a Podman host) or openshift (a cluster namespace)")
+    if target == "openshift":
+        ins = _keys(p, "install", d.get("install"), {"target", "namespace", "secret_prefix"},
+                    frozenset({"create_namespace", "storage_size", "storage_class", "resources"}))
+        for k in ("namespace", "secret_prefix"):
+            if ins and not (isinstance(ins.get(k), str) and _K8S_NAME.match(ins[k])):
+                p.append(f"install.{k}: a Kubernetes name (lowercase letters, digits, dashes)")
+        if ins and "create_namespace" in ins and not isinstance(ins["create_namespace"], bool):
+            p.append("install.create_namespace: true or false")
+        if ins and "storage_size" in ins and not (isinstance(ins["storage_size"], str) and _QUANTITY.match(ins["storage_size"])):
+            p.append("install.storage_size: a Kubernetes quantity (1Gi)")
+        if ins and "storage_class" in ins and not (isinstance(ins["storage_class"], str) and _K8S_NAME.match(ins["storage_class"])):
+            p.append("install.storage_class: a StorageClass name")
+        if ins and "resources" in ins:
+            _resources(p, "install.resources", ins["resources"], {"bridge", "observer"})
+    else:
+        ins = _keys(p, "install", d.get("install"), {"pod", "volume", "networks", "secret_prefix"}, frozenset({"target"}))
+        for k in ("pod", "volume", "secret_prefix"):
+            if ins and not (isinstance(ins.get(k), str) and _NAME.match(ins[k])):
+                p.append(f"install.{k}: a name")
+        if ins:
+            _names(p, "install.networks", ins.get("networks"))
 
     it = _keys(p, "integrations", d.get("integrations"), {"prometheus", "alertmanager", "observer", "bridge", "chat"},
-               frozenset({"github", "openshell"}))
+               frozenset({"github", "openshell", "remediation"}))
     for k in ("prometheus", "alertmanager"):
         sec = _keys(p, f"integrations.{k}", it.get(k), {"mode", "url"},
-                    frozenset({"intake", "auth"} if k == "alertmanager" else set())) if it else {}
+                    frozenset({"intake", "auth", "token_env"} if k == "alertmanager" else set())) if it else {}
         if k == "alertmanager" and sec and "auth" in sec and not isinstance(sec["auth"], bool):
             p.append("integrations.alertmanager.auth: true (the agent sends a header file) or false")
         if sec and sec.get("mode") not in ("bundled", "external"):
@@ -501,9 +692,13 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
             p.append(f"integrations.{k}.url: an http(s) URL as the agent reaches it")
         if k == "alertmanager" and sec and sec.get("intake", "poll") not in ("poll", "webhook"):
             p.append("integrations.alertmanager.intake: poll or webhook")
-    obs = _keys(p, "integrations.observer", it.get("observer"), {"port"}) if it else {}
+    obs = _keys(p, "integrations.observer", it.get("observer"), {"port"}, frozenset({"url"})) if it else {}
     if obs:
         _port(p, "integrations.observer.port", obs.get("port"))
+        if "url" in obs and not (isinstance(obs["url"], str) and _URL.match(obs["url"])):
+            p.append("integrations.observer.url: an http(s) URL as HolmesGPT's sandbox reaches the observer")
+        if target == "openshift" and "url" not in obs:
+            p.append("integrations.observer.url: required on openshift (the observer's Service, as the sandbox reaches it)")
     br = _keys(p, "integrations.bridge", it.get("bridge"), {"metrics_port", "slash_port"}) if it else {}
     for k in ("metrics_port", "slash_port"):
         if br:
@@ -519,9 +714,11 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         gh = _keys(p, "integrations.github", it["github"], {"enabled"})
         if gh and not isinstance(gh.get("enabled"), bool):
             p.append("integrations.github.enabled: true or false")
-    if it and "openshell" in it:
+    if it and "openshell" in it and target == "openshift":
+        _openshell_cluster(p, it["openshell"])
+    elif it and "openshell" in it:
         osh = _keys(p, "integrations.openshell", it["openshell"], {"mode"},
-                    frozenset({"gateway_port", "cli", "host_gateway_ip", "ca_file", "node_container"}))
+                    frozenset({"gateway_port", "cli", "host_gateway_ip", "ca_file", "node_container", "workspace"}))
         for k in ("cli", "ca_file"):
             if osh and k in osh:
                 _rel(p, f"integrations.openshell.{k}", osh[k])
@@ -539,12 +736,56 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         if osh and osh.get("mode") == "bundled" and ({"cli", "ca_file", "node_container"} & set(osh)):
             p.append("integrations.openshell: cli, ca_file and node_container are not for mode bundled (the core "
                      "provisions the gateway and installs the pinned CLI)")
+        if osh and "workspace" in osh and not (isinstance(osh["workspace"], str) and _K8S_NAME.match(osh["workspace"])):
+            p.append("integrations.openshell.workspace: an OpenShell workspace name")
         if osh and "host_gateway_ip" in osh and not (isinstance(osh["host_gateway_ip"], str) and re.fullmatch(
                 r"(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)", osh["host_gateway_ip"])):
             p.append("integrations.openshell.host_gateway_ip: an IPv4 address (the host as sandboxes reach it)")
 
+    if it and "remediation" in it:
+        _remediation(p, it["remediation"], target)
+
     hm = _keys(p, "holmes", d.get("holmes"), {"placement", "model", "toolsets", "model_list"},
-               frozenset({"tool_prefix", "config"}))
+               frozenset({"tool_prefix", "config", "otel", "sandbox", "secret_env", "trust", "kubeconfig"}))
+    if hm and "otel" in hm:
+        ot = _keys(p, "holmes.otel", hm["otel"], {"endpoint"}, frozenset({"protocol", "service_name"}))
+        if ot and not (isinstance(ot.get("endpoint"), str) and _URL.match(ot["endpoint"])):
+            p.append("holmes.otel.endpoint: the OTLP collector's http(s) URL as the sandbox reaches it")
+        if ot and ot.get("protocol", "grpc") not in ("grpc", "http/protobuf"):
+            p.append("holmes.otel.protocol: grpc or http/protobuf")
+        if ot and "service_name" in ot and not (isinstance(ot["service_name"], str) and _K8S_NAME.match(ot["service_name"])):
+            p.append("holmes.otel.service_name: a name")
+    declared = set()
+    if hm and "secret_env" in hm:
+        se = hm["secret_env"]
+        if not (isinstance(se, dict) and all(isinstance(k, str) and _SECRET_ENV.match(k) and isinstance(f, str)
+                                            and _SECRET_FILE.match(f) for k, f in se.items())):
+            p.append("holmes.secret_env: {SRE_SECRET_<NAME>: file in the secrets directory} (real values HolmesGPT "
+                     "sends itself, for hosts the supervisor cannot inspect)")
+        else:
+            declared = set(se)
+    if hm and "trust" in hm and not (isinstance(hm["trust"], list) and all(
+            isinstance(f, str) and _SECRET_FILE.match(f) for f in hm["trust"])):
+        p.append("holmes.trust: CA files in the secrets directory HolmesGPT trusts besides the sandbox's own")
+    if hm and "kubeconfig" in hm:
+        kc = _keys(p, "holmes.kubeconfig", hm["kubeconfig"], {"server", "token_env"})
+        if kc and not (isinstance(kc.get("server"), str) and _URL.match(kc["server"])):
+            p.append("holmes.kubeconfig.server: the API server's https URL as the sandbox reaches it (a full name)")
+        if kc and kc.get("token_env") not in declared:
+            p.append("holmes.kubeconfig.token_env: an SRE_SECRET_<NAME> declared in holmes.secret_env")
+    am_env = ((it or {}).get("alertmanager") or {}).get("token_env")
+    if am_env is not None and am_env not in declared:
+        p.append("integrations.alertmanager.token_env: an SRE_SECRET_<NAME> declared in holmes.secret_env")
+    if hm and isinstance(hm.get("config"), dict):
+        for ref in sorted(set(SECRET_REF.findall(json.dumps(hm["config"]))) - declared):
+            p.append(f"holmes.config: {ref} is not declared in holmes.secret_env")
+    if hm and "sandbox" in hm:
+        sbx = _keys(p, "holmes.sandbox", hm["sandbox"], set(), frozenset({"name", "cpu", "memory"}))
+        if sbx and "name" in sbx and not (isinstance(sbx["name"], str) and _K8S_NAME.match(sbx["name"])):
+            p.append("holmes.sandbox.name: a sandbox name")
+        for k, rx in (("cpu", _CPU), ("memory", _QUANTITY)):
+            if sbx and k in sbx and not (isinstance(sbx[k], str) and rx.match(sbx[k])):
+                p.append(f"holmes.sandbox.{k}: a Kubernetes quantity")
     if hm:
         _holmes_config(p, hm)
     if hm and "tool_prefix" in hm and not (isinstance(hm["tool_prefix"], str) and re.fullmatch(r"[a-z][a-z0-9]{0,15}", hm["tool_prefix"])):
@@ -553,7 +794,9 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
     # its product's own sandbox on the gateway the core provisions. Migration: docs/MIGRATION-1.0.md.
     if hm and hm.get("placement") != "sandbox":
         p.append("holmes.placement: sandbox (OpenShell is mandatory since sre-core 1.0: see docs/MIGRATION-1.0.md)")
-    if hm and (it or {}).get("openshell", {}).get("mode") not in ("bundled", "external"):
+    if hm and target == "openshift" and (it or {}).get("openshell", {}).get("mode") != "external":
+        p.append("integrations.openshell.mode: external on openshift (the cluster's own gateway)")
+    elif hm and (it or {}).get("openshell", {}).get("mode") not in ("bundled", "external"):
         p.append("integrations.openshell: {mode: bundled, gateway_port} (the core provisions the product's gateway) or "
                  "{mode: external, gateway_port, cli, ca_file} (the product's own gateway) since sre-core 1.0: see "
                  "docs/MIGRATION-1.0.md")
@@ -602,6 +845,14 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         if sb and "egress" in sb:
             _egress(p, sb["egress"])
 
+    if "settings" in d:
+        st = _keys(p, "settings", d["settings"], set(), frozenset(SETTINGS))
+        for k, v in (st or {}).items():
+            default, low, high = SETTINGS.get(k, (0, 0, 0))
+            if k in SETTINGS and not (isinstance(v, (int, float)) and not isinstance(v, bool) and low <= v <= high
+                                      and (isinstance(default, float) or float(v).is_integer())):
+                p.append(f"settings.{k}: a number {low:g}-{high:g}")
+
     if not p:
         _placed(p, d)
 
@@ -627,8 +878,12 @@ def referenced_paths(data: Any) -> list[tuple[str, str, bool]]:
     return out
 
 
-def load(path: str | os.PathLike | None = None) -> MappingProxyType:
-    """The validated, read-only pack from `path`, else $SRE_PACK_FILE. Raises PackError (all problems listed)."""
+def load(path: str | os.PathLike | None = None, files: bool = True) -> MappingProxyType:
+    """The validated, read-only pack from `path`, else $SRE_PACK_FILE. Raises PackError (all problems listed).
+
+    files=False skips checking the files the pack names (skills, eval cases, model list): the running bridge and
+    observer read only pack.json, and on OpenShift that is all their ConfigMap holds. Install, render and
+    conformance load with files=True."""
     raw = path or os.environ.get(ENV) or ""
     if not str(raw).strip():
         raise PackError(f"no pack file: pass a path or set {ENV}")
@@ -638,7 +893,7 @@ def load(path: str | os.PathLike | None = None) -> MappingProxyType:
     except (OSError, ValueError) as e:
         raise PackError(f"{where}: unreadable ({e.__class__.__name__})") from None
     problems = validate(data)
-    if not problems:
+    if not problems and files:
         for name, rel, is_dir in referenced_paths(data):
             target = where.parent / rel
             if not (target.is_dir() if is_dir else target.is_file()):

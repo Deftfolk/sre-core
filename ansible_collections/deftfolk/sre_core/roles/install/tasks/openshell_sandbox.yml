@@ -8,21 +8,27 @@
 #              (HolmesGPT's data sources: holmes.config and sandbox.egress): imported, or updated when the rendered file changed
 #   providers  their credentials from model.env and the secrets directory, updated only when their hash changes;
 #              the sandbox only ever sees placeholders
-#   sandbox    holmesgpt: the pinned upstream HolmesGPT image (images.json holmes), the rendered policy and the core's
+#   sandbox    holmesgpt (holmes.sandbox.name): the pinned upstream HolmesGPT image (images.json holmes), the rendered policy and the core's
 #              start script; the rendered config and skills uploaded to /sandbox/sre-agent (no host mounts: the same on
 #              any gateway); recreated only when its spec or that config changes; its API exposed through the gateway
 #              with bearer passthrough (HolmesGPT's own key check stays in force)
-- name: The gateway (bundled or the product's own)
+- name: The gateway (bundled, the product's own, or the cluster's on openshift)
   vars:
     osh: "{{ sre_p.integrations.openshell }}"
     root: "{{ sre_p.namespace.state_root | expanduser }}"
+    on_cluster: "{{ (sre_p.install.target | default('podman')) == 'openshift' }}"
+    ws: "{{ osh.workspace | default('sre') }}"
+    name: "{{ (sre_p.holmes.sandbox | default({})).name | default('holmesgpt') }}"
   ansible.builtin.set_fact:
     sre_osh_dir: "{{ sre_state }}/openshell"
-    sre_osh_os: "{{ sre_state ~ '/openshell/os' if osh.mode == 'bundled' else root ~ '/' ~ osh.cli }}"
-    sre_osh_ca: "{{ sre_state ~ '/openshell/tls/ca.crt' if osh.mode == 'bundled' else root ~ '/' ~ osh.ca_file }}"
-    sre_osh_node: "{{ (sre_p.install.pod ~ '-openshell-k3s') if osh.mode == 'bundled' else (osh.node_container | default('')) }}"
-    sre_osh_ws: {OPENSHELL_WORKSPACE: sre}
-    sre_holmes_host: "sre--holmesgpt--api.openshell.localhost:{{ osh.gateway_port }}"
+    sre_osh_os: "{{ sre_state ~ '/openshell/os' if (osh.mode == 'bundled' or on_cluster) else root ~ '/' ~ osh.cli }}"
+    sre_osh_ca: "{{ (sre_secrets_dir ~ '/' ~ osh.ca_file) if on_cluster else (sre_state ~ '/openshell/tls/ca.crt' if osh.mode == 'bundled' else root ~ '/' ~ osh.ca_file) }}"
+    sre_osh_node: "{{ '' if on_cluster else ((sre_p.install.pod ~ '-openshell-k3s') if osh.mode == 'bundled' else (osh.node_container | default(''))) }}"
+    sre_osh_ws: {OPENSHELL_WORKSPACE: "{{ ws }}"}
+    sre_osh_workspace: "{{ ws }}"
+    sre_holmes_name: "{{ name }}"
+    sre_on_cluster: "{{ on_cluster }}"
+    sre_holmes_host: "{{ ws }}--{{ name }}--api.openshell.localhost:{{ osh.service.port if on_cluster else osh.gateway_port }}"
 
 - name: OpenShell state directories (profiles and credential hashes, never the credentials)
   ansible.builtin.file:
@@ -33,16 +39,33 @@
     - {path: "{{ sre_osh_dir }}", mode: "0755"}
     - {path: "{{ sre_osh_dir }}/profiles", mode: "0700"}
     - {path: "{{ sre_osh_dir }}/state", mode: "0700"}
-    - {path: "{{ sre_osh_dir }}/state/ws-sre", mode: "0700"}             # applied-state per workspace: a new one re-applies
-    - {path: "{{ sre_osh_dir }}/state/ws-sre/profiles", mode: "0700"}
+    - {path: "{{ sre_osh_dir }}/state/ws-{{ sre_osh_workspace }}", mode: "0700"}   # applied-state per workspace
+    - {path: "{{ sre_osh_dir }}/state/ws-{{ sre_osh_workspace }}/profiles", mode: "0700"}
   loop_control: {label: "{{ item.path }}"}
 
 - name: The SRE workspace exists on the gateway
   ansible.builtin.shell:
-    cmd: '"{{ sre_osh_os }}" workspace get sre >/dev/null 2>&1 || { "{{ sre_osh_os }}" workspace create --name sre >/dev/null; echo CREATED; }'
-  register: sre_osh_workspace
-  changed_when: "'CREATED' in sre_osh_workspace.stdout"
+    cmd: '"{{ sre_osh_os }}" workspace get {{ sre_osh_workspace }} >/dev/null 2>&1 || { "{{ sre_osh_os }}" workspace create --name {{ sre_osh_workspace }} >/dev/null; echo CREATED; }'
+  register: sre_osh_ws_created
+  changed_when: "'CREATED' in sre_osh_ws_created.stdout"
   when: not ansible_check_mode
+
+- name: Real credentials HolmesGPT sends itself (holmes.secret_env; secret env in its sandbox, never in a file it receives)
+  ansible.builtin.set_fact:
+    sre_holmes_secret_env: >-
+      {%- set out = {} -%}
+      {%- for k, f in (sre_p.holmes.secret_env | default({})).items() -%}
+      {%-   set _ = out.update({k: lookup('ansible.builtin.file', sre_secrets_dir ~ '/' ~ f) | trim}) -%}
+      {%- endfor -%}{{ out }}
+  no_log: true
+  when: not ansible_check_mode
+
+- name: CAs HolmesGPT trusts besides its sandbox's own (holmes.trust; certificates, not secrets)
+  ansible.builtin.copy:
+    src: "{{ sre_secrets_dir }}/{{ item }}"
+    dest: "{{ sre_config_dir }}/trust/{{ item }}"
+    mode: "0644"
+  loop: "{{ sre_p.holmes.trust | default([]) }}"
 
 - name: Do HolmesGPT's data sources need a credential profile (rendered by the core)?
   ansible.builtin.stat:
@@ -52,6 +75,9 @@
 - name: Sandbox inputs
   vars:
     with_toolsets: "{{ sre_osh_toolsets_profile.stat.exists }}"
+    sbx: "{{ sre_p.holmes.sandbox | default({}) }}"
+    kube: "{{ sre_p.holmes.kubeconfig | default({}) }}"
+    otel: "{{ sre_p.holmes.otel | default({}) }}"
   ansible.builtin.set_fact:
     sre_llm_url: "{{ sre_model_env.OPENAI_API_BASE | urlsplit }}"
     sre_osh_profiles: [sre-llm, sre-ops]
@@ -62,12 +88,12 @@
                       if sre_p.integrations.alertmanager.auth | default(false) else {})}]
          + ([{'name': 'sre-toolsets', 'type': 'sre-toolsets', 'creds': sre_toolset_env | default({})}] if with_toolsets else []) }}
     sre_holmes_sandbox:
-      name: holmesgpt
+      name: "{{ sre_holmes_name }}"
       image: "{{ sre_images.holmes }}"          # upstream HolmesGPT as is: no sre-core code in the investigator
       policy: "{{ sre_config_dir }}/openshell/holmes-policy.yaml"
       start: "{{ sre_core_dir }}/templates/openshell/holmes-start.sh"
-      cpu: "2"
-      memory: 2Gi
+      cpu: "{{ sbx.cpu | default('500m' if sre_on_cluster else '2') }}"
+      memory: "{{ sbx.memory | default('1Gi' if sre_on_cluster else '2Gi') }}"
       providers: "{{ ['sre-llm', 'sre-ops'] + (['sre-toolsets'] if with_toolsets else []) }}"
       env:
         HOLMES_CONFIGPATH_DIR: /tmp/.holmes
@@ -79,8 +105,15 @@
         OPENAI_API_BASE: "{{ sre_model_env.OPENAI_API_BASE }}"
         ENABLE_CHAT_API_TOOL_APPROVAL: "true"     # upstream tool approval: a write pauses until the bridge answers
         SRE_MODEL: "{{ sre_model_env.SRE_MODEL | default('') }}"
-      secret_env: {HOLMES_API_KEY: "{{ sre_sec.holmes_api_key }}",
-                   HOLMES_APPROVAL_SIGNING_KEY: "{{ sre_sec.holmes_approval_key }}"}   # approvals survive a restart
+        SRE_KUBE_SERVER: "{{ kube.server | default('') }}"          # the start script writes a kubeconfig (holmes.kubeconfig)
+        SRE_KUBE_TOKEN_ENV: "{{ kube.token_env | default('') }}"
+        SRE_ALERTMANAGER_TOKEN_ENV: "{{ sre_p.integrations.alertmanager.token_env | default('') }}"
+        OTEL_EXPORTER_OTLP_ENDPOINT: "{{ otel.endpoint | default('') }}"     # unset = upstream's tracing stays off
+        OTEL_EXPORTER_OTLP_PROTOCOL: "{{ otel.protocol | default('grpc') }}"
+        OTEL_SERVICE_NAME: "{{ otel.service_name | default('holmesgpt') }}"
+      secret_env: >-
+        {{ {'HOLMES_API_KEY': sre_sec.holmes_api_key, 'HOLMES_APPROVAL_SIGNING_KEY': sre_sec.holmes_approval_key}
+           | combine(sre_holmes_secret_env | default({})) }}
       services: [{port: 5050, name: api}]
   no_log: true
 
@@ -106,21 +139,21 @@
       else
         "{{ sre_osh_os }}" profile import -f "{{ item.dest }}";
       fi;
-      mkdir -p "{{ sre_osh_dir }}/state/ws-sre/profiles";
-      printf '%s' '{{ item.checksum }}' > "{{ sre_osh_dir }}/state/ws-sre/profiles/{{ item.item }}.applied"
+      mkdir -p "{{ sre_osh_dir }}/state/ws-{{ sre_osh_workspace }}/profiles";
+      printf '%s' '{{ item.checksum }}' > "{{ sre_osh_dir }}/state/ws-{{ sre_osh_workspace }}/profiles/{{ item.item }}.applied"
   environment: "{{ sre_osh_ws }}"
   loop: "{{ sre_osh_profile_files.results }}"
   loop_control: {label: "{{ item.item }}"}
   when: >-
     not ansible_check_mode and item.checksum is defined
-    and item.checksum != lookup('ansible.builtin.file', sre_osh_dir ~ '/state/ws-sre/profiles/' ~ item.item ~ '.applied', errors='ignore') | default('', true)
+    and item.checksum != lookup('ansible.builtin.file', sre_osh_dir ~ '/state/ws-{{ sre_osh_workspace }}/profiles/' ~ item.item ~ '.applied', errors='ignore') | default('', true)
 
 - name: The data sources' credential profile (rendered by the core from the pack)
   ansible.builtin.shell:
     cmd: >-
       set -eu;
       f="{{ sre_config_dir }}/openshell/profile-toolsets.yaml"; sum="$(shasum -a 256 "$f" | cut -d' ' -f1)";
-      [ "$sum" = "$(cat "{{ sre_osh_dir }}/state/ws-sre/profiles/sre-toolsets.applied" 2>/dev/null || true)" ] && exit 0;
+      [ "$sum" = "$(cat "{{ sre_osh_dir }}/state/ws-{{ sre_osh_workspace }}/profiles/sre-toolsets.applied" 2>/dev/null || true)" ] && exit 0;
       if "{{ sre_osh_os }}" profile describe sre-toolsets >/dev/null 2>&1; then
         rv="$("{{ sre_osh_os }}" profile export sre-toolsets | awk '/^resource_version:/ {print $2; exit}')"; [ -n "$rv" ];
         tdir="$(mktemp -d)"; trap 'rm -rf "$tdir"' EXIT;
@@ -129,7 +162,7 @@
       else
         "{{ sre_osh_os }}" profile import -f "$f";
       fi;
-      mkdir -p "{{ sre_osh_dir }}/state/ws-sre/profiles"; printf '%s' "$sum" > "{{ sre_osh_dir }}/state/ws-sre/profiles/sre-toolsets.applied"; echo APPLIED
+      mkdir -p "{{ sre_osh_dir }}/state/ws-{{ sre_osh_workspace }}/profiles"; printf '%s' "$sum" > "{{ sre_osh_dir }}/state/ws-{{ sre_osh_workspace }}/profiles/sre-toolsets.applied"; echo APPLIED
   environment: "{{ sre_osh_ws }}"
   register: sre_osh_toolsets_apply
   changed_when: "'APPLIED' in sre_osh_toolsets_apply.stdout"
@@ -148,7 +181,7 @@
   vars:
     existing: "{{ (sre_osh_providers_raw.stdout | from_json).providers | default([]) | map(attribute='name') | list }}"
     cred_hash: "{{ (item.creds | to_json) | hash('sha256') }}"
-    hash_file: "{{ sre_osh_dir }}/state/ws-sre/providers-{{ item.name }}.sha256"
+    hash_file: "{{ sre_osh_dir }}/state/ws-{{ sre_osh_workspace }}/providers-{{ item.name }}.sha256"
     old_hash: "{{ lookup('ansible.builtin.file', hash_file, errors='ignore') | default('', true) }}"
   ansible.builtin.shell:
     cmd: |
@@ -185,7 +218,7 @@
   ansible.builtin.shell:
     cmd: >-
       set -eu; cd "{{ sre_config_dir }}";
-      find holmes skills -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1
+      find holmes skills $( [ -d trust ] && echo trust ) -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1
   register: sre_osh_config_sum
   changed_when: false
   check_mode: false
@@ -198,6 +231,14 @@
   changed_when: false
   check_mode: false
 
+- name: What this OpenShell CLI supports (an older gateway's CLI has no --annotation and no --env-from)
+  ansible.builtin.command:
+    argv: ["{{ sre_osh_os }}", sandbox, create, --help]
+  environment: "{{ sre_osh_ws }}"
+  register: sre_osh_create_help
+  changed_when: false
+  check_mode: false
+
 - name: Converge the HolmesGPT sandbox
   vars:
     s: "{{ sre_holmes_sandbox }}"
@@ -205,19 +246,25 @@
     spec_hash: >-
       {{ ([s.image, lookup('ansible.builtin.file', s.policy), lookup('ansible.builtin.file', s.start), s.cpu, s.memory,
            s.providers, s.env, s.secret_env | to_json | hash('sha256'), s.services, sre_osh_config_sum.stdout] | to_json) | hash('sha256') }}
-    have_hash: "{{ ((current | first | default({})).annotations | default({}))['sre-core/spec-sha256'] | default('') }}"
+    has_annotation: "{{ '--annotation' in sre_osh_create_help.stdout }}"
+    has_env_from: "{{ '--env-from' in sre_osh_create_help.stdout }}"
+    sandbox: "{{ current | first | default({}) }}"
+    # the spec hash: an annotation where the CLI has one, else a label (63 characters at most)
+    have_hash: "{{ (sandbox.annotations | default({}))['sre-core/spec-sha256'] | default((sandbox.labels | default({}))['sre-core-spec'] | default('')) }}"
+    want_hash: "{{ spec_hash if has_annotation | bool else spec_hash[:40] }}"
   ansible.builtin.shell:
     cmd: |
       set -eu
-      [ '{{ have_hash }}' = '{{ spec_hash }}' ] && exit 0
+      [ '{{ have_hash }}' = '{{ want_hash }}' ] && exit 0
       {% if current %}"{{ sre_osh_os }}" sandbox delete '{{ s.name }}'{% endif %}
 
       "{{ sre_osh_os }}" sandbox create --name '{{ s.name }}' --detach --restart-policy always \
-        --label 'app={{ sre_p.install.pod }}' --label 'role={{ s.name }}' --annotation 'sre-core/spec-sha256={{ spec_hash }}' \
+        --label 'app={{ sre_p.install.pod | default(sre_p.install.secret_prefix) }}' --label 'role={{ s.name }}' \
+        {% if has_annotation | bool %}--annotation 'sre-core/spec-sha256={{ spec_hash }}'{% else %}--label 'sre-core-spec={{ want_hash }}'{% endif %} \
         --cpu '{{ s.cpu }}' --memory '{{ s.memory }}' --from '{{ s.image }}' --policy '{{ s.policy }}' \
         {% for p in s.providers %}--provider {{ p }} {% endfor %}\
-        --no-credential-warnings {% for k in s.secret_env %}--env-from {{ k }} {% endfor %}\
-        {% for k, v in s.env.items() %}--env {{ (k ~ '=' ~ v) | quote }} {% endfor %}\
+        --no-credential-warnings {% for k in s.secret_env %}{% if has_env_from | bool %}--env-from {{ k }}{% else %}--env "{{ k }}=${{ k }}"{% endif %} {% endfor %}\
+        {% for k, v in s.env.items() if v | string | length > 0 %}--env {{ (k ~ '=' ~ v) | quote }} {% endfor %}\
         -- sh -c {{ lookup('ansible.builtin.file', s.start) | quote }} {{ s.name }}
       {% for svc in s.services %}"{{ sre_osh_os }}" service expose '{{ s.name }}' {{ svc.port }} {{ svc.name }} --authorization-mode bearer-passthrough
       {% endfor %}
@@ -229,7 +276,7 @@
 
 - name: The HolmesGPT sandbox is Ready
   ansible.builtin.command:
-    argv: ["{{ sre_osh_os }}", sandbox, get, holmesgpt]
+    argv: ["{{ sre_osh_os }}", sandbox, get, "{{ sre_holmes_name }}"]
   environment: "{{ sre_osh_ws }}"
   register: sre_osh_sandbox_ready
   until: sre_osh_sandbox_ready.rc == 0 and sre_osh_sandbox_ready.stdout is search('Phase:\s+Ready')
@@ -240,7 +287,7 @@
 
 - name: Is the config in the sandbox (it persists on the sandbox's volume; a replaced sandbox has none)?
   ansible.builtin.command:
-    argv: ["{{ sre_osh_os }}", sandbox, exec, holmesgpt, --, test, -f, /sandbox/sre-agent/.uploaded]
+    argv: ["{{ sre_osh_os }}", sandbox, exec, "{{ sre_holmes_name }}", --, test, -f, /sandbox/sre-agent/.uploaded]
   environment: "{{ sre_osh_ws }}"
   register: sre_osh_marker
   changed_when: false
@@ -252,14 +299,26 @@
     cmd: |
       set -eu
       # a directory lands inside the destination: holmes/ -> /sandbox/sre-agent/holmes, skills/ -> /sandbox/sre-agent/skills
-      "{{ sre_osh_os }}" sandbox upload holmesgpt "{{ sre_config_dir }}/holmes" /sandbox/sre-agent/ --no-git-ignore
-      "{{ sre_osh_os }}" sandbox upload holmesgpt "{{ sre_config_dir }}/skills" /sandbox/sre-agent/ --no-git-ignore
+      "{{ sre_osh_os }}" sandbox upload "{{ sre_holmes_name }}" "{{ sre_config_dir }}/holmes" /sandbox/sre-agent/ --no-git-ignore
+      "{{ sre_osh_os }}" sandbox upload "{{ sre_holmes_name }}" "{{ sre_config_dir }}/skills" /sandbox/sre-agent/ --no-git-ignore
+      if [ -d "{{ sre_config_dir }}/trust" ]; then "{{ sre_osh_os }}" sandbox upload "{{ sre_holmes_name }}" "{{ sre_config_dir }}/trust" /sandbox/sre-agent/ --no-git-ignore; fi
       m="$(mktemp -d)"; trap 'rm -rf "$m"' EXIT; : > "$m/.uploaded"
-      "{{ sre_osh_os }}" sandbox upload holmesgpt "$m/.uploaded" /sandbox/sre-agent/.uploaded --no-git-ignore
+      "{{ sre_osh_os }}" sandbox upload "{{ sre_holmes_name }}" "$m/.uploaded" /sandbox/sre-agent/.uploaded --no-git-ignore
   environment: "{{ sre_osh_ws }}"
   register: sre_osh_upload
   changed_when: true
   when: not ansible_check_mode and (sre_osh_sandbox_run.changed or (sre_osh_marker.rc | default(0)) != 0)
+
+- name: HolmesGPT answers inside its sandbox (openshift; the bridge reaches it through the gateway Service)
+  ansible.builtin.command:
+    argv: ["{{ sre_osh_os }}", sandbox, exec, "{{ sre_holmes_name }}", --, curl, -sf, --max-time, "5", "http://127.0.0.1:5050/healthz"]
+  environment: "{{ sre_osh_ws }}"
+  register: sre_osh_holmes_inside
+  until: sre_osh_holmes_inside.rc == 0
+  retries: 60
+  delay: 5
+  changed_when: false
+  when: not ansible_check_mode and sre_on_cluster | bool
 
 - name: HolmesGPT answers through the gateway (the bridge's path)
   ansible.builtin.command:
@@ -270,7 +329,7 @@
   retries: 36
   delay: 5
   changed_when: false
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not sre_on_cluster | bool
 
 # ── the bridge's trust for HolmesGPT behind the gateway (TLS with the gateway's own CA) ──
 - name: Public roots of the agent image (the bridge still talks to the chat server and GitHub over TLS)
@@ -279,8 +338,9 @@
   register: sre_osh_public_roots
   changed_when: false
   check_mode: false
+  when: not sre_on_cluster | bool
 
 - name: The bridge's CA bundle (the image's public roots plus the gateway CA)
   ansible.builtin.set_fact:
     sre_osh_ca_bundle: "{{ sre_osh_public_roots.stdout ~ '\n' ~ lookup('ansible.builtin.file', sre_osh_ca) ~ '\n' }}"
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not sre_on_cluster | bool

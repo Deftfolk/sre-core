@@ -181,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--bind must be 127.0.0.1 or 0.0.0.0")
     if args.port is not None and args.fixtures is None:
         ap.error("--port is only for --fixtures (the live observer listens on the pack's port)")
-    config.configure(packs.load(args.pack), token_file=args.token_file, fixtures=args.fixtures,
+    config.configure(packs.load(args.pack, files=False), token_file=args.token_file, fixtures=args.fixtures,
                      expected_jobs=tuple(j for j in args.expected_jobs.split(",") if j), pack_dir=args.pack.parent)
     if args.port is not None:
         config.PORT = args.port

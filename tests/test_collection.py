@@ -92,20 +92,20 @@ def test_the_observer_is_the_only_launchd_job_and_runs_from_the_core():
     assert "token" not in json.dumps(obs).lower().replace("--token-file", "").replace("observer_token", "")
     templates = {f.name for f in (COLL / "roles" / "install" / "templates").iterdir()}
     assert "actuator.plist.j2" not in templates and "flow-worker.plist.j2" not in templates
-    tasks = (COLL / "roles" / "install" / "tasks" / "main.yml").read_text()
+    tasks = (COLL / "roles" / "install" / "tasks" / "podman.yml").read_text()
     assert "for job in sre-actuator sre-flow-worker" in tasks                # an upgrade removes the 2.x jobs
 
 
 def test_holmesgpt_runs_with_upstream_tool_approval_and_a_stable_signing_key():
     tasks = (COLL / "roles" / "install" / "tasks" / "openshell_sandbox.yml").read_text()
     assert 'ENABLE_CHAT_API_TOOL_APPROVAL: "true"' in tasks
-    assert 'HOLMES_APPROVAL_SIGNING_KEY: "{{ sre_sec.holmes_approval_key }}"' in tasks      # secret_env, not argv
-    assert "holmes_approval_key" in (COLL / "roles" / "install" / "tasks" / "main.yml").read_text()
+    assert "'HOLMES_APPROVAL_SIGNING_KEY': sre_sec.holmes_approval_key" in tasks             # secret_env, not argv
+    assert "holmes_approval_key" in (COLL / "roles" / "install" / "tasks" / "common.yml").read_text()
 
 
 @pytest.mark.skipif(not shutil.which("ansible-playbook"), reason="ansible not installed")
 def test_the_playbooks_pass_ansible_syntax_check():
-    for pb in ("install", "down", "test"):
+    for pb in ("install", "down", "test", "install_openshift", "down_openshift", "test_openshift"):
         import os
         out = subprocess.run([shutil.which("ansible-playbook"), "--syntax-check", str(COLL / "playbooks" / f"{pb}.yml")],
                              env={**os.environ, "ANSIBLE_COLLECTIONS_PATH": str(ROOT), "ANSIBLE_LOCALHOST_WARNING": "False"},
@@ -170,8 +170,8 @@ def test_the_openshell_chart_uses_exactly_the_pinned_images_with_telemetry_off()
 def test_the_sandbox_gets_its_config_by_upload_in_the_sre_workspace():
     tasks = (COLL / "roles" / "install" / "tasks" / "openshell_sandbox.yml").read_text()
     assert "driver-config-json" not in tasks and "persistent_volume_claim" not in tasks          # no host mounts
-    assert "sandbox upload holmesgpt" in tasks and "/sandbox/sre-agent/.uploaded" in tasks
-    assert tasks.count('environment: "{{ sre_osh_ws }}"') >= 5 and "workspace create --name sre" in tasks
+    assert 'sandbox upload "{{ sre_holmes_name }}"' in tasks and "/sandbox/sre-agent/.uploaded" in tasks
+    assert tasks.count('environment: "{{ sre_osh_ws }}"') >= 5 and "workspace create --name {{ sre_osh_workspace }}" in tasks
     script = (ROOT / "templates" / "openshell" / "holmes-start.sh").read_text()
     assert script.index('until [ -f "$C/.uploaded" ]') < script.index("exec python -u server.py")
 
@@ -180,6 +180,9 @@ def _profile(name, base="https://llm.example.com:8443/v1/", am_auth=False):
     from urllib.parse import urlsplit
     p = _filters()["sre_pack"](str(V2))
     p["integrations"]["alertmanager"]["auth"] = am_auth
+    if name == "ops":                                   # rendered by the core from the pack (render.ops_profile)
+        from sre_core import render
+        return yaml.safe_load(render.ops_profile(p))
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(COLL / "roles" / "install" / "templates")),
                              undefined=jinja2.StrictUndefined)
     import re as _re
@@ -243,3 +246,18 @@ def test_alertmanager_auth_is_a_placed_credential_in_the_ops_profile():
     assert len(_profile("ops")["credentials"]) == 1
     script = (ROOT / "templates" / "openshell" / "holmes-start.sh").read_text()
     assert 'printf \'Authorization: Basic %s\' "$ALERTMANAGER_BASIC"' in script
+
+
+def test_the_start_script_keeps_one_newline_between_joined_ca_files(tmp_path):
+    # live (2026-12-27): a CA file without a trailing newline ran into the next certificate, and HolmesGPT's Python
+    # refused the whole bundle (ssl.SSLError PEM lib), so the server crashed at start
+    script = (ROOT / "templates" / "openshell" / "holmes-start.sh").read_text()
+    block = script[script.index('for f in "${SSL_CERT_FILE'):script.index('done > "$B"') + len('done > "$B"')]
+    (tmp_path / "trust").mkdir()
+    (tmp_path / "sys.pem").write_text("-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----")
+    (tmp_path / "trust" / "c.pem").write_text("-----BEGIN CERTIFICATE-----\nB\n-----END CERTIFICATE-----")
+    out = subprocess.run(["sh", "-c", f'C="{tmp_path}"; B="{tmp_path}/b.pem"; SSL_CERT_FILE="{tmp_path}/sys.pem"\n{block}'],
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    text = (tmp_path / "b.pem").read_text()
+    assert "-----END CERTIFICATE----------BEGIN" not in text and text.count("-----BEGIN CERTIFICATE-----") == 2

@@ -54,7 +54,7 @@ from . import config as cfg
 CONV_BACKOFF = (1.0, 30.0)             # reconnect: first and maximum delay (doubling)
 CONV_IDLE_SECONDS = 70                 # no frame for this long → ping; twice in a row → reconnect
 CONV_TYPING_SECONDS = 4
-CONV_QUEUE = 3                         # turns waiting per thread
+CONV_QUEUE = cfg.CONV_QUEUE             # turns waiting per thread (pack settings)
 CONV_REFUSE_SECONDS = 3600             # one refusal per non-allowlisted user per hour
 CONV_PROP = f"{cfg.PROP_PREFIX}_holmes"          # props marker on the bridge's posts: answer|notice|incident|health
 CONV_RECORD_PROP = f"{cfg.PROP_PREFIX}_record"   # incident/health post → its investigation record

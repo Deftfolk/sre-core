@@ -119,7 +119,7 @@ class Chat:
 
     def deliver(self, text: str, response_url: str, channel_id: str) -> str:
         """response_url (path checked, origin rewritten to MATTERMOST_URL: the site URL is the
-        founder's loopback, unreachable from the pod) → bot API → webhook. Returns the route used."""
+        chat server's public address, which the pod may not reach) → bot API → webhook. Returns the route used."""
         path = urllib.parse.urlsplit(response_url).path
         if cfg.MM_URL and RESPONSE_PATH.match(path):
             try:

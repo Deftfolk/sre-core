@@ -1,0 +1,59 @@
+# deftfolk.sre_core.test on install.target openshift (read-only): the workloads run, the observer and the bridge
+# answer, HolmesGPT answers in its sandbox and the bridge reaches it through the gateway with its key.
+- name: OpenShift names
+  ansible.builtin.set_fact:
+    sre_n: "{{ sre_pack_file | deftfolk.sre_core.sre_openshift_names }}"
+    sre_rem: "{{ sre_pack_file | deftfolk.sre_core.sre_remediation }}"
+  environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
+
+- name: The bridge and the observer are available
+  ansible.builtin.command:
+    argv: [oc, get, deployment, -n, "{{ sre_n.namespace }}", "{{ item }}", -o, "jsonpath={.status.availableReplicas}"]
+  loop: ["{{ sre_n.observer }}", "{{ sre_n.bridge }}"]
+  register: sre_avail
+  changed_when: false
+  failed_when: sre_avail.stdout | trim != '1'
+
+- name: The observer answers /healthz
+  ansible.builtin.command:
+    argv: [oc, exec, -n, "{{ sre_n.namespace }}", "deployment/{{ sre_n.observer }}", --, python, -c,
+           "import urllib.request as u; print(u.urlopen('http://127.0.0.1:{{ sre_p.integrations.observer.port }}/healthz', timeout=10).read().decode().strip())"]
+  register: sre_obs
+  changed_when: false
+  failed_when: sre_obs.stdout | trim != 'ok'
+
+- name: The bridge serves its metrics
+  ansible.builtin.command:
+    argv: [oc, exec, -n, "{{ sre_n.namespace }}", "deployment/{{ sre_n.bridge }}", --, python, -c,
+           "import urllib.request as u; print(u.urlopen('http://127.0.0.1:9110/metrics', timeout=10).read().decode())"]
+  register: sre_metrics
+  changed_when: false
+  failed_when: (sre_p.namespace.metric_prefix ~ '_bridge_last_tick_timestamp_seconds') not in sre_metrics.stdout
+
+- name: The bridge reaches HolmesGPT the way it investigates (through the gateway Service, with its key)
+  ansible.builtin.command:
+    argv:
+      - oc
+      - exec
+      - -n
+      - "{{ sre_n.namespace }}"
+      - "deployment/{{ sre_n.bridge }}"
+      - --
+      - python
+      - -c
+      - |
+        import os, urllib.request as u
+        r = u.Request(os.environ["HOLMES_URL"] + "/api/model", headers={"X-API-Key": os.environ["HOLMES_API_KEY"]})
+        print(u.urlopen(r, timeout=20).status)
+  register: sre_bridge_holmes
+  changed_when: false
+  failed_when: sre_bridge_holmes.stdout | trim != '200'
+
+- name: Upstream's remediation server is available (integrations.remediation)
+  ansible.builtin.command:
+    argv: [oc, get, deployment, -n, "{{ sre_rem.namespace }}", "{{ sre_rem.release }}-k8s-remediation-mcp-server",
+           -o, "jsonpath={.status.availableReplicas}"]
+  register: sre_rem_avail
+  changed_when: false
+  failed_when: sre_rem_avail.stdout | trim != '1'
+  when: sre_rem is mapping

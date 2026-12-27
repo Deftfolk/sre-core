@@ -45,7 +45,7 @@ def _pack_file() -> str:
 
 
 _PACK_PATH = _pack_file()
-PACK = sre_pack.load(_PACK_PATH)        # no pack: PackError "no pack file" (the bridge never starts without one)
+PACK = sre_pack.load(_PACK_PATH, files=False)        # no pack: PackError "no pack file" (the bridge never starts without one)
 PACK_FILE = Path(_PACK_PATH)
 _V2 = PACK["schema"] == sre_pack.SCHEMA_V2
 _IT = PACK["integrations"] if _V2 else {}
@@ -56,11 +56,11 @@ REPO = os.environ.get("SRE_INCIDENT_REPO", PACK["github"]["incident_repo"])
 ALERTMANAGER = os.environ.get("ALERTMANAGER_URL", _IT["alertmanager"]["url"] if _V2 else "")
 HOLMES_URL = os.environ.get("HOLMES_URL", "http://127.0.0.1:5050")
 HOLMES_MODEL = os.environ.get("HOLMES_MODEL", "")       # override; else config.yaml `model:` (make eval)
-HOLMES_TIMEOUT = int(os.environ.get("HOLMES_TIMEOUT_SECONDS", "900"))
+HOLMES_TIMEOUT = int(sre_pack.setting(PACK, "holmes_timeout_seconds"))
 # Startup race: the bridge container can start before HolmesGPT answers. Before the first run, wait
 # up to this long for /healthz (the critical relay keeps running meanwhile); not ready = the runs
 # wait for the next tick, no attempt is used up.
-HOLMES_READY_WAIT = int(os.environ.get("HOLMES_READY_WAIT_SECONDS", "60"))
+HOLMES_READY_WAIT = int(sre_pack.setting(PACK, "holmes_ready_wait_seconds"))
 DATA_DIR = Path(os.environ.get("OPS_DATA_DIR", "/var/lib/ops-agent"))        # the agent's data volume
 HOLMES_CONFIG = Path(os.environ.get("HOLMES_CONFIG_FILE", str(CONFIG_DIR / "holmes" / "config.yaml")))
 GITHUB_SECRET_DIR = Path(os.environ.get("GITHUB_SECRET_DIR", "/run/secrets/github"))
@@ -111,29 +111,27 @@ HISTORY_DIR = "history"
 CHAT_STATE = "chatops.json"            # next to state.json; its own lock (the slash thread writes it)
 
 # ── budgets and loop tunables ─────────────────────────────────────────────────────
-# Budgets (2026-12-20, founder: the shared 10/day cap blocked chat). Separate, so chat can never
-# starve incident investigations. Loop guards, not rationing: one run at a time, the hourly chat
-# limit and the kill switch stay.
+# Budgets: incident and chat runs are counted separately, so chat can never starve incident investigations.
+# Operating values come from the pack's settings (sre_core.pack.SETTINGS), each overridable by its environment variable.
 _BUDGETS = PACK["budgets"] if _V2 else {"daily_cap": 50, "chat_daily_cap": 200}
 DAILY_CAP = int(os.environ.get("SRE_DAILY_CAP", _BUDGETS["daily_cap"]))                 # incident + health runs / day
 CHAT_DAILY_CAP = int(os.environ.get("SRE_CHAT_DAILY_CAP", _BUDGETS["chat_daily_cap"]))  # chat runs / day
-LOOP_SECONDS = int(os.environ.get("OPS_LOOP_SECONDS", "120"))
-MAX_RUNS_PER_TICK = int(os.environ.get("OPS_MAX_RUNS_PER_TICK", "2"))         # HolmesGPT runs per tick
-MAX_GITHUB_STEPS_PER_TICK = 30                     # still-firing / resolve / reopen steps per tick
-INVESTIGATION_ATTEMPTS = 3                         # a failed run is retried, then left to a human
-RETRY_MINUTES = 10                                 # × attempt number
-REINVESTIGATE_COOLDOWN_HOURS = float(os.environ.get("SRE_REINVESTIGATE_COOLDOWN_HOURS", "6"))
-HEALTH_ATTEMPTS = 2                                # runs per health slot (one retry after a failure)
+LOOP_SECONDS = int(sre_pack.setting(PACK, "loop_seconds"))
+MAX_RUNS_PER_TICK = int(sre_pack.setting(PACK, "max_runs_per_tick"))          # HolmesGPT runs per tick
+MAX_GITHUB_STEPS_PER_TICK = int(sre_pack.setting(PACK, "github_steps_per_tick"))   # still-firing / resolve / reopen
+INVESTIGATION_ATTEMPTS = int(sre_pack.setting(PACK, "investigation_attempts"))   # then left to a human
+RETRY_MINUTES = int(sre_pack.setting(PACK, "retry_minutes"))                     # × attempt number
+REINVESTIGATE_COOLDOWN_HOURS = float(sre_pack.setting(PACK, "reinvestigate_cooldown_hours"))
+HEALTH_ATTEMPTS = int(sre_pack.setting(PACK, "health_attempts"))                 # runs per health slot
 TIMEZONE = PACK["schedule"]["timezone"]                                       # the product's clock (pack)
 HEALTH_SLOTS = {k: tuple(v) for k, v in PACK["schedule"]["health_slots"].items()}   # TIMEZONE, weekdays
-ALERT_KEEP_DAYS = 30                               # resolved alerts kept in state.json (= records)
-RECORD_KEEP_DAYS = 30                              # investigation / conversation records
+ALERT_KEEP_DAYS = int(sre_pack.setting(PACK, "alert_keep_days"))                 # resolved alerts in state.json
+RECORD_KEEP_DAYS = int(sre_pack.setting(PACK, "record_keep_days"))               # investigation / conversation records
 MAX_COMMENT = 60_000                               # GitHub comment size cap (characters)
 SEVERITIES = set(PACK["routing"]["severities"])    # incident severities this bridge investigates
 # Alert `team` label: who investigates. Teams another agent owns (pack routing.delegated_teams) are never taken
 # here; every other team is investigated by this bridge (the owner comes from the owners map).
-HERMES_TEAMS = frozenset(PACK["routing"]["delegated_teams"])     # teams another agent owns (pack)
-DELEGATED_TEAMS = HERMES_TEAMS
+DELEGATED_TEAMS = frozenset(PACK["routing"]["delegated_teams"])  # teams another agent owns (pack)
 METRIC_PREFIX = PACK["namespace"].get("metric_prefix", "sre")     # <prefix>_bridge_* metrics, <prefix>_holmes post props
 PROP_PREFIX = METRIC_PREFIX
 AGENT_LABEL = (PACK["chat"].get("agent_label") if _V2 else None) or f"{PACK['id']} SRE agent"
@@ -147,7 +145,7 @@ PAGING_ACK_PROP = PACK["paging"]["ack_prop"]       # Mattermost post prop of a c
 HTTP_HANDLER_TIMEOUT = 10                          # seconds a client may take per request (slowloris)
 
 # ── paging: the product's paging mode ─────
-# mac-only: the founder reads Mattermost on the Mac only (no phone push, no dead-man switch); the
+# mac-only: people read chat on one machine only (no phone push, no dead-man switch); the
 #           risk is shown in the daily digest and OffHostPagingNotConfigured stays quiet.
 # off-host: ntfy + the dead-man ping are required; OffHostPagingNotConfigured fires while missing.
 # Unset or unknown = off-host (the strict reading: a missing decision is not a decision).
@@ -179,7 +177,7 @@ SLASH_PORT = int(os.environ.get("CHATOPS_SLASH_PORT", _IT["bridge"]["slash_port"
 SLASH_PER_HOUR = int(os.environ.get("CHATOPS_SLASH_PER_HOUR", "30"))
 
 # Conversations: DM @sre, or @sre in CONV_CHANNELS. Channels where every message from an allowed
-# person is a question (no @sre needed; 2026-12-20, founder): CONV_FREE. One agent per such
+# person is a question (no @sre needed): CONV_FREE. One agent per such
 # channel, bots always ignored, so two agents never answer one message.
 CONVERSATIONS = _flag("CHATOPS_CONVERSATIONS")
 CONV_FREE = frozenset(csv(os.environ.get("CHATOPS_FREE_CHANNELS") or ""))
@@ -202,3 +200,9 @@ def killed() -> str:
     """The kill switch file, when present: the agent is off and no write is approved."""
     f = CONFIG_DIR / "disabled"
     return str(f) if f.exists() else ""
+
+WRITE_ROUNDS = int(sre_pack.setting(PACK, "max_write_rounds"))                    # paused turns per investigation
+CONV_MAX_TURNS = int(sre_pack.setting(PACK, "conversation_max_turns"))            # earlier exchanges sent as history
+CONV_TURN_CHARS = int(sre_pack.setting(PACK, "conversation_turn_chars"))          # per history message
+CONV_SEED_CHARS = int(sre_pack.setting(PACK, "conversation_seed_chars"))          # the seeded investigation
+CONV_QUEUE = int(sre_pack.setting(PACK, "conversation_queue"))                    # turns waiting per thread

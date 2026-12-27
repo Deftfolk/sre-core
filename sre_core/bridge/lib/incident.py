@@ -17,13 +17,13 @@ from . import config as cfg
 
 
 def bridge_alerts(alerts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Present alerts this bridge investigates: severity warning|critical, not Watchdog, any team
-    except Hermes' (`domain`, cfg.HERMES_TEAMS) — infra alerts and app-owned ones (trading alerts are
-    team=<app repo>). Active, and also suppressed (silenced or inhibited): still firing, only muted."""
+    """Present alerts this bridge investigates: a severity the pack routes, not a never-investigate alert, any team
+    except those another agent owns (routing.delegated_teams). Active, and also suppressed (silenced or
+    inhibited): still firing, only muted."""
     out = []
     for a in alerts:
         labels = a.get("labels") or {}
-        if (labels.get("severity") in cfg.SEVERITIES and team_of(labels) not in cfg.HERMES_TEAMS
+        if (labels.get("severity") in cfg.SEVERITIES and team_of(labels) not in cfg.DELEGATED_TEAMS
                 and labels.get("alertname") not in cfg.NEVER and a.get("fingerprint")):
             out.append(a)
     return out

@@ -1,0 +1,115 @@
+# deftfolk.sre_core.install for a Podman host (install.target podman, the default).
+# ── host jobs ──
+- name: Host job names
+  ansible.builtin.set_fact:
+    sre_jobs:
+      observer: ops-observer
+
+- name: The observer's launchd job (no secrets in the plist)
+  ansible.builtin.template:
+    src: "{{ item }}.plist.j2"
+    dest: "{{ sre_launch_dir }}/{{ sre_p.namespace.label_prefix }}{{ sre_jobs[item] }}.plist"
+    mode: "0644"
+  loop: [observer]
+  register: sre_plists
+
+- name: The 2.x actuator and flow worker jobs are stopped and removed (remediation is HolmesGPT's own since 3.0)
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      for job in sre-actuator sre-flow-worker; do
+        label="{{ sre_p.namespace.label_prefix }}$job"; plist="{{ sre_launch_dir }}/$label.plist"
+        [ -e "$plist" ] || launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || continue
+        launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+        rm -f "$plist"; echo "REMOVED $job"
+      done
+  register: sre_old_job
+  changed_when: "'REMOVED' in sre_old_job.stdout"
+  when: not ansible_check_mode
+
+- name: (Re)load a host job whose plist changed or that is not loaded
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      label="{{ sre_p.namespace.label_prefix }}{{ sre_jobs[item.item] }}"
+      job="gui/$(id -u)/$label"
+      if [ "{{ item.changed }}" = True ]; then
+        launchctl bootout "$job" >/dev/null 2>&1 || true
+        launchctl bootstrap "gui/$(id -u)" "{{ item.dest }}"; echo RELOADED
+      elif ! launchctl print "$job" >/dev/null 2>&1; then
+        launchctl bootstrap "gui/$(id -u)" "{{ item.dest }}"; echo LOADED
+      fi
+  loop: "{{ sre_plists.results }}"
+  loop_control: {label: "{{ item.item }}"}
+  register: sre_loads
+  changed_when: sre_loads.stdout | length > 0
+  when: not ansible_check_mode
+
+# ── the pod: its own network and volume ──
+- name: The product's SRE network (isolated bridge network)
+  ansible.builtin.shell:
+    cmd: podman network exists {{ sre_p.install.pod }} || { podman network create {{ sre_p.install.pod }} >/dev/null && echo CREATED; }
+  register: sre_network
+  changed_when: "'CREATED' in sre_network.stdout"
+  when: not ansible_check_mode
+
+- name: Data volume (created once, never removed)
+  ansible.builtin.shell:
+    cmd: podman volume exists {{ sre_p.install.volume }} || { podman volume create {{ sre_p.install.volume }} >/dev/null && echo CREATED; }
+  register: sre_volume
+  changed_when: "'CREATED' in sre_volume.stdout"
+  when: not ansible_check_mode
+
+- name: The product's OpenShell gateway, provisioned by the core (integrations.openshell.mode bundled)
+  ansible.builtin.include_tasks: openshell.yml
+  when: sre_p.integrations.openshell.mode == 'bundled'
+
+- name: HolmesGPT in the product's OpenShell sandbox (mandatory)
+  ansible.builtin.include_tasks: openshell_sandbox.yml
+
+- name: Pod secrets (in memory only)
+  ansible.builtin.set_fact:
+    sre_secrets_yaml: "{{ lookup('ansible.builtin.template', 'secrets.yaml.j2') }}"
+  no_log: true
+
+- name: Spec hash (pod spec, secret values, rendered config, the pack)
+  ansible.builtin.set_fact:
+    sre_spec_sha: >-
+      {{ (lookup('ansible.builtin.template', 'pod.yaml.j2', template_vars={'sre_spec_sha': ''}) ~ sre_secrets_yaml
+          ~ (sre_files | to_json(sort_keys=true)) ~ (sre_pack_file | deftfolk.sre_core.sre_gate_sha)) | hash('sha256') }}
+  environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
+  no_log: true
+
+- name: The running pod
+  ansible.builtin.command:
+    argv: [podman, pod, inspect, "{{ sre_p.install.pod }}", --format, "{{ '{{json .Labels}}' }} {{ '{{.State}}' }}"]
+  register: sre_pod_inspect
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: What the pod needs
+  vars:
+    parts: "{{ sre_pod_inspect.stdout.rsplit(' ', 1) if sre_pod_inspect.rc == 0 else ['{}', 'absent'] }}"
+  ansible.builtin.set_fact:
+    sre_pod_state: "{{ parts[1] }}"
+    sre_pod_recreate: "{{ ((parts[0] | from_json) or {}).get('sre-core/spec-sha256', '') != sre_spec_sha }}"
+
+- name: (Re)create the pod (its spec changed)
+  ansible.builtin.command:
+    argv: [podman, kube, play, --replace, --network, "{{ sre_p.install.pod }}", "-"]
+    stdin: "{{ sre_secrets_yaml }}\n---\n{{ lookup('ansible.builtin.template', 'pod.yaml.j2') }}"
+  when: sre_pod_recreate | bool
+  no_log: true
+
+- name: Start the pod (same spec, stopped by down)
+  ansible.builtin.command:
+    argv: [podman, pod, start, "{{ sre_p.install.pod }}"]
+  when: not (sre_pod_recreate | bool) and sre_pod_state != 'Running'
+
+- name: History (a recreate; EVAL-SKIPPED when the gate was overridden for it)
+  ansible.builtin.shell:
+    cmd: >-
+      printf '%s install spec=%s%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" '{{ sre_spec_sha[:12] }}'
+      '{{ "" if sre_gate.ok else " EVAL-SKIPPED" }}' >> '{{ sre_state }}/history.log'
+  when: not ansible_check_mode and (sre_pod_recreate | bool)       # the spec hash covers config: no recreate, nothing new ran

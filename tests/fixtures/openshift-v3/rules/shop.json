@@ -1,0 +1,1 @@
+{"groups": [{"name": "shop", "rules": [{"alert": "WebDown", "expr": "kube_deployment_status_replicas_available{namespace=\"shop\",deployment=\"web\"} == 0", "for": "5m", "labels": {"severity": "critical", "team": "shop"}, "annotations": {"summary": "web has no available replicas", "skill": "web-down"}}]}]}

@@ -1,0 +1,15 @@
+# deftfolk.sre_core.down for install.target openshift (the role chooses the target from the pack; this playbook also
+# refuses a pack that is not an OpenShift one). Inputs: sre_pack_file, sre_secrets_dir, sre_core_dir[, sre_image].
+- name: SRE agent on OpenShift (down)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  pre_tasks:
+    - name: The pack targets OpenShift
+      ansible.builtin.assert:
+        that: "(sre_pack_file | deftfolk.sre_core.sre_pack).install.target | default('podman') == 'openshift'"
+        fail_msg: "{{ sre_pack_file }}: install.target is not openshift (use down.yml)"
+        quiet: true
+      environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
+  roles:
+    - deftfolk.sre_core.down

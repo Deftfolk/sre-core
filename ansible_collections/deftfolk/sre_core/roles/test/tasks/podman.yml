@@ -1,0 +1,47 @@
+# deftfolk.sre_core.test on a Podman host.
+- name: The pod runs and its bridge is healthy
+  ansible.builtin.command:
+    argv: [podman, pod, inspect, "{{ sre_p.install.pod }}", --format, "{{ '{{.State}}' }}"]
+  register: sre_pod
+  changed_when: false
+  failed_when: sre_pod.stdout | trim != 'Running'
+
+- name: The observer answers /healthz
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ sre_p.integrations.observer.port }}/healthz"
+    return_content: true
+  register: sre_obs
+  failed_when: sre_obs.content | trim != 'ok'
+
+- name: The bridge serves its metrics
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ sre_p.integrations.bridge.metrics_port }}/metrics"
+    return_content: true
+  register: sre_metrics
+  failed_when: (sre_p.namespace.metric_prefix ~ '_bridge_last_tick_timestamp_seconds') not in sre_metrics.content
+
+- name: HolmesGPT answers through the gateway (the bridge's path, from the host)
+  vars:
+    osh: "{{ sre_p.integrations.openshell }}"
+    root: "{{ sre_p.namespace.state_root | expanduser }}"
+    ca: "{{ root ~ '/sre/openshell/tls/ca.crt' if osh.mode == 'bundled' else root ~ '/' ~ osh.ca_file }}"
+    host: "sre--holmesgpt--api.openshell.localhost:{{ osh.gateway_port }}"
+  ansible.builtin.command:
+    argv: [curl, -sf, --max-time, "10", --cacert, "{{ ca }}", --resolve, "{{ host }}:127.0.0.1", "https://{{ host }}/healthz"]
+  changed_when: false
+
+- name: The bridge reaches HolmesGPT the way it investigates (from its container, through the gateway, with its key)
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - "{{ sre_p.install.pod }}-bridge"
+      - python
+      - -c
+      - |
+        import os, urllib.request as u
+        r = u.Request(os.environ["HOLMES_URL"] + "/api/model", headers={"X-API-Key": os.environ["HOLMES_API_KEY"]})
+        print(u.urlopen(r, timeout=20).status)
+  register: sre_bridge_holmes
+  changed_when: false
+  failed_when: sre_bridge_holmes.stdout | trim != '200'

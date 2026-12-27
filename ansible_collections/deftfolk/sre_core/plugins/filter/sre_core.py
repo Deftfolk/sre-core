@@ -62,7 +62,56 @@ def sre_toolset_env(path):
     return pack.toolset_env(pack.load(path))
 
 
+def sre_openshift_names(path):
+    """Object names of an openshift install (render.openshift_names)."""
+    pack, render = _core()
+    return render.openshift_names(pack.load(path))
+
+
+def sre_openshift_manifests(path, image, gateway_ip, core_dir="/opt/sre-core"):
+    """{file: YAML} of the bridge, observer, RBAC and config for install.target openshift."""
+    pack, render = _core()
+    return render.openshift_manifests(pack.load(path), Path(path).parent, image, gateway_ip, core_dir)
+
+
+def sre_upstream_reader(text, path):
+    """Upstream's Holmes ClusterRole (helm template output) bound to the install's read-only account, as YAML."""
+    pack, render = _core()
+    from sre_core import upstream  # noqa: PLC0415
+    n = render.openshift_names(pack.load(path))
+    return upstream.dump_all(upstream.reader(upstream.load_all(text), name=n["cluster_reader"], namespace=n["namespace"],
+                                             service_account=n["holmes_reader"], alertmanager_role=n["alertmanager_read"]))
+
+
+def sre_upstream_remediation(text, path):
+    """Upstream's remediation server (helm template output), fixed for OpenShift and narrowed per the pack, as YAML."""
+    pack, _ = _core()
+    from sre_core import upstream  # noqa: PLC0415
+    p = pack.load(path)
+    rem = pack.remediation(p)
+    osh = p["integrations"]["openshell"]
+    labels = dict(osh.get("supervisor_labels") or {"openshell.ai/boundary-role": "supervisor"})
+    return upstream.dump_all(upstream.remediation(upstream.load_all(text), namespace=rem["namespace"], release=rem["release"],
+                                                  gateway_namespace=osh["service"]["namespace"],
+                                                  supervisor_labels=labels, namespaces=rem["namespaces"] or None))
+
+
+def sre_remediation(path):
+    """The remediation server's facts, or None when the pack does not enable it."""
+    pack, _ = _core()
+    return pack.remediation(pack.load(path))
+
+
+def sre_secret_data(values):
+    """A Secret's data: each value base64-encoded. oc apply reports stringData as changed on every run (the server
+    never stores it), so a re-run would restart the workloads; data compares equal."""
+    import base64
+    return {k: base64.b64encode(str(v).encode()).decode() for k, v in (values or {}).items()}
+
+
 class FilterModule:
     def filters(self):
         return {"sre_pack": sre_pack, "sre_render": sre_render, "sre_gate_sha": sre_gate_sha, "sre_eval_ok": sre_eval_ok,
-                "sre_toolset_env": sre_toolset_env}
+                "sre_toolset_env": sre_toolset_env, "sre_secret_data": sre_secret_data, "sre_openshift_names": sre_openshift_names,
+                "sre_openshift_manifests": sre_openshift_manifests, "sre_upstream_reader": sre_upstream_reader,
+                "sre_upstream_remediation": sre_upstream_remediation, "sre_remediation": sre_remediation}

@@ -1,30 +1,3 @@
-# Managed by sre-core: HolmesGPT's read-only data sources that need a credential: the observer (bearer) and, when the
-# pack says Alertmanager needs auth, Alertmanager (Basic, placed in the authorization header). Every rule is a read.
-# Prometheus and an Alertmanager without auth need no credential: they are in the sandbox policy.
-id: sre-ops
-display_name: "SRE agent read-only data sources"
-category: other
-credentials:
-  - {name: observer, env_vars: [OBSERVER_TOKEN], required: true, auth_style: bearer, header_name: authorization}
-{% if sre_p.integrations.alertmanager.auth | default(false) %}
-  - {name: alertmanager, env_vars: [ALERTMANAGER_BASIC], required: true, auth_style: header, header_name: authorization}
-{% endif %}
-endpoints:
-  - host: host.openshell.internal
-    port: {{ sre_p.integrations.observer.port }}
-    protocol: rest
-    enforcement: enforce
-    rules:
-      - allow: {method: GET, path: "/v1/**"}
-      - allow: {method: GET, path: "/healthz"}
-{% if sre_p.integrations.alertmanager.auth | default(false) %}
-{% set am = sre_p.integrations.alertmanager.url | urlsplit %}
-  - host: {{ 'host.openshell.internal' if sre_p.integrations.alertmanager.mode == 'bundled' else am.hostname }}
-    port: {{ am.port | default(443 if am.scheme == 'https' else 80, true) }}
-    protocol: rest
-    enforcement: enforce
-    rules:
-      - allow: {method: GET, path: "/api/v2/**"}
-      - allow: {method: GET, path: "/-/healthy"}
-{% endif %}
-binaries: [{path: /usr/bin/curl}]
+{# The sre-ops provider profile is rendered by the core (sre_core.render.ops_profile) from the pack: the observer's
+   address comes from integrations.observer.url (a Podman host alias by default, a Service on openshift). #}
+{{ lookup('ansible.builtin.file', sre_config_dir ~ '/openshell/profile-ops.yaml') }}

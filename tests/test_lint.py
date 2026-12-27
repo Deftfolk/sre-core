@@ -75,8 +75,8 @@ def test_the_core_imports_only_the_standard_library():
                 [node.module] if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module else []
             for n in names:
                 top = n.split(".")[0]
-                # optional, imported where used: PyYAML for YAML rule files in lint; PyJWT for the GitHub App token
+                # optional, imported where used: PyYAML for YAML rule files in lint and upstream chart output; PyJWT for the GitHub App token
                 # (only with integrations.github enabled; the HolmesGPT base image ships it)
-                optional = (top == "yaml" and f.name == "lint.py") or (top == "jwt" and f.name == "github.py")
+                optional = (top == "yaml" and f.name in ("lint.py", "upstream.py")) or (top == "jwt" and f.name == "github.py")
                 assert top in stdlib or top == "sre_core" or optional, \
                     f"{f.relative_to(ROOT)} imports {n}"

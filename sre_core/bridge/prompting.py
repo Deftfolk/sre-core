@@ -101,9 +101,9 @@ def turn_attribution(sender: dict[str, Any], place: dict[str, Any]) -> str:
 
 # ── conversation history (rebuilt from the thread on every turn) ──────────────────────────────
 CONV_SYSTEM = {"role": "system", "content": f"{cfg.AGENT_LABEL} (HolmesGPT replaces this)."}
-CONV_MAX_TURNS = 6                     # earlier exchanges sent as history (12 messages at most)
-CONV_TURN_CHARS = 4000                 # per history message
-CONV_SEED_CHARS = 8000                 # the seeded investigation
+CONV_MAX_TURNS = cfg.CONV_MAX_TURNS     # earlier exchanges sent as history (pack settings)
+CONV_TURN_CHARS = cfg.CONV_TURN_CHARS   # per history message
+CONV_SEED_CHARS = cfg.CONV_SEED_CHARS   # the seeded investigation
 
 
 def conversation_prompt(question: str, sender: dict[str, Any], place: dict[str, Any], follow_up: bool) -> str:

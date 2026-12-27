@@ -85,7 +85,7 @@ def values(pack: Any, eval_url: str | None = None) -> dict[str, str]:
                            else prom.rstrip("/")),
         "ALERTMANAGER_URL": (f"http://{host}:{_port(am)}" if sandboxed and it["alertmanager"]["mode"] == "bundled"
                              else am.rstrip("/")),
-        "OBSERVER_URL": f"http://{host}:{it['observer']['port']}",
+        "OBSERVER_URL": str(it["observer"].get("url") or f"http://{host}:{it['observer']['port']}").rstrip("/"),
         "OBSERVER_HEADER": f"{secrets}/observer/header",
         "ALERTMANAGER_AUTH": f"-H @{secrets}/alertmanager/header " if it["alertmanager"].get("auth") else "",
         "PROMETHEUS_PORT": str(_port(it["prometheus"]["url"])),
@@ -99,8 +99,19 @@ def values(pack: Any, eval_url: str | None = None) -> dict[str, str]:
         "ALERTMANAGER_TARGET": "127.0.0.1:9093" if it["alertmanager"]["mode"] == "bundled"
                                else f"{urlparse(it['alertmanager']['url']).hostname}:{_port(it['alertmanager']['url'])}",
     }
-    # without auth Alertmanager is a policy endpoint; with auth it is the sre-ops provider's (the credential is placed)
-    v["ALERTMANAGER_ENDPOINT"] = "" if it["alertmanager"].get("auth") else (
+    own = {(e["host"], e["port"]) for e in pack_mod.source_endpoints(pack) if e["name"].startswith("egress-")}
+    v["PROMETHEUS_ENDPOINT"] = "" if (v["PROMETHEUS_HOST"], int(v["PROMETHEUS_PORT"])) in own else (
+        f"      - host: {v['PROMETHEUS_HOST']}\n        port: {v['PROMETHEUS_PORT']}\n        protocol: rest\n"
+        "        enforcement: enforce\n        rules:\n          - allow: {method: GET, path: \"/api/v1/**\"}\n"
+        "          - allow: {method: POST, path: \"/api/v1/query\"}\n"
+        "          - allow: {method: POST, path: \"/api/v1/query_range\"}\n"
+        "          - allow: {method: GET, path: \"/-/healthy\"}")
+    if it["alertmanager"].get("token_env"):         # a real bearer token HolmesGPT sends (holmes.secret_env)
+        v["ALERTMANAGER_AUTH"] = f"-H @{secrets}/alertmanager/header "
+    # without auth Alertmanager is a policy endpoint; with auth it is the sre-ops provider's (the credential is placed);
+    # a sandbox.egress entry for its host replaces both
+    v["ALERTMANAGER_ENDPOINT"] = "" if it["alertmanager"].get("auth") or (
+        v["ALERTMANAGER_HOST"], int(v["ALERTMANAGER_PORT"])) in own else (
         f"      - host: {v['ALERTMANAGER_HOST']}\n        port: {v['ALERTMANAGER_PORT']}\n        protocol: rest\n"
         "        enforcement: enforce\n        rules:\n          - allow: {method: GET, path: \"/api/v2/**\"}\n"
         "          - allow: {method: GET, path: \"/-/healthy\"}")
@@ -112,6 +123,30 @@ def values(pack: Any, eval_url: str | None = None) -> dict[str, str]:
         if not SAFE_VALUE.match(v[k]):
             raise RenderError(f"{k} cannot be placed safely in YAML")
     return v
+
+
+def ops_profile(pack: Any) -> str:
+    """The sre-ops provider profile: the observer's bearer token (and Alertmanager's Basic credential when it needs
+    one), placed by the supervisor only on these endpoints, for these executables."""
+    it = pack["integrations"]
+    obs = urlparse(values(pack)["OBSERVER_URL"])
+    eps = [{"name": "observer", "host": obs.hostname, "port": obs.port or (443 if obs.scheme == "https" else 80),
+            "rules": [("GET", "/v1/**"), ("GET", "/healthz")], "graphql": None}]
+    creds = ["  - {name: observer, env_vars: [OBSERVER_TOKEN], required: true, auth_style: bearer, "
+             "header_name: authorization}"]
+    if it["alertmanager"].get("auth"):
+        am = urlparse(it["alertmanager"]["url"])
+        creds.append("  - {name: alertmanager, env_vars: [ALERTMANAGER_BASIC], required: true, auth_style: header, "
+                     "header_name: authorization}")
+        eps.append({"name": "alertmanager", "port": am.port or (443 if am.scheme == "https" else 80),
+                    "host": "host.openshell.internal" if it["alertmanager"]["mode"] == "bundled" else am.hostname,
+                    "rules": [("GET", "/api/v2/**"), ("GET", "/-/healthy")], "graphql": None})
+    lines = ["# Managed by sre-core: HolmesGPT's read-only data sources that need a credential the supervisor places (the",
+             "# observer; Alertmanager with Basic auth). The sandbox holds placeholders. Every rule is a read.",
+             "id: sre-ops", 'display_name: "SRE agent read-only data sources"', "category: other", "credentials:",
+             *creds, "endpoints:", *[_endpoint_yaml(e, "  ") for e in eps],
+             'binaries: [{path: "/usr/bin/curl"}]']                 # the observer's tools are curl commands
+    return "\n".join(lines) + "\n"
 
 
 def _fill(text: str, v: dict[str, str], where: str) -> str:
@@ -127,12 +162,24 @@ def sandbox_toolset_endpoints(pack: Any) -> list[dict[str, Any]]:
     return pack_mod.source_endpoints(pack)
 
 
+def _own_policy(e: dict[str, Any]) -> bool:
+    """An endpoint that gets its own network policy (sandbox.egress entries and the OTLP collector)."""
+    return e["name"].startswith("egress-") or e["name"] == "otel"
+
+
 def _endpoint_yaml(e: dict[str, Any], indent: str) -> str:
+    if e.get("tls") == "passthrough":               # a raw tunnel: the client verifies the host's own CA
+        ips = f"\n{indent}  allowed_ips: [" + ", ".join(f'"{x}"' for x in e["allowed_ips"]) + "]" if e.get("allowed_ips") else ""
+        return f"{indent}- host: {e['host']}\n{indent}  port: {e['port']}\n{indent}  tls: skip{ips}"
+    if e.get("protocol") == "tcp":                  # gRPC (OTLP): L4 to one host and port, nothing to inspect
+        return f"{indent}- host: {e['host']}\n{indent}  port: {e['port']}\n{indent}  protocol: tcp"
     if e["graphql"]:
         return (f"{indent}- host: {e['host']}\n{indent}  port: {e['port']}\n{indent}  path: {e['graphql']}\n"
                 f"{indent}  protocol: graphql\n{indent}  access: read-only\n{indent}  enforcement: enforce")
     rules = "\n".join(f'{indent}    - allow: {{method: {m}, path: "{p}"}}' for m, p in e["rules"])
-    return (f"{indent}- host: {e['host']}\n{indent}  port: {e['port']}\n{indent}  protocol: rest\n"
+    ips = "".join(f"\n{indent}  allowed_ips: [" + ", ".join(f'"{x}"' for x in e["allowed_ips"]) + "]"
+                  for _ in [0] if e.get("allowed_ips"))
+    return (f"{indent}- host: {e['host']}\n{indent}  port: {e['port']}{ips}\n{indent}  protocol: rest\n"
             f"{indent}  enforcement: enforce\n{indent}  rules:\n{rules}")
 
 
@@ -158,7 +205,7 @@ def _egress_policies(pack: Any) -> str:
     """One network policy per credential-free sandbox.egress entry, with the executables it names."""
     out = []
     for e in sandbox_toolset_endpoints(pack):
-        if e["creds"] or not e["name"].startswith("egress-"):
+        if e["creds"] or not _own_policy(e):
             continue
         bins = "\n".join(f'      - {{path: "{b}"}}' for b in e["binaries"])
         out.append(f"  sre-{e['name']}:\n    endpoints:\n{_endpoint_yaml(e, '      ')}\n    binaries:\n{bins}")
@@ -188,6 +235,15 @@ def holmes_config(pack: Any, v: dict[str, str], eval_url: str | None = None) -> 
     for name in pack_mod.DENIED_TOOLSETS:
         toolsets[name] = {"enabled": False}
     extra = {k: x for k, x in cfg.items() if k not in ("toolsets", "max_steps")}
+    rem = pack_mod.remediation(pack) if pack_mod.install_target(pack) == "openshift" else None
+    if rem and not eval_url:                        # upstream's remediation server, wired unless the pack sets it
+        servers = dict(extra.get("mcp_servers") or {})
+        servers.setdefault("kubernetes_remediation", {
+            "description": "Kubernetes remediation & deep diagnostics - execute kubectl and run diagnostic pods",
+            "approval_required_tools": ["run_kubectl_command"],
+            "config": {"url": rem["url"], "mode": "streamable-http",
+                       "extra_headers": {"Authorization": "Bearer {{ env." + rem["token_env"] + " }}"}}})
+        extra["mcp_servers"] = servers
     if eval_url:
         extra.pop("mcp_servers", None)
     return {"max_steps": cfg.get("max_steps", 20), "toolsets": toolsets, **extra}
@@ -280,10 +336,15 @@ def render(pack: Any, pack_dir: Path, eval_url: str | None = None) -> dict[str, 
             files[f"skills/{d.name}/SKILL.md"] = _fill((d / "SKILL.md").read_text(), v, f"skills/{d.name}")
     if pack["holmes"]["placement"] == "sandbox" and not eval_url:
         v["KNOWN_ENDPOINTS"] = "\n".join(_endpoint_yaml(e, "      ") for e in sandbox_toolset_endpoints(pack)
-                                          if not e["creds"] and not e["name"].startswith("egress-"))
+                                          if not e["creds"] and not _own_policy(e))
         v["EGRESS_POLICIES"] = _egress_policies(pack)
+        eps = "\n".join(x for x in (v["PROMETHEUS_ENDPOINT"], v["ALERTMANAGER_ENDPOINT"], v["KNOWN_ENDPOINTS"]) if x)
+        v["METRICS_POLICY"] = "" if not eps else (      # OpenShell matches each connection to one of these executables
+            "  sre-metrics:\n    endpoints:\n" + eps + "\n    binaries:\n"
+            '      - {path: "/usr/local/bin/python3*"}\n      - {path: "/venv/bin/python*"}\n      - {path: /usr/bin/curl}')
         if toolsets_profile(pack):
             files["openshell/profile-toolsets.yaml"] = toolsets_profile(pack)
+        files["openshell/profile-ops.yaml"] = ops_profile(pack)
         files["openshell/holmes-policy.yaml"] = _fill((TEMPLATES / "openshell" / "holmes-policy.yaml").read_text(), v,
                                                       "holmes-policy.yaml")
     return files
@@ -324,3 +385,204 @@ def eval_ok(pack: Any, pack_dir: Path, last: dict | None) -> tuple[bool, str]:
     if rate < need:
         return False, f"the last eval passed {rate:.0%} of cases, below {need:.0%}"
     return True, f"eval passed {rate:.0%}"
+
+
+# ── install.target openshift: the bridge and the observer as cluster workloads ──────────────────────────────────
+
+IMAGE_CORE_DIR = "/opt/sre-core"                 # where the core sits inside the sre-core image
+PART_OF = {"app.kubernetes.io/part-of": "sre-core"}
+
+
+def _k8s_key(rel: str) -> str:
+    """A ConfigMap key for a file path (keys cannot hold '/')."""
+    return rel.replace("/", "__")
+
+
+def _pack_runtime_files(pack: Any, pack_dir: Path) -> dict[str, str]:
+    """The pack files the bridge and the observer read at run time (not skills, rules or evals: HolmesGPT and the
+    monitoring receive those)."""
+    files = {"pack.json": (pack_dir / "pack.json").read_text()}
+    rels = [pack["routing"].get("owners_file"), pack["observer"].get("plugins")]
+    for rel in filter(None, rels):
+        files[str(rel)] = (pack_dir / rel).read_text()
+    prompts = pack["paths"].get("prompts")
+    if prompts and (pack_dir / prompts).is_dir():
+        for f in sorted((pack_dir / prompts).glob("*.txt")):
+            files[f"{prompts}/{f.name}"] = f.read_text()
+    return files
+
+
+def _security(read_only: bool = True) -> dict[str, Any]:
+    """OpenShift restricted-v2: no fixed user, no privilege escalation, no capabilities, read-only root."""
+    return {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}, "runAsNonRoot": True,
+            "readOnlyRootFilesystem": read_only}
+
+
+def _resources(pack: Any, part: str, cpu: str, memory: str) -> dict[str, Any]:
+    own = ((pack["install"].get("resources") or {}).get(part) or {})
+    req = {"cpu": str(own.get("cpu", cpu)), "memory": str(own.get("memory", memory))}
+    return {"requests": req, "limits": {"memory": req["memory"]}}
+
+
+def openshift_names(pack: Any) -> dict[str, str]:
+    """Every object name the OpenShift install uses (namespaced ones by prefix; cluster-scoped ones also by namespace)."""
+    ins = pack["install"]
+    ns, pfx = ins["namespace"], ins["secret_prefix"]
+    return {"namespace": ns, "bridge": f"{pfx}-bridge", "observer": f"{pfx}-observer",
+            "holmes_reader": f"{pfx}-holmes-reader", "pack": f"{pfx}-pack", "service_ca": f"{pfx}-service-ca",
+            "kill_switch": f"{pfx}-kill-switch", "data": f"{pfx}-data", "bridge_env": f"{pfx}-bridge-env",
+            "observer_token": f"{pfx}-observer-token", "openshell_ca": f"{pfx}-openshell-ca",
+            "holmes_reader_token": f"{pfx}-holmes-reader-token",
+            "cluster_reader": f"{ns}-{pfx}-holmes-reader", "alertmanager_read": f"{ns}-{pfx}-alertmanager-read",
+            "observer_read": f"{ns}-{pfx}-observer-read"}
+
+
+def holmes_host(pack: Any) -> str:
+    """HolmesGPT's API as the gateway exposes it: <workspace>--<sandbox>--api.openshell.localhost:<port>."""
+    osh = pack["integrations"]["openshell"]
+    port = osh["service"]["port"] if pack_mod.install_target(pack) == "openshift" else osh.get("gateway_port")
+    name = (pack["holmes"].get("sandbox") or {}).get("name", "holmesgpt")
+    return f"{pack_mod.openshell_workspace(pack)}--{name}--api.openshell.localhost:{port}"
+
+
+def openshift_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
+                        core_dir: str = IMAGE_CORE_DIR) -> dict[str, str]:
+    """{file name: YAML} of the bridge, the observer and their RBAC, ConfigMaps, Services and data volume for
+    install.target openshift. Secrets are referenced by name only: the install creates them from the secrets
+    directory. `image` is the sre-core image by digest; `gateway_ip` the OpenShell gateway Service's ClusterIP (the
+    bridge reaches HolmesGPT through it)."""
+    if pack_mod.install_target(pack) != "openshift":
+        raise RenderError("openshift manifests need install.target openshift")
+    if not re.fullmatch(r"[A-Za-z0-9./:_-]+@sha256:[0-9a-f]{64}", image or ""):
+        raise RenderError("image: the sre-core image pinned by digest")
+    if not re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", gateway_ip or ""):
+        raise RenderError("gateway_ip: the gateway Service's ClusterIP")
+    n, it, ins = openshift_names(pack), pack["integrations"], pack["install"]
+    ns = n["namespace"]
+    meta = lambda name, **kw: {"name": name, "namespace": ns, "labels": dict(PART_OF), **kw}  # noqa: E731
+    docs: dict[str, list[dict[str, Any]]] = {}
+    if ins.get("create_namespace"):
+        docs["00-namespace.yaml"] = [{"apiVersion": "v1", "kind": "Namespace",
+                                      "metadata": {"name": ns, "labels": dict(PART_OF)}}]
+    rb = lambda kind, name, role_kind, role, sa, **m: {  # noqa: E731
+        "apiVersion": "rbac.authorization.k8s.io/v1", "kind": kind, "metadata": {"name": name, "labels": dict(PART_OF), **m},
+        "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": role_kind, "name": role},
+        "subjects": [{"kind": "ServiceAccount", "name": sa, "namespace": ns}]}
+    docs["10-rbac.yaml"] = [
+        *[{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": meta(x)}
+          for x in (n["bridge"], n["observer"], n["holmes_reader"])],
+        {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
+         "metadata": {"name": n["alertmanager_read"], "labels": dict(PART_OF)},
+         "rules": [{"apiGroups": ["monitoring.coreos.com"], "resources": ["alertmanagers/api"], "verbs": ["get"]}]},
+        {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
+         "metadata": {"name": n["observer_read"], "labels": dict(PART_OF)},
+         "rules": [{"apiGroups": [""], "resources": ["pods", "pods/log", "events"], "verbs": ["get", "list"]},
+                   {"apiGroups": ["apps"], "resources": ["deployments"], "verbs": ["get", "list"]},
+                   {"apiGroups": ["agents.x-k8s.io"], "resources": ["sandboxes"], "verbs": ["get", "list"]},
+                   {"apiGroups": ["metrics.k8s.io"], "resources": ["pods"], "verbs": ["get", "list"]}]},
+        rb("ClusterRoleBinding", n["observer_read"], "ClusterRole", n["observer_read"], n["observer"]),
+        rb("ClusterRoleBinding", f"{n['observer_read']}-monitoring", "ClusterRole", "cluster-monitoring-view", n["observer"]),
+        rb("ClusterRoleBinding", f"{n['alertmanager_read']}-observer", "ClusterRole", n["alertmanager_read"], n["observer"]),
+        rb("ClusterRoleBinding", f"{n['alertmanager_read']}-bridge", "ClusterRole", n["alertmanager_read"], n["bridge"]),
+        {"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/service-account-token",
+         "metadata": meta(n["holmes_reader_token"], annotations={"kubernetes.io/service-account.name": n["holmes_reader"]})},
+    ]
+    runtime = _pack_runtime_files(pack, pack_dir)
+    runtime["holmes/config.yaml"] = render(pack, pack_dir)["holmes/config.yaml"]
+    docs["20-config.yaml"] = [
+        {"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta(n["pack"]),
+         "data": {_k8s_key(k): v for k, v in sorted(runtime.items())}},
+        {"apiVersion": "v1", "kind": "ConfigMap",
+         "metadata": meta(n["service_ca"], annotations={"service.beta.openshift.io/inject-cabundle": "true"}), "data": {}},
+    ]
+    config_items = [{"key": _k8s_key(k), "path": k if k.startswith("holmes/") else f"sre-pack/{k}"} for k in sorted(runtime)]
+    config_volume = {"name": "config", "projected": {"sources": [
+        {"configMap": {"name": n["pack"], "items": config_items}},
+        {"configMap": {"name": n["kill_switch"], "optional": True, "items": [{"key": "disabled", "path": "disabled"}]}}]}}
+    pod_security = {"runAsNonRoot": True, "seccompProfile": {"type": "RuntimeDefault"}}
+    obs_port = int(it["observer"]["port"])
+    observer = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta(n["observer"]),
+                "spec": {"replicas": 1, "selector": {"matchLabels": {"app": n["observer"]}},
+                         "template": {"metadata": {"labels": {"app": n["observer"], **PART_OF}},
+                                      "spec": {"serviceAccountName": n["observer"], "securityContext": pod_security,
+                                               "containers": [{
+        "name": "observer", "image": image,
+        "command": ["python", "-m", "sre_core.observer", "--pack", "/etc/sre-agent/sre-pack/pack.json",
+                    "--token-file", "/etc/sre-observer/token", "--bind", "0.0.0.0"],
+        "env": [{"name": "PROMETHEUS_QUERY_URL", "value": it["prometheus"]["url"]},
+                {"name": "ALERTMANAGER_URL", "value": it["alertmanager"]["url"]},
+                {"name": "SRE_SERVICE_CA", "value": "/etc/sre-service-ca/service-ca.crt"},
+                {"name": "HOME", "value": "/tmp"}],
+        "ports": [{"name": "http", "containerPort": obs_port}],
+        "securityContext": _security(), "resources": _resources(pack, "observer", "50m", "128Mi"),
+        "readinessProbe": {"httpGet": {"path": "/healthz", "port": obs_port}, "periodSeconds": 20},
+        "livenessProbe": {"httpGet": {"path": "/healthz", "port": obs_port}, "periodSeconds": 60, "failureThreshold": 3},
+        "volumeMounts": [{"name": "config", "mountPath": "/etc/sre-agent", "readOnly": True},
+                         {"name": "token", "mountPath": "/etc/sre-observer", "readOnly": True},
+                         {"name": "service-ca", "mountPath": "/etc/sre-service-ca", "readOnly": True},
+                         {"name": "tmp", "mountPath": "/tmp"}]}],
+                                               "volumes": [config_volume,
+                                                           {"name": "token", "secret": {"secretName": n["observer_token"]}},
+                                                           {"name": "service-ca", "configMap": {"name": n["service_ca"]}},
+                                                           {"name": "tmp", "emptyDir": {}}]}}}}
+    slash = int(it["bridge"]["slash_port"])
+    bridge_env = [
+        {"name": "SRE_PACK_FILE", "value": "/etc/sre-agent/sre-pack/pack.json"},
+        {"name": "OPS_CONFIG_DIR", "value": "/etc/sre-agent"},
+        {"name": "OPS_DATA_DIR", "value": "/var/lib/ops-agent"},
+        {"name": "HOLMES_URL", "value": f"https://{holmes_host(pack)}"},
+        {"name": "HOLMES_CONFIG_FILE", "value": "/etc/sre-agent/holmes/config.yaml"},
+        {"name": "MATTERMOST_URL", "value": it["chat"]["url"]},
+        {"name": "ALERTMANAGER_URL", "value": it["alertmanager"]["url"]},
+        {"name": "ALERTMANAGER_BEARER_TOKEN_FILE", "value": "/var/run/secrets/kubernetes.io/serviceaccount/token"},
+        {"name": "CHATOPS_CONVERSATIONS", "value": str(int(pack_mod.setting(pack, "conversations")))},
+        {"name": "CHATOPS_SLASH_PORT", "value": str(slash)},
+        {"name": "SSL_CERT_FILE", "value": "/etc/sre-ca/ca-bundle.pem"},
+        {"name": "HOME", "value": "/tmp"},
+    ]
+    # one newline after each file: a PEM file without one runs into the next certificate and breaks the bundle
+    bundle = ("for f in /etc/ssl/certs/ca-certificates.crt /etc/sre-openshell/ca.crt /etc/sre-service-ca/service-ca.crt; "
+              "do cat \"$f\"; echo; done > /etc/sre-ca/ca-bundle.pem")
+    bridge = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta(n["bridge"]),
+              "spec": {"replicas": 1, "strategy": {"type": "Recreate"},       # one writer of the data volume
+                       "selector": {"matchLabels": {"app": n["bridge"]}},
+                       "template": {"metadata": {"labels": {"app": n["bridge"], **PART_OF}},
+                                    "spec": {"serviceAccountName": n["bridge"], "securityContext": pod_security,
+                                             "hostAliases": [{"ip": gateway_ip,
+                                                              "hostnames": [holmes_host(pack).rsplit(":", 1)[0]]}],
+                                             "initContainers": [{
+        "name": "ca-bundle", "image": image, "command": ["sh", "-c", bundle], "securityContext": _security(),
+        "resources": {"requests": {"cpu": "10m", "memory": "16Mi"}, "limits": {"memory": "64Mi"}},
+        "volumeMounts": [{"name": "ca-bundle", "mountPath": "/etc/sre-ca"},
+                         {"name": "openshell-ca", "mountPath": "/etc/sre-openshell", "readOnly": True},
+                         {"name": "service-ca", "mountPath": "/etc/sre-service-ca", "readOnly": True}]}],
+                                             "containers": [{
+        "name": "bridge", "image": image, "command": ["python", "-u", f"{core_dir}/bin/sre-bridge", "--loop"],
+        "env": bridge_env, "envFrom": [{"secretRef": {"name": n["bridge_env"]}}],
+        "ports": [{"name": "metrics", "containerPort": 9110}, {"name": "slash", "containerPort": slash}],
+        "securityContext": _security(), "resources": _resources(pack, "bridge", "50m", "256Mi"),
+        "livenessProbe": {"httpGet": {"path": "/metrics", "port": 9110}, "initialDelaySeconds": 60,
+                          "periodSeconds": 60, "failureThreshold": 3},
+        "volumeMounts": [{"name": "config", "mountPath": "/etc/sre-agent", "readOnly": True},
+                         {"name": "data", "mountPath": "/var/lib/ops-agent"},
+                         {"name": "ca-bundle", "mountPath": "/etc/sre-ca", "readOnly": True},
+                         {"name": "tmp", "mountPath": "/tmp"}]}],
+                                             "volumes": [config_volume,
+                                                         {"name": "data", "persistentVolumeClaim": {"claimName": n["data"]}},
+                                                         {"name": "ca-bundle", "emptyDir": {}},
+                                                         {"name": "openshell-ca", "secret": {"secretName": n["openshell_ca"]}},
+                                                         {"name": "service-ca", "configMap": {"name": n["service_ca"]}},
+                                                         {"name": "tmp", "emptyDir": {}}]}}}}
+    pvc: dict[str, Any] = {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": ins.get("storage_size", "1Gi")}}}
+    if ins.get("storage_class"):
+        pvc["storageClassName"] = ins["storage_class"]
+    docs["30-workloads.yaml"] = [
+        {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta(n["data"]), "spec": pvc},
+        observer, bridge,
+        {"apiVersion": "v1", "kind": "Service", "metadata": meta(n["observer"]),
+         "spec": {"selector": {"app": n["observer"]}, "ports": [{"name": "http", "port": obs_port, "targetPort": obs_port}]}},
+        {"apiVersion": "v1", "kind": "Service", "metadata": meta(n["bridge"]),
+         "spec": {"selector": {"app": n["bridge"]}, "ports": [{"name": "metrics", "port": 9110, "targetPort": 9110},
+                                                             {"name": "slash", "port": slash, "targetPort": slash}]}},
+    ]
+    return {name: "\n---\n".join("\n".join(_yaml(d, 0)) for d in items) + "\n" for name, items in docs.items()}

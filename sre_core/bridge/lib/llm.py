@@ -142,7 +142,8 @@ def run_holmes_streaming(prompt: str, alert: dict[str, Any]) -> dict[str, Any]:
         with urllib.request.urlopen(req, timeout=cfg.HOLMES_TIMEOUT) as resp:
             yield from writes.sse_events(resp)
 
-    out = writes.investigate(prompt, alert, model, send, killed=cfg.killed(), clean=pr.clean_answer)
+    out = writes.investigate(prompt, alert, model, send, killed=cfg.killed(), clean=pr.clean_answer,
+                            max_rounds=cfg.WRITE_ROUNDS)
     error = out["outcome"] == "error"
     return {"result": out["answer"], "steps": 0, "seconds": round(time.monotonic() - started), "model": model,
             "ok": out["tools_ok"] > 0, "tools": out["tools"], "tools_ok": out["tools_ok"], "pause": out.get("pause"),

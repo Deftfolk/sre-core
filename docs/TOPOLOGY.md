@@ -48,3 +48,17 @@ two products on one host are two units side by side that share nothing but the h
 | stop | `down` | pod and host services stopped; volume, secrets and config kept |
 | verify | `test` | pod running, observer and bridge answer, HolmesGPT answers through the gateway |
 | roll back | `install` with the previous image digest | the same path as an upgrade |
+
+## OpenShift (`install.target: openshift`, since 3.1)
+
+| Where | What | Identity |
+|---|---|---|
+| `<install.namespace>` | the bridge (Deployment, Recreate, data PVC) and the observer (Deployment, Service) | their own ServiceAccounts: the bridge reads Alertmanager; the observer reads pods, logs, events, deployments and sandboxes, and Thanos |
+| the gateway's namespace | HolmesGPT in the OpenShell sandbox (upstream image, uploaded config) | `<prefix>-holmes-reader`: upstream's Holmes ClusterRole without `secrets`, `cluster-monitoring-view`, Alertmanager read |
+| `integrations.remediation.namespace` | upstream's Kubernetes Remediation MCP server, when enabled | upstream's ClusterRole, or one Role per `integrations.remediation.namespaces` |
+
+Every Deployment is restricted-v2: no fixed user, `runAsNonRoot`, seccomp `RuntimeDefault`, no capabilities, a
+read-only root, requests and a memory limit (`install.resources`). The bridge trusts the gateway's CA and the
+cluster's service CA (an init container builds its bundle) and reaches HolmesGPT through the gateway Service. The
+remediation server admits only the gateway's supervisor pods (NetworkPolicy) and checks a bearer token HolmesGPT holds
+as an OpenShell placeholder. The kill switch is the ConfigMap `<prefix>-kill-switch`.

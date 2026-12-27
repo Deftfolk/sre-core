@@ -260,7 +260,7 @@ def loop_once(gh_factory: Callable[[], github.GitHub], state_path: Path, metrics
     if metrics.disabled:
         # The kill switch stops the AGENT (investigations, health checks, /sre). The critical
         # relay is deterministic — no LLM — and keeps paging: critical alerts must reach
-        # the founder even while the agent is switched off.
+        # the people on call even while the agent is switched off.
         common.log("kill switch present; agent idle, critical relay on")
         if cfg.MM_WEBHOOK:
             try:

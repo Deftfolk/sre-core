@@ -1,0 +1,35 @@
+#!/bin/sh
+# Managed by sre-core (deftfolk.sre_core.install, install.target openshift): the pinned OpenShell CLI against the
+# cluster's own gateway {{ sre_gw.gateway }}, with its own config. It logs in with the gateway's OIDC client credentials:
+# a client-credentials token has no refresh token, so when the cached one stops working the gateway is registered
+# again with the client secret (read from its file in the secrets directory, never stored here).
+set -eu
+CLI="{{ sre_state }}/openshell/bin/openshell"
+export XDG_CONFIG_HOME="{{ sre_state }}/openshell/config" XDG_STATE_HOME="{{ sre_state }}/openshell/state"
+export OPENSHELL_TELEMETRY_ENABLED=false OPENSHELL_GATEWAY="{{ sre_gw.gateway }}"
+export RUST_LOG="${RUST_LOG:-error}"           # the CLI logs warnings to stdout, which the install parses as JSON
+{% if sre_gw.insecure | default(false) %}
+export OPENSHELL_GATEWAY_INSECURE=true          # the gateway's TLS is not checked (integrations.openshell.insecure)
+FLAGS=--gateway-insecure
+{% else %}
+export SSL_CERT_FILE="{{ sre_secrets_dir }}/{{ sre_gw.ca_file }}"   # the gateway's CA
+FLAGS=
+{% endif %}
+META="$XDG_CONFIG_HOME/openshell/gateways/$OPENSHELL_GATEWAY/metadata.json"
+register() {
+  rm -rf "$XDG_CONFIG_HOME/openshell/gateways/$OPENSHELL_GATEWAY"
+  # shellcheck disable=SC2086
+  OPENSHELL_OIDC_CLIENT_SECRET="$(cat "{{ sre_secrets_dir }}/{{ sre_gw.oidc.secret_file }}")" \
+    "$CLI" gateway add "{{ sre_gw.endpoint }}" --name "$OPENSHELL_GATEWAY" \
+    --oidc-issuer "{{ sre_gw.oidc.issuer }}" --oidc-client-id "{{ sre_gw.oidc.client_id }}" \
+    {% if sre_gw.oidc.audience | default('') %}--oidc-audience "{{ sre_gw.oidc.audience }}" {% endif %}$FLAGS >/dev/null
+}
+[ -f "$META" ] || register
+err="$(mktemp)"; trap 'rm -f "$err"' EXIT
+set +e; "$CLI" "$@" 2>"$err"; code=$?; set -e
+if [ "$code" -ne 0 ] && grep -Eq 'refresh token|gateway login|[Uu]nauthenticated|expired' "$err"; then
+  register
+  exec "$CLI" "$@"
+fi
+grep -v 'TLS certificate verification is disabled' "$err" >&2 || true
+exit "$code"

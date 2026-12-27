@@ -31,7 +31,7 @@ def test_every_product_fact_comes_from_the_pack():
     assert cfg.METRIC_PREFIX == "deftfolk"
     assert cfg.MM_URL == "http://deftfolk-mattermost:8065" and cfg.ALERTMANAGER == "http://127.0.0.1:19701"
     assert (cfg.DAILY_CAP, cfg.CHAT_DAILY_CAP, cfg.SLASH_PORT) == (50, 200, 19704)
-    assert cfg.TEAM == "deftfolk" and cfg.DECISIONS_CHANNEL == "decisions" and cfg.HERMES_TEAMS == {"crew"}
+    assert cfg.TEAM == "deftfolk" and cfg.DECISIONS_CHANNEL == "decisions" and cfg.DELEGATED_TEAMS == {"crew"}
 
 
 def test_skills_route_by_annotation_then_the_packs_table_then_its_default():
