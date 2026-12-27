@@ -602,10 +602,13 @@ def openshell_monitoring(pack: Any) -> dict[str, Any]:
     gw_ns = osh["service"]["namespace"]
     labels = {"component": "openshell"}
 
-    def alert(name: str, expr: str, skill: str, summary: str, minutes: int = 5, severity: str = "warning",
+    def alert(name: str, expr: str, skill: str, summary: str, minutes: int | None = None, severity: str = "warning",
               extra: dict | None = None) -> dict:
+        # how long a condition must hold comes from the pack's settings, by severity (or "sustained" for slow ones)
+        minutes = minutes or int(pack_mod.setting(pack, f"alert_for_minutes_{'critical' if severity == 'critical' else 'warning'}"))
         return {"alert": name, "expr": expr, "for": f"{minutes}m", "labels": {**labels, **(extra or {}), "severity": severity},
                 "annotations": {"skill": skill, "summary": summary}}
+    sustained = int(pack_mod.setting(pack, "alert_for_minutes_sustained"))
     rules: dict[str, list] = {}
     for dep in plat["deployments"]:
         sel = f'namespace="{dep["namespace"]}",deployment="{dep["name"]}"'
@@ -618,19 +621,19 @@ def openshell_monitoring(pack: Any) -> dict[str, Any]:
         rules.setdefault(ns, []).extend([
             alert("SandboxPodCrashLooping",
                   f'kube_pod_container_status_waiting_reason{{namespace="{ns}",reason="CrashLoopBackOff"}} > 0',
-                  "agent-sandbox", "A pod in the sandbox namespace is crash-looping.", 10),
+                  "agent-sandbox", "A pod in the sandbox namespace is crash-looping."),
             alert("SandboxPodPending", f'kube_pod_status_phase{{namespace="{ns}",phase="Pending"}} > 0',
-                  "agent-sandbox", "A pod in the sandbox namespace has been Pending for 15 minutes.", 15)])
+                  "agent-sandbox", "A pod in the sandbox namespace has stayed Pending.", sustained)])
     for ns in sorted(set(plat["namespaces"]) | {d["namespace"] for d in plat["deployments"]}):
         rules.setdefault(ns, []).append(alert(
             "OpenShellVolumeFilling",
             f'kubelet_volume_stats_available_bytes{{namespace="{ns}"}} / kubelet_volume_stats_capacity_bytes{{namespace="{ns}"}} < 0.1',
-            "openshell-storage", "A volume in an OpenShell namespace is over 90% full.", 15))
+            "openshell-storage", "A volume in an OpenShell namespace is over 90% full.", sustained))
     rules.setdefault(gw_ns, []).extend([
         alert("OpenShellSupervisorSessionsLost",
               f'max(openshell_server_supervisor_sessions{{namespace="{gw_ns}"}}) == 0 and on() '
               f'count(kube_pod_status_phase{{namespace="{gw_ns}",phase="Running",pod=~"os-supervisor-.*"}}) > 0',
-              "openshell-relay", "The gateway has no supervisor session while supervisors run.", 10),
+              "openshell-relay", "The gateway has no supervisor session while supervisors run."),
         alert("OpenShellRelayRejections", f'increase(openshell_server_relay_rejected_total{{namespace="{gw_ns}"}}[15m]) > 0',
               "openshell-relay", "The gateway rejected relay opens (pending relay cap reached)."),
         alert("OpenShellRelayExpired", f'increase(openshell_server_relay_expired_total{{namespace="{gw_ns}"}}[15m]) > 5',

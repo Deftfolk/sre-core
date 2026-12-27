@@ -124,7 +124,7 @@ def test_an_investigation_opens_one_thread_and_the_answer_stays_in_it(tmp_path, 
     incident.incidents(gh, dry_run=False, state_path=tmp_path / "state.json", holmes=holmes, now=NOW, alerts=[alert])
     assert calls[0][1] == "" and "Investigating" in calls[0][0] and "SearxngDown" in calls[0][0]
     assert calls[1][1] == "j" * 26 and "searxng exited" in calls[1][0]
-    assert "HolmesGPT paused before a write" in calls[1][0] and "Reactions on this post do nothing" in calls[1][0]
+    assert "HolmesGPT paused before a tool that needs approval" in calls[1][0] and "Reactions on this post do nothing" in calls[1][0]
 
 
 def test_an_incident_summary_with_a_paused_write_points_to_the_card_not_to_itself(monkeypatch):
@@ -135,7 +135,7 @@ def test_an_incident_summary_with_a_paused_write_points_to_the_card_not_to_itsel
     incident.notify_incident(alert, 6, {"result": "searxng exited", "tools": 3}, post=post)
     assert "paused before a write" not in posts[-1]["text"]
     incident.notify_incident(alert, 6, {"result": "paused", "tools": 1, "pause_settled": {"state": "posted"}}, post=post)
-    assert "HolmesGPT paused before a write" in posts[-1]["text"] and "Reactions on this post do nothing" in posts[-1]["text"]
+    assert "HolmesGPT paused before a tool that needs approval" in posts[-1]["text"] and "Reactions on this post do nothing" in posts[-1]["text"]
     assert f"~{cfg.DECISIONS_CHANNEL}" in posts[-1]["text"]
 
 
@@ -320,3 +320,45 @@ def test_every_listed_alertmanager_is_read_and_one_down_fails_the_fetch(monkeypa
     import pytest
     with pytest.raises(OSError):
         incident.fetch_alerts()
+
+
+def test_critical_alerts_are_investigated_before_warnings():
+    from sre_core.bridge.lib import incident
+    import datetime as dt
+    alerts = [{"fingerprint": "w", "labels": {"severity": "warning"}, "status": {"state": "active"}},
+              {"fingerprint": "c", "labels": {"severity": "critical"}, "status": {"state": "active"}}]
+    state = {"alerts": {"w": {"status": "firing", "last_day": "d", "investigation": {"state": "pending", "queued_at": "2026-01-01T00:00:00Z"}},
+                        "c": {"status": "firing", "last_day": "d", "investigation": {"state": "pending", "queued_at": "2026-01-02T00:00:00Z"}}}}
+    order = [fp for a, fp in incident.plan(alerts, state, "d", dt.datetime(2026, 1, 3, tzinfo=dt.timezone.utc)) if a == "investigate"]
+    assert order == ["c", "w"]                     # critical first, though it was queued later
+
+
+def test_investigations_run_in_parallel_and_their_results_land_in_queue_order(tmp_path, monkeypatch):
+    # live (2026-12-27): one Holmes call at a time left a cluster's alert backlog waiting half an hour
+    import threading, time
+    from sre_core.bridge.lib import github, store
+    monkeypatch.setattr(cfg, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(cfg, "MAX_PARALLEL_INVESTIGATIONS", 3)
+    monkeypatch.setattr(incident.paging, "chat_post", lambda text, **kw: True)
+    monkeypatch.setattr(incident.paging, "journey_post", lambda *a, **k: "")
+    gh = github.LocalIssues(tmp_path / "issues.json")
+    alerts = [{"fingerprint": f"fp{i}", "startsAt": "2026-12-26T14:00:00Z", "status": {"state": "active"},
+               "labels": {"alertname": f"A{i}", "severity": "warning"}, "annotations": {}} for i in range(3)]
+    live, peak, lock = [0], [0], threading.Lock()
+
+    def holmes(prompt, *a, **k):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        time.sleep(0.2)
+        with lock:
+            live[0] -= 1
+        if "A1" in prompt:
+            raise RuntimeError("model down")                  # one failure never stops the others
+        return {"result": "answer for " + ("A0" if "A0" in prompt else "A2"), "tools": 1}
+    state = tmp_path / "state.json"
+    incident.incidents(gh, dry_run=False, state_path=state, holmes=holmes, now=NOW, alerts=alerts, max_runs=3)
+    recs = store.load_state(state)["alerts"]
+    assert peak[0] == 3                                       # all three were in flight together
+    assert recs["fp0"]["investigation"]["state"] == "done" and recs["fp2"]["investigation"]["state"] == "done"
+    assert recs["fp1"]["investigation"]["state"] == "retry"

@@ -51,7 +51,7 @@ _SECRET_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")       # a file n
 # SETTING_ENV overrides the pack, which overrides the default.
 SETTINGS: dict[str, tuple[float, float, float]] = {
     "loop_seconds": (120, 10, 3600),
-    "max_runs_per_tick": (2, 1, 50),
+    "max_runs_per_tick": (4, 1, 50),
     "github_steps_per_tick": (30, 1, 500),
     "investigation_attempts": (3, 1, 10),
     "retry_minutes": (10, 1, 1440),
@@ -66,7 +66,11 @@ SETTINGS: dict[str, tuple[float, float, float]] = {
     "conversation_turn_chars": (4000, 200, 100000),
     "conversation_seed_chars": (8000, 200, 200000),
     "conversation_queue": (3, 1, 50),
-    "conversations": (1, 0, 1),                    # 1: answer DMs and @-mentions; 0: alerts and write approvals only
+    "conversations": (1, 0, 1),
+    "max_parallel_investigations": (4, 1, 32),     # HolmesGPT runs in flight at once within one loop
+    "alert_for_minutes_critical": (2, 1, 120),      # how long a condition holds before a critical alert fires
+    "alert_for_minutes_warning": (5, 1, 240),       # ... before a warning fires
+    "alert_for_minutes_sustained": (15, 1, 1440),   # ... for slow conditions (a pod Pending, a volume filling)                    # 1: answer DMs and @-mentions; 0: alerts and write approvals only
 }
 SETTING_ENV = {"loop_seconds": "OPS_LOOP_SECONDS", "max_runs_per_tick": "OPS_MAX_RUNS_PER_TICK",
                "reinvestigate_cooldown_hours": "SRE_REINVESTIGATE_COOLDOWN_HOURS",

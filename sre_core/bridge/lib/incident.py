@@ -29,6 +29,9 @@ def bridge_alerts(alerts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+SEVERITY_ORDER = {"critical": 0, "warning": 1}       # which queued investigation runs first
+
+
 def plan(alerts: list[dict[str, Any]], state: dict[str, Any], day: str,
          now: dt.datetime | None = None) -> list[tuple[str, str]]:
     """[(action, fingerprint)], cheap GitHub steps first, HolmesGPT runs last:
@@ -66,8 +69,9 @@ def plan(alerts: list[dict[str, Any]], state: dict[str, Any], day: str,
         if inv.get("state") in ("pending", "retry", "running"):     # running = the process died mid-run
             due = common.parse_time(inv.get("next_at")) if inv.get("next_at") else None
             if due is None or due <= now:
-                queued.append((str(inv.get("queued_at") or ""), fp))
-    actions += [("investigate", fp) for _, fp in sorted(queued)]
+                sev = str((present[fp].get("labels") or {}).get("severity") or "")
+                queued.append((SEVERITY_ORDER.get(sev, len(SEVERITY_ORDER)), str(inv.get("queued_at") or ""), fp))
+    actions += [("investigate", fp) for _, _, fp in sorted(queued)]   # critical first, then oldest first
     return actions
 
 
@@ -187,7 +191,7 @@ def notify_incident(alert: dict[str, Any], number: int, run: dict[str, Any], pos
     else:                                   # no issue to open: the investigation itself, in chat
         text = f"{head}local issue #{number}{grounded}\n\n{common.chat_safe(run.get('result', ''))}"
     if (run.get("pause_settled") or {}).get("state") == "posted":   # people reacted here instead of on the card
-        text += (f"\n\n:warning: **HolmesGPT paused before a write.** Approve or deny the :warning: **Write requested** "
+        text += (f"\n\n:warning: **HolmesGPT paused before a tool that needs approval.** Approve or deny the :warning: **Approval requested** "
                  f"card in ~{cfg.DECISIONS_CHANNEL}. Reactions on this post do nothing.")
     props = paging.bridge_props("incident", run)
     if root_id:
@@ -282,6 +286,8 @@ def incidents(gh: github.GitHub, *, dry_run: bool, state_path: Path, fetch=fetch
 
     runs, limit = 0, cfg.MAX_RUNS_PER_TICK if max_runs is None else max_runs
     queue = investigation_queue(state, present, current)
+    # 1. pick this tick's investigations, in queue order (critical first), and record each as started
+    chosen: list[str] = []
     for i, fp in enumerate(queue):
         rec = state["alerts"][fp]
         inv = rec.setdefault("investigation", pending_investigation(stamp))
@@ -306,11 +312,9 @@ def incidents(gh: github.GitHub, *, dry_run: bool, state_path: Path, fetch=fetch
         if runs >= limit:
             common.log(f"{len(queue) - i} investigation(s) wait for the next tick (at most {limit} per tick)")
             break
-        if ready and not ready():                   # HolmesGPT not up yet: no attempt spent
+        if not chosen and ready and not ready():    # HolmesGPT not up yet: no attempt spent
             common.log(f"{len(queue) - i} investigation(s) wait: HolmesGPT is not healthy yet")
             break
-        if checkpoint:
-            checkpoint()                            # heartbeat + critical relay before a slow run
         inv.update(state="running", attempts=int(inv.get("attempts") or 0) + 1, last_run_at=stamp)
         inv.pop("next_at", None)
         state["investigations"][day] = used + 1
@@ -325,9 +329,41 @@ def incidents(gh: github.GitHub, *, dry_run: bool, state_path: Path, fetch=fetch
         if opened:
             inv["journey_post_id"] = opened
             save()
-        prompt = pr.incident_prompt(alert)
         taken.append(("investigate", fp))
-        run = llm.run_holmes_streaming(prompt, alert) if holmes is llm.run_holmes and cfg.approvals_on() else holmes(prompt)
+        chosen.append(fp)
+        runs += 1
+    if not chosen:
+        if not dry_run:
+            store.prune_state(state, current)
+            save()
+        telemetry.METRICS.cap_reached = int(state["investigations"].get(day, 0) >= cfg.DAILY_CAP)
+        return taken
+    if checkpoint:
+        checkpoint()                                # heartbeat + critical relay before the slow runs
+
+    # 2. the slow part, in parallel (settings.max_parallel_investigations): only the HolmesGPT calls; state, chat
+    #    and issues are touched in step 3, in this thread, in queue order
+    def investigate(fp: str) -> tuple[str, str, dict[str, Any]]:
+        prompt = pr.incident_prompt(present[fp])
+        try:
+            run = (llm.run_holmes_streaming(prompt, present[fp]) if holmes is llm.run_holmes and cfg.approvals_on()
+                   else holmes(prompt))
+        except Exception as exc:  # noqa: BLE001 — one failed run never stops the others
+            run = {"result": f"_HolmesGPT failed ({type(exc).__name__})._", "error": True, "ok": False, "tools": 0}
+        return fp, prompt, run
+    width = max(1, min(cfg.MAX_PARALLEL_INVESTIGATIONS, len(chosen)))
+    if width == 1:
+        results = [investigate(fp) for fp in chosen]
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=width, thread_name_prefix="investigate") as pool:
+            results = list(pool.map(investigate, chosen))
+
+    # 3. apply each result, in queue order
+    for fp, prompt, run in results:
+        rec = state["alerts"][fp]
+        inv = rec["investigation"]
+        alert = present[fp]
         if run.get("pause"):
             try:
                 settled = pause_card.settle(run["pause"])
@@ -337,7 +373,6 @@ def incidents(gh: github.GitHub, *, dry_run: bool, state_path: Path, fetch=fetch
             run["pause_settled"] = settled
             if settled.get("state") == "refused" and settled.get("answer"):
                 run["result"] = settled["answer"]
-        runs += 1
         telemetry.METRICS.investigation("incident", run)
         run["record_path"] = store.record_rel(store.record("incident", f"{alert['labels'].get('alertname')}-{fp}", prompt, run))
         if run.get("error"):

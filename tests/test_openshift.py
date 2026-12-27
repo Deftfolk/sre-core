@@ -406,3 +406,22 @@ def test_openshell_monitoring_is_opt_in_and_each_rule_queries_only_its_own_names
             assert r["labels"]["component"] == "openshell" and r["annotations"]["skill"] in skills, r["alert"]
     assert {"OpenShellComponentDown", "SandboxPodCrashLooping", "OpenShellVolumeFilling", "OpenShellRelayRejections",
             "OpenShellSupervisorSessionsLost", "SandboxNotReady"} <= names
+
+
+def test_alert_windows_come_from_settings_by_severity():
+    import json, yaml
+    from pathlib import Path
+    from sre_core import pack, render
+    f = Path(__file__).parent / "fixtures" / "openshift-v3" / "pack.json"
+    d = json.loads(f.read_text())
+    d["integrations"]["openshell"]["monitor"] = True
+    d["integrations"]["openshell"]["service"]["labels"] = {"app.kubernetes.io/name": "openshell"}
+    d.setdefault("settings", {}).update(alert_for_minutes_critical=1, alert_for_minutes_warning=7, alert_for_minutes_sustained=30)
+    p = pack._freeze(d)
+    rules = [r for text in render.openshift_manifests(p, f.parent, "r@sha256:" + "0" * 64, "10.0.0.1").values()
+             for doc in yaml.safe_load_all(text) if doc and doc.get("kind") == "PrometheusRule"
+             for g in doc["spec"]["groups"] for r in g["rules"]]
+    assert rules
+    for r in rules:
+        want = {"critical": "1m", "warning": "7m"}[r["labels"]["severity"]]
+        assert r["for"] in (want, "30m"), r

@@ -119,6 +119,7 @@ DAILY_CAP = int(os.environ.get("SRE_DAILY_CAP", _BUDGETS["daily_cap"]))         
 CHAT_DAILY_CAP = int(os.environ.get("SRE_CHAT_DAILY_CAP", _BUDGETS["chat_daily_cap"]))  # chat runs / day
 LOOP_SECONDS = int(sre_pack.setting(PACK, "loop_seconds"))
 MAX_RUNS_PER_TICK = int(sre_pack.setting(PACK, "max_runs_per_tick"))          # HolmesGPT runs per tick
+MAX_PARALLEL_INVESTIGATIONS = int(sre_pack.setting(PACK, "max_parallel_investigations"))
 MAX_GITHUB_STEPS_PER_TICK = int(sre_pack.setting(PACK, "github_steps_per_tick"))   # still-firing / resolve / reopen
 INVESTIGATION_ATTEMPTS = int(sre_pack.setting(PACK, "investigation_attempts"))   # then left to a human
 RETRY_MINUTES = int(sre_pack.setting(PACK, "retry_minutes"))                     # × attempt number

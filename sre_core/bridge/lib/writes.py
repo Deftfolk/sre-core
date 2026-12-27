@@ -80,7 +80,8 @@ def hold(alert: dict[str, Any], model: str, history: Any, approvals: list[dict],
 
 def card_text(calls: list[dict[str, Any]]) -> str:
     """The exact words the card posts. The verdict requires the re-read post to still be this text."""
-    lines = [":warning: **Write requested:** HolmesGPT paused before running it. Nothing has run."]
+    # upstream decides which tools need approval: a write (run_kubectl_command), but also some reads (a web fetch)
+    lines = [":warning: **Approval requested:** HolmesGPT paused before running a tool that needs approval. Nothing has run."]
     for call in calls:
         desc = call.get("description") or ""
         lines.append(f"- `{call.get('tool_name') or 'tool'}`: {desc}".rstrip(": ").rstrip())

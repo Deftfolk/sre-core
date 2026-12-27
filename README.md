@@ -285,7 +285,14 @@ alerts on upstream signals: a platform Deployment from `observer.platform.deploy
 (`OpenShellComponentDown`, labelled with its `role`), sandbox pods crash-looping or Pending, OpenShell volumes over
 90%, supervisor sessions lost and relay rejections or expiries, and the observer's sandbox readiness. Each alert has
 `component: openshell` and its skill (`openshell-platform`, `agent-sandbox`, `sandbox-remediation`,
-`openshell-relay`, `openshell-storage`). When `integrations.openshell.ca_file` is missing from the secrets directory,
+`openshell-relay`, `openshell-storage`). How long a condition must hold before an alert fires comes from the pack's
+settings: `alert_for_minutes_critical` (default 2; the gateway down is critical), `alert_for_minutes_warning`
+(default 5) and `alert_for_minutes_sustained` (default 15, for a pod staying Pending or a volume filling). The bridge
+investigates critical alerts before warnings, oldest first within a severity. Each loop starts up to
+`settings.max_runs_per_tick` investigations (default 4) and runs them concurrently, up to
+`settings.max_parallel_investigations` HolmesGPT calls at once (default 4); results are applied one at a time, in
+queue order, so the state file has one writer, and one failed run never stops the others.
+When `integrations.openshell.ca_file` is missing from the secrets directory,
 the install builds it from the cluster: the gateway's CA (`ca.crt` of `integrations.openshell.ca_secret`, default
 `openshell-server-tls`) and the cluster's ingress CA.
 
@@ -303,8 +310,18 @@ on 2026-12-27:
   alerts (for example `TargetDown` and `PodDisruptionBudgetAtLimit`). OpenShell monitoring (`monitor: true`) is in
   place: the gateway's own `openshell_server_*` metrics are scraped, and the 14 OpenShell alert rules are loaded and
   healthy.
-- **Not yet exercised on 3.2:** an OpenShell alert firing and going through investigation, and an approved write.
-  No OpenShell alert had fired (OpenShell was healthy), and no write had been approved on 3.2.
+- **An OpenShell failure on 3.2:** the `openshell-dashboard` Deployment was scaled to 0. `OpenShellComponentDown`
+  fired, the bridge took it from the user-workload Alertmanager, and Holmes investigated with the `openshell-platform`
+  skill and upstream's `kubernetes/*` toolsets (12 tool calls). It found the Deployment deliberately at 0 replicas,
+  with no crash, scheduling or image problem, called the cause configuration and requested no write, as the skill
+  says. The replica was restored and the alert resolved. An OpenShell write (a restart that fixes a fault) was not
+  exercised: the scenario's right answer was not to write.
+- **Concurrent investigations on 3.2:** one loop ran four investigations at once (112, 131, 145 and 348 seconds);
+  the batch took 348 seconds instead of 736 one after another. A loop still waits for its slowest investigation
+  before it starts the next batch.
+- **Cards for reads:** upstream also asks approval for some reads (its `internet` toolset's web fetch); such a card
+  says "Approval requested", not "write". The cluster's pack turns `internet` off, since the sandbox has no internet
+  egress.
 
 What that cluster needed:
 
