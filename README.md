@@ -276,7 +276,8 @@ The secrets directory needs `model.env`, the chat setup's tokens and `ids.json`,
 OIDC client secret (`oidc.secret_file`). The kill switch is a ConfigMap:
 `oc -n <namespace> create configmap <prefix>-kill-switch --from-literal=disabled=on` refuses every write; delete it to
 resume. `down_openshift.yml` scales the workloads to zero and stops the sandbox. `tests/fixtures/openshift-v3` is a
-complete OpenShift pack.
+complete OpenShift pack, and [`examples/openshift`](examples/openshift) is the reference pack that ran live as a
+general OpenShift agent (hostnames replaced).
 
 **OpenShell monitoring** (`integrations.openshell.monitor: true`, with `integrations.openshell.service.labels` naming
 the gateway Service's labels): the install adds a ServiceMonitor for the gateway's own `openshell_server_*` metrics

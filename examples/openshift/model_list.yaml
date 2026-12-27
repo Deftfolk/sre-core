@@ -1,0 +1,4 @@
+default:
+  model: openai/<your-model>
+  api_base: "{{ env.OPENAI_API_BASE }}"
+  api_key: "{{ env.OPENAI_API_KEY }}"

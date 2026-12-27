@@ -1,0 +1,277 @@
+{
+  "_doc": "Reference pack: a general OpenShift SRE agent (every warning/critical alert from the platform and user-workload Alertmanagers; HolmesGPT in the cluster's existing OpenShell gateway; upstream's remediation server). The configuration that ran live on 2026-12-27 (README), with the cluster's hostnames replaced by apps.cluster.example.com.",
+  "schema": "sre-pack/v2",
+  "id": "openshift-sre",
+  "namespace": {
+    "label_prefix": "io.openshell.sre.",
+    "state_root": "~/.openshell-sre",
+    "metric_prefix": "sre"
+  },
+  "github": {
+    "incident_repo": "example/shop",
+    "incident_app": "shop-sre"
+  },
+  "mattermost": {
+    "team": "sre",
+    "channels": {
+      "critical": "incidents",
+      "decisions": "incidents",
+      "engineering": "incidents",
+      "conversations": [
+        "ask"
+      ]
+    }
+  },
+  "routing": {
+    "severities": [
+      "critical",
+      "warning"
+    ],
+    "delegated_teams": [],
+    "never_investigate": [
+      "Watchdog"
+    ],
+    "default_owner": "openshell",
+    "default_team": "sre",
+    "skill_by_alert": []
+  },
+  "schedule": {
+    "timezone": "UTC",
+    "health_slots": {
+      "daily": [
+        9,
+        0
+      ]
+    }
+  },
+  "paging": {
+    "ack_prop": "shop_page"
+  },
+  "observer": {
+    "pods": [
+      "openshell"
+    ],
+    "namespaces": [
+      "openshell",
+      "agent-sandbox-system"
+    ],
+    "platform": {
+      "namespaces": [
+        "openshell"
+      ],
+      "sandboxes": [
+        "holmesgpt",
+        "demo-agent"
+      ],
+      "deployments": [
+        {
+          "namespace": "openshell",
+          "name": "openshell",
+          "role": "gateway"
+        },
+        {
+          "namespace": "openshell",
+          "name": "openshell-db",
+          "role": "db"
+        },
+        {
+          "namespace": "openshell",
+          "name": "openshell-dashboard",
+          "role": "dashboard"
+        },
+        {
+          "namespace": "agent-sandbox-system",
+          "name": "agent-sandbox-controller",
+          "role": "controller"
+        },
+        {
+          "namespace": "agent-sandbox-system",
+          "name": "sandbox-router-deployment",
+          "role": "router"
+        }
+      ]
+    }
+  },
+  "integrations": {
+    "prometheus": {
+      "mode": "external",
+      "url": "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
+    },
+    "alertmanager": {
+      "mode": "external",
+      "url": "https://alertmanager-user-workload.openshift-user-workload-monitoring.svc.cluster.local:9095",
+      "token_env": "SRE_SECRET_HOLMES_READER",
+      "also": [
+        "https://alertmanager-main.openshift-monitoring.svc.cluster.local:9094"
+      ]
+    },
+    "observer": {
+      "port": 8080,
+      "url": "http://sre-agent-observer.sre-agent.svc.cluster.local:8080"
+    },
+    "bridge": {
+      "metrics_port": 9110,
+      "slash_port": 8085
+    },
+    "chat": {
+      "kind": "mattermost",
+      "url": "http://sre-ops.sre-ops.svc:8065"
+    },
+    "github": {
+      "enabled": false
+    },
+    "openshell": {
+      "mode": "external",
+      "endpoint": "https://gateway-openshell.apps.cluster.example.com:443",
+      "gateway": "ocp",
+      "workspace": "sre",
+      "service": {
+        "namespace": "openshell",
+        "name": "openshell",
+        "port": 8080,
+        "labels": {
+          "app.kubernetes.io/name": "openshell",
+          "app.kubernetes.io/instance": "openshell"
+        }
+      },
+      "oidc": {
+        "issuer": "https://sso.apps.cluster.example.com/realms/openshell",
+        "client_id": "sre-openshell",
+        "audience": "openshell-api-openshell",
+        "secret_file": "openshell_oidc_client_secret"
+      },
+      "ca_file": "openshell-ca.crt",
+      "insecure": true,
+      "cli_version": "0.1.3",
+      "monitor": true,
+      "ca_secret": "openshell-server-tls"
+    },
+    "remediation": {
+      "enabled": true
+    }
+  },
+  "install": {
+    "target": "openshift",
+    "namespace": "sre-agent",
+    "secret_prefix": "sre-agent",
+    "create_namespace": false
+  },
+  "holmes": {
+    "placement": "sandbox",
+    "model": "default",
+    "toolsets": [],
+    "model_list": "model_list.yaml",
+    "secret_env": {
+      "SRE_SECRET_HOLMES_READER": "holmes-reader-token"
+    },
+    "trust": [
+      "cluster-ca.crt",
+      "service-ca.crt"
+    ],
+    "kubeconfig": {
+      "server": "https://kubernetes.default.svc.cluster.local:443",
+      "token_env": "SRE_SECRET_HOLMES_READER"
+    },
+    "config": {
+      "toolsets": {
+        "prometheus/metrics": {
+          "enabled": true,
+          "config": {
+            "prometheus_url": "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091",
+            "additional_headers": {
+              "Authorization": "Bearer {{ env.SRE_SECRET_HOLMES_READER }}"
+            }
+          }
+        },
+        "kubernetes/core": {
+          "enabled": true
+        },
+        "kubernetes/logs": {
+          "enabled": true
+        },
+        "kubernetes/live-metrics": {
+          "enabled": true
+        },
+        "kubernetes/kube-prometheus-stack": {
+          "enabled": true
+        },
+        "internet": {
+          "enabled": false
+        }
+      }
+    },
+    "sandbox": {
+      "cpu": "500m",
+      "memory": "1Gi",
+      "name": "holmesgpt"
+    }
+  },
+  "budgets": {
+    "daily_cap": 50,
+    "chat_daily_cap": 200
+  },
+  "chat": {
+    "bots": {
+      "sre": "sre"
+    },
+    "slash_trigger": "sre"
+  },
+  "people": {
+    "owners": [
+      "owner"
+    ],
+    "operators": [],
+    "viewers": [],
+    "approvers": [
+      "owner"
+    ]
+  },
+  "eval": {
+    "min_pass_rate": 0.8,
+    "runs": 3,
+    "cases": "evals/cases"
+  },
+  "sandbox": {
+    "egress": [
+      {
+        "host": "kubernetes.default.svc.cluster.local",
+        "port": 443,
+        "tls": "passthrough",
+        "binaries": [
+          "/usr/local/bin/kubectl"
+        ],
+        "allowed_ips": [
+          "172.30.0.0/16"
+        ]
+      },
+      {
+        "host": "thanos-querier.openshift-monitoring.svc.cluster.local",
+        "port": 9091,
+        "tls": "passthrough",
+        "allowed_ips": [
+          "172.30.0.0/16"
+        ]
+      },
+      {
+        "host": "alertmanager-user-workload.openshift-user-workload-monitoring.svc.cluster.local",
+        "port": 9095,
+        "tls": "passthrough",
+        "binaries": [
+          "/usr/bin/curl"
+        ],
+        "allowed_ips": [
+          "172.30.0.0/16"
+        ]
+      }
+    ]
+  },
+  "settings": {
+    "loop_seconds": 60,
+    "holmes_timeout_seconds": 600,
+    "conversations": 1
+  },
+  "paths": {
+    "skills": "skills",
+    "rules": "rules"
+  }
+}
