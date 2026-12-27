@@ -1,6 +1,6 @@
 ---
 name: sre-self-health
-description: The SRE agent's own parts are unhealthy: the bridge stalled or failing investigations, the daily cap used up, the observer down, or the alerting pipeline failing (SreBridgeStalled, SreInvestigationsFailing, SreDailyCapReached, ObserverDown, AlertmanagerNotificationsFailing, PrometheusCannotNotify).
+description: "The SRE agent's own parts are unhealthy: the bridge stalled or failing investigations, the daily cap used up, the observer down, or the alerting pipeline failing (SreBridgeStalled, SreInvestigationsFailing, SreDailyCapReached, ObserverDown, AlertmanagerNotificationsFailing, PrometheusCannotNotify)."
 ---
 
 # sre-self-health

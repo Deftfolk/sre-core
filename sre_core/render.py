@@ -245,9 +245,12 @@ def _yaml_block(key: str, value: Any) -> str:
 def render(pack: Any, pack_dir: Path, eval_url: str | None = None) -> dict[str, str]:
     """{relative path: text} of every rendered file; with eval_url, the eval rendering (see values())."""
     v = values(pack, eval_url)
-    product = [Path(f).name for f in pack["holmes"]["toolsets"]]
-    if "core.yaml" in product or len(set(product)) != len(product):
+    names = [Path(f).name for f in pack["holmes"]["toolsets"]]
+    if "core.yaml" in names or len(set(names)) != len(names):
         raise RenderError("holmes.toolsets: file names must be unique and not core.yaml")
+    # HolmesGPT fails every request on a toolset file with no toolsets in it: such a file is not passed on
+    product = [Path(f).name for f in pack["holmes"]["toolsets"]
+               if not re.fullmatch(r"\s*(#.*\n\s*)*toolsets:\s*(\{\})?\s*", (pack_dir / f).read_text())]
     toolset_files = ["core.yaml", *product]
     base = SANDBOX_DIR if (pack["holmes"]["placement"] == "sandbox" and not eval_url) else CONFIG_DIR
     v["CUSTOM_TOOLSETS"] = "\n".join(f"  - {base}/holmes/toolsets/{f}" for f in toolset_files)

@@ -48,7 +48,7 @@ def test_the_rendered_config_lists_the_core_and_product_toolsets_and_parses():
     files = render.render(*_pack())
     cfg = yaml.safe_load(files["holmes/config.yaml"])
     assert cfg["model"] == "default" and cfg["custom_toolsets"] == [       # where the sandbox receives them (upload)
-        "/sandbox/sre-agent/holmes/toolsets/core.yaml", "/sandbox/sre-agent/holmes/toolsets/deftfolk.yaml"]
+        "/sandbox/sre-agent/holmes/toolsets/core.yaml"]                    # the fixture's own file has no toolsets
     assert cfg["custom_skill_paths"] == ["/sandbox/sre-agent/skills"]
     ev = yaml.safe_load(render.render(*_pack(), eval_url="http://host.containers.internal:1")["holmes/config.yaml"])
     assert ev["custom_toolsets"][0] == "/etc/sre-agent/holmes/toolsets/core.yaml"   # the eval container mounts them
@@ -174,3 +174,17 @@ def test_a_product_skill_replaces_the_core_skill_of_the_same_name(tmp_path):
     (d / "skills" / "container-crashloop" / "SKILL.md").write_text("---\nname: container-crashloop\ndescription: x\n---\n")
     assert "skills/container-crashloop/SKILL.md" not in render.render(p, d)
     assert "@@" not in render.render(*_pack())["skills/agent-sandbox/SKILL.md"]
+
+
+def test_every_rendered_skill_has_frontmatter_holmesgpt_can_parse():
+    # live (2026-12-27): a description with ": " in it made HolmesGPT drop the sre-self-health skill
+    for rel, text in render.render(*_pack()).items():
+        if rel.startswith("skills/") and rel.endswith("SKILL.md"):
+            fm = yaml.safe_load(text.split("---")[1])
+            assert isinstance(fm, dict) and fm.get("name") and fm.get("description"), rel
+
+
+def test_a_toolset_file_without_toolsets_is_not_passed_to_holmesgpt():
+    # live (2026-12-27): HolmesGPT failed every /api/chat request on a custom toolset file holding `toolsets: {}`
+    cfg = yaml.safe_load(render.render(*_pack())["holmes/config.yaml"])
+    assert all(not p.endswith("/deftfolk.yaml") for p in cfg["custom_toolsets"])

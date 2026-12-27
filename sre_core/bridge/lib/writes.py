@@ -184,6 +184,6 @@ def investigate(prompt: str, alert: dict[str, Any], model: str, send: Callable[[
     answer = clean(answer or "") or "_(no answer)_"
     # A model that stops at its output limit has not finished: the bridge would otherwise store it as done.
     truncated = "finish_reason: length" in answer or "finish_reason: max_tokens" in answer
-    outcome = "error" if truncated and not held else ("ok" if ok else "ungrounded")
+    outcome = "error" if truncated and not held else ("ok" if ok or held else "ungrounded")   # a write request is an answer
     return {"outcome": outcome, "answer": answer, "tools": len(calls), "tools_ok": ok, "tool_calls": calls,
             "seconds": round(time.monotonic() - started), "pause": held}

@@ -28,8 +28,8 @@ sre-core does not rebuild what HolmesGPT has. It integrates what upstream does n
 - Holmes runs with `ENABLE_CHAT_API_TOOL_APPROVAL=true` and a stable `HOLMES_APPROVAL_SIGNING_KEY`. A write tool,
   such as the Kubernetes Remediation MCP server's `run_kubectl_command`, pauses the stream with
   `approval_required` before it runs.
-- The bridge posts one top-level card from its own bot in the decisions channel. The card states each tool and
-  what it does.
+- The bridge posts one top-level card from its own bot in the decisions channel. The card states each tool, what it
+  does and its exact arguments (for example `scale deployment web -n shop --replicas=2`).
 - An approver reacts with a check mark, or a cross to deny. The bridge re-reads the card and its reactions from the
   chat server: the bot's own unedited, top-level, non-webhook post, and only reactions by an approver's account ID.
   A deny wins.
@@ -40,6 +40,38 @@ sre-core does not rebuild what HolmesGPT has. It integrates what upstream does n
 
 Podman workloads have no upstream remediation tool: on a Podman product Holmes investigates and recommends, and a
 human runs the fix.
+
+### Remediation on OpenShift (tested 2026-12-27)
+
+Upstream's Kubernetes Remediation MCP server, rendered from upstream's Helm chart
+(`mcpAddons.kubernetesRemediation.enabled=true`), with Holmes in the OpenShell sandbox. A denied
+`kubectl scale` left the Deployment unchanged; an approved one ran once and the replicas changed. Holmes gets the
+server exactly as upstream's chart renders its `mcp_servers` entry, with the token as a placeholder:
+
+```json
+"holmes": {"config": {"mcp_servers": {"kubernetes_remediation": {
+  "description": "Kubernetes remediation & deep diagnostics - execute kubectl and run diagnostic pods",
+  "approval_required_tools": ["run_kubectl_command"],
+  "config": {"url": "http://<release>-k8s-remediation-mcp-server.<ns>.svc.cluster.local:8000/mcp",
+             "mode": "streamable-http",
+             "extra_headers": {"Authorization": "Bearer {{ env.SRE_TOOLSET_REMEDIATION }}"}}}}}},
+"sandbox": {"egress": [{"host": "<release>-k8s-remediation-mcp-server.<ns>.svc.cluster.local", "port": 8000,
+  "rules": [{"method": "POST", "path": "/mcp"}, {"method": "GET", "path": "/mcp"}],
+  "credential": {"env": "SRE_TOOLSET_REMEDIATION", "auth_style": "bearer", "header_name": "authorization"}}]}
+```
+
+Three things the chart does not do for this setup:
+
+- **OpenShift's `restricted-v2` refuses the server's pod**: the chart pins `runAsUser: 1000` and ignores
+  `openshift: true`. Remove that field and let OpenShift assign the user.
+- **Its NetworkPolicy admits only pods labelled `app: holmes`** in its own namespace. Holmes connects from the
+  OpenShell supervisor in the gateway's namespace: disable the chart's policy and admit those pods instead.
+- **The token Secret must hold the token without a trailing newline** (`--from-literal`, not a file from `echo`),
+  or the server answers 401 to the right token.
+
+The chart's ClusterRole lets the server patch, scale and delete workloads, exec into pods and patch nodes across the
+cluster. A write still runs only after an approver's check mark on the card; narrow the role to the namespaces you
+want Holmes to repair.
 
 ## Architecture
 
