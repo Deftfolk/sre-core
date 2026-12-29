@@ -190,7 +190,7 @@ def fixture_files(case: dict[str, Any]) -> dict[str, str]:
     Alertmanager's /api/v2/alerts answer (alerts.txt)."""
     fx, out = case.get("fixtures") or {}, {}
     for route, value in fx.items():
-        if route in ("prometheus", "prometheus_queries"):     # the runner's eval Prometheus (eval_prometheus.py)
+        if route in ("prometheus", "prometheus_queries", "history"):   # served by the runner (eval_prometheus.py)
             continue
         if not _ROUTE.match(str(route)):
             raise ValueError(f"{case.get('name')}: bad fixture route {route!r}")

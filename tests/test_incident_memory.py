@@ -132,3 +132,30 @@ def test_the_toolset_reaches_the_bridge_like_the_observer_and_the_eval_serves_fi
         assert server.route("/v1/incidents/WorkerDown", {}) == (200, "WorkerDown: 3 occurrence(s)")
     finally:
         ocfg.FIXTURES = old
+
+
+def test_the_eval_answers_a_cases_frozen_incident_memory_with_the_bridges_own_code(tmp_path):
+    from sre_core import eval_prometheus as ep
+    from sre_core.observer import config as ocfg
+    case = {"name": "trends", "question": "what recurred?", "expect": {"root_cause": ["x"]}, "fixtures": {"history": {
+        "state": {"aa11bb22": {"alertname": "WorkerDown", "status": "resolved", "issue": 52,
+                               "opened_at": "now-1d6h", "resolved_at": "now-1d5h10m"}},
+        "investigations": [{"kind": "incident", "key": "WorkerDown-aa11bb22", "at": "now-1d6h", "model": "m",
+                            "ok": True, "answer": "Diagnosis: OOM-killed at startup", "tool_calls": [{"tool": "x_logs"}]}]}}}
+    now = dt.datetime.now(UTC).replace(microsecond=0)
+    run = ep.anchored(case, now)
+    assert run["fixtures"]["history"]["state"]["aa11bb22"]["opened_at"] == (now - dt.timedelta(hours=30)).isoformat()
+    assert ep.SERIES_KEYS[-1] == "history" and not any(f.startswith("history") for f in
+                                                         __import__("sre_core.evals").evals.fixture_files(run))
+    fx = tmp_path / "fx"
+    fx.mkdir()
+    (fx / ep.HISTORY_FILE).write_text(json.dumps(run["fixtures"]["history"]))
+    old = ocfg.FIXTURES
+    ocfg.FIXTURES = fx
+    try:
+        code, text = server.route("/v1/incidents/WorkerDown", {})
+        assert code == 200 and "1 occurrence(s)" in text and "time to resolve: median 50m" in text
+        assert "OOM-killed at startup" in server.route("/v1/investigations", {"count": ["1"]})[1]
+        assert "WorkerDown" in server.route("/v1/incidents", {"days": ["7"]})[1]
+    finally:
+        ocfg.FIXTURES = old

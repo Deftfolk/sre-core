@@ -183,7 +183,8 @@ the gateway's host alias; OpenShift: the bridge Service; `integrations.bridge.ur
 `conversations/`), answers plain text bounded to 12,000 characters, and validates the alert name. Every request needs
 the observer's bearer token, mounted read-only into the bridge; without a token there is no data. In the sandbox the
 supervisor adds that token on these three GET routes only. In the eval the routes come from the case's fixtures
-(`incidents`, `incidents__<AlertName>`, `investigations`).
+(`incidents`, `incidents__<AlertName>`, `investigations`), or, more faithfully, from `fixtures.history`: the bridge's
+state and records as it writes them (relative `now-…` times allowed), answered by the bridge's own code.
 
 ## How an incident flows
 

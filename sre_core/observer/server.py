@@ -53,10 +53,30 @@ def authorized(header: str | None, token: str) -> bool:
     return hmac.compare_digest(header[len("Bearer "):].strip().encode(), token.encode())
 
 
-def fixture(parts: list[str]) -> tuple[int, str] | None:
+def _frozen_history(hf: Path, parts: list[str], query: dict[str, str]) -> tuple[int, str]:
+    """The case's frozen incident memory, answered by the bridge's own code (bridge.lib.history) as in production."""
+    import tempfile
+    from ..bridge.lib import history
+    frozen = json.loads(hf.read_text())
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp)
+        (data / "history").mkdir()
+        (data / "history" / "state.json").write_text(json.dumps({"alerts": frozen.get("state") or {}}))
+        for i, rec in enumerate(frozen.get("investigations") or []):
+            at = str(rec.get("at") or "1970-01-01T00:00:00+00:00")
+            day = data / "investigations" / at[:10]
+            day.mkdir(parents=True, exist_ok=True)
+            (day / f"{at[11:19].replace(':', '')}-{i:03d}-{rec.get('kind', 'incident')}.json").write_text(json.dumps(rec))
+        return history.answer("/" + "/".join(parts), query, data)
+
+
+def fixture(parts: list[str], query: dict[str, str] | None = None) -> tuple[int, str] | None:
     """Fixtures mode (evals): /v1/<a>/<b> is served from <fixtures>/<a>__<b>.txt; never the live host."""
     if config.FIXTURES is None:
         return None
+    hf = config.FIXTURES / "history.json"
+    if parts[1:2] in (["incidents"], ["investigations"]) and hf.is_file():
+        return _frozen_history(hf, parts, query)
     name = "__".join(parts[1:])
     f = config.FIXTURES / f"{name}.txt"
     if not FIXTURE_NAME.match(name) or not f.is_file():
@@ -76,7 +96,7 @@ def route(path: str, query: dict[str, list[str]]) -> tuple[int, str]:
     """Pure dispatch: (status, body). Raises nothing; podman_ro.UsageError becomes 400."""
     q = {k: v[0] for k, v in query.items() if v}
     parts = [p for p in path.split("/") if p]
-    canned = fixture(parts) if parts[:1] == ["v1"] else None
+    canned = fixture(parts, q) if parts[:1] == ["v1"] else None
     if canned is not None:
         return canned
     try:
