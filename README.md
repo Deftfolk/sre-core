@@ -590,6 +590,9 @@ What the eval exercises:
 - **The product's own toolsets.** In the eval rendering only, their `sandbox.egress` hosts (plain HTTP) point at the
   fixtures observer, which serves the case's product routes (`/v1/<a>/<b>` from the fixture `<a>__<b>`). The
   production rendering and its checksum are unchanged.
+- **The incident memory in an eval** is answered by the bridge's own code: from the case's `fixtures.history`, else
+  from an empty memory (200, "no incidents recorded"), as the bridge answers in production. The incident-memory
+  toolset passes its startup check either way (3.5.2).
 
 ## Repository layout
 
@@ -617,7 +620,7 @@ What the eval exercises:
 
 ## Status
 
-**Last release: 3.5.1.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
+**Last release: 3.5.2.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
 pauses from Mattermost. 3.1 adds the OpenShift install (`docs/MIGRATION-3.1.md`), tested end to end in a test
 namespace; 3.2 adds use cases, both OpenShift Alertmanagers and OpenShell monitoring, and runs as a cluster's agent.
 3.3 runs every Podman part in a container; 3.4 adds a real eval (a pinned, backfilled Prometheus and the pack's

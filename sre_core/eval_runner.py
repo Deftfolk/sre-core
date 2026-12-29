@@ -171,8 +171,10 @@ def eval_files(pack: Any, pack_dir: Path, eval_url: str) -> dict[str, str]:
 
 # The routes HolmesGPT's toolset prerequisite checks call. HolmesGPT re-checks them while it runs, not only at start,
 # so every case keeps answering them (with empty lists unless the case has its own): a case without a sandboxes
-# fixture must not leave the sandbox toolset FAILED for the cases after it.
-PREREQUISITE_FIXTURES = {"ps.txt": "[]", "sandboxes.txt": "[]"}
+# fixture must not leave the sandbox toolset FAILED for the cases after it. The incident memory starts empty, as the
+# bridge's does: its routes answer 200 ("no incidents recorded") unless the case has fixtures.history.
+PREREQUISITE_FIXTURES = {"ps.txt": "[]", "sandboxes.txt": "[]",
+                         "history.json": '{"investigations": [], "state": {}}'}
 
 
 def case_fixtures(case: dict[str, Any]) -> dict[str, str]:
@@ -181,7 +183,7 @@ def case_fixtures(case: dict[str, Any]) -> dict[str, str]:
 
 
 def seed_fixtures(cases: list[dict[str, Any]]) -> dict[str, str]:
-    """Every route any case serves (first case wins), plus empty ps and sandboxes lists: what the fixtures
+    """Every route any case serves (first case wins), plus the prerequisite routes' empty answers: what the fixtures
     observer holds while HolmesGPT starts and checks its toolsets' prerequisites."""
     seed: dict[str, str] = {}
     for case in cases:

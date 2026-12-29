@@ -364,3 +364,17 @@ def test_every_case_keeps_answering_the_toolset_prerequisite_routes():
     assert files["sandboxes.txt"] == "[]" and "app" in files["ps.txt"]                   # own ps, empty sandboxes
     own = {**plain, "fixtures": {"sandboxes": [{"name": "hermes"}]}}
     assert "hermes" in eval_runner.case_fixtures(own)["sandboxes.txt"] and eval_runner.case_fixtures(own)["ps.txt"] == "[]"
+
+
+def test_the_incident_memory_answers_from_startup_and_in_every_case_like_the_bridge(tmp_path):
+    # an adopter's real eval (2026-12-29): /v1/incidents was 404 at startup, so the incident-memory toolset's
+    # prerequisite failed and stayed FAILED for the whole run
+    from sre_core import eval_runner as er
+    from sre_core.observer import server
+    seed = er.seed_fixtures([{"name": "c", "fixtures": {}}])
+    assert json.loads(seed["history.json"]) == {"investigations": [], "state": {}}
+    assert "history.json" in er.case_fixtures({"name": "c", "fixtures": {}})
+    f = tmp_path / "history.json"
+    f.write_text(seed["history.json"])
+    code, body = server._frozen_history(f, ["v1", "incidents"], {"days": "1"})
+    assert code == 200 and "no incidents recorded" in body
