@@ -67,6 +67,8 @@ SETTINGS: dict[str, tuple[float, float, float]] = {
     "conversation_seed_chars": (8000, 200, 200000),
     "conversation_queue": (3, 1, 50),
     "conversations": (1, 0, 1),
+    "direct_messages": (1, 0, 1),                  # 1: a direct message to the bot is a question (conversations on)
+    "digest": (1, 0, 1),                           # 1: the weekday digest in the decisions channel
     "max_parallel_investigations": (4, 1, 32),     # HolmesGPT runs in flight at once within one loop
     "alert_for_minutes_critical": (2, 1, 120),      # how long a condition holds before a critical alert fires
     "alert_for_minutes_warning": (5, 1, 240),       # ... before a warning fires
@@ -88,6 +90,9 @@ def setting(pack: Any, name: str) -> float:
         return type(default)(sec[name])
     return default
 
+
+# mac-only: people read chat on one machine (no phone push, no dead-man switch); off-host: ntfy and the dead-man ping
+PAGING_MODES = ("mac-only", "off-host")
 
 # One Alertmanager matcher (its API's `filter` parameter): label, operator, a double-quoted value.
 ALERT_MATCHER = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,63}(=|!=|=~|!~)"[^"\\\n]{0,500}"$')
@@ -175,12 +180,15 @@ def validate(data: Any) -> list[str]:
     mm = _keys(p, "mattermost", d.get("mattermost"), {"team", "channels"})
     if mm and not (isinstance(mm.get("team"), str) and _NAME.match(mm["team"])):
         p.append("mattermost.team: a team name")
-    ch = _keys(p, "mattermost.channels", mm.get("channels"), {"critical", "decisions", "engineering", "conversations"}) if mm else {}
-    for k in ("critical", "decisions", "engineering"):
+    ch = _keys(p, "mattermost.channels", mm.get("channels"), {"critical", "decisions", "engineering", "conversations"},
+               frozenset({"free", "non_critical"})) if mm else {}
+    for k in ("critical", "decisions", "engineering") + (("non_critical",) if "non_critical" in ch else ()):
         if ch and not (isinstance(ch.get(k), str) and _NAME.match(ch[k])):
             p.append(f"mattermost.channels.{k}: a channel name")
     if ch:
         _names(p, "mattermost.channels.conversations", ch.get("conversations"), 0)
+        if "free" in ch:        # answered without a mention: every message from an allowed person is a question
+            _names(p, "mattermost.channels.free", ch.get("free"), 0)
 
     rt = _keys(p, "routing", d.get("routing"), {"severities", "delegated_teams", "never_investigate",
                                                 "default_owner", "default_team"},
@@ -214,9 +222,11 @@ def validate(data: Any) -> list[str]:
                 for k, v in slots.items()):
             p.append("schedule.health_slots: {name: [hour 0-23, minute 0-59]}")
 
-    pg = _keys(p, "paging", d.get("paging"), {"ack_prop"})
+    pg = _keys(p, "paging", d.get("paging"), {"ack_prop"}, frozenset({"mode"}))
     if pg and not (isinstance(pg.get("ack_prop"), str) and _PROP.match(pg["ack_prop"])):
         p.append("paging.ack_prop: a Mattermost post prop name")
+    if pg and "mode" in pg and pg["mode"] not in PAGING_MODES:
+        p.append(f"paging.mode: one of {', '.join(PAGING_MODES)}")
 
     ob = _keys(p, "observer", d.get("observer"), {"pods"},
                frozenset({"redact", "deploy_history", "test_report", "textfile_dir", "namespaces", "platform", "plugins"})
@@ -634,6 +644,32 @@ def remediation(pack: Any) -> dict[str, Any] | None:
 
 REMEDIATION_TOKEN_ENV = "SRE_TOOLSET_REMEDIATION"
 
+# The GitHub App the bridge opens incident issues as: {file the bridge reads in GITHUB_SECRET_DIR: secrets-dir file}
+GITHUB_SECRET_FILES = {"app-id": "github_app_id", "installation-id": "github_installation_id", "app.pem": "github_app.pem"}
+
+
+def github_enabled(pack: Any) -> bool:
+    """Incident issues on GitHub: integrations.github.enabled (on unless a v2 pack turns it off)."""
+    if pack.get("schema") != SCHEMA_V2:
+        return True
+    return bool(((pack.get("integrations") or {}).get("github") or {}).get("enabled", True))
+
+
+def heartbeat_stale_seconds(pack: Any) -> int:
+    """When the bridge's heartbeat file is old enough to call its main loop hung. The loop writes it at the start of
+    every iteration and before every batch of HolmesGPT runs; a batch of up to max_runs_per_tick runs, at most
+    max_parallel_investigations at once, each bounded by holmes_timeout_seconds, can run longer than a loop. Never
+    under 1200 s."""
+    batches = -(-int(setting(pack, "max_runs_per_tick")) // int(setting(pack, "max_parallel_investigations")))
+    return max(1200, int(setting(pack, "loop_seconds")) + batches * int(setting(pack, "holmes_timeout_seconds")) + 300)
+
+
+def heartbeat_probe(pack: Any, data_dir: str = "/var/lib/ops-agent") -> list[str]:
+    """The bridge's liveness command: fails when the heartbeat file is missing or older than heartbeat_stale_seconds
+    (the /metrics thread answers even when the main loop hangs)."""
+    return ["python", "-c", f"import os,sys,time; sys.exit(time.time() - os.path.getmtime('{data_dir}/heartbeat') "
+                            f"> {heartbeat_stale_seconds(pack)})"]
+
 
 def secret_env(pack: Any) -> dict[str, str]:
     """{env var: secrets-dir file} of the real values HolmesGPT's sandbox receives as secret env (holmes.secret_env)."""
@@ -879,7 +915,10 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         if bu and not (isinstance(bu.get(k), int) and not isinstance(bu.get(k), bool) and 1 <= bu[k] <= 10000):
             p.append(f"budgets.{k}: 1-10000 runs per day")
 
-    ch = _keys(p, "chat", d.get("chat"), {"bots", "slash_trigger"}, frozenset({"agent_label"}))
+    ch = _keys(p, "chat", d.get("chat"), {"bots", "slash_trigger"}, frozenset({"agent_label", "conversation_epoch"}))
+    if ch and "conversation_epoch" in ch and not (isinstance(ch["conversation_epoch"], str)
+                                                  and re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", ch["conversation_epoch"])):
+        p.append("chat.conversation_epoch: a short opaque string (change it to forget every earlier conversation turn)")
     if ch and "agent_label" in ch and not (isinstance(ch["agent_label"], str) and re.fullmatch(r"[A-Za-z0-9 ._-]{1,60}", ch["agent_label"])):
         p.append("chat.agent_label: plain text, how the agent signs its answers")
     bots = _keys(p, "chat.bots", ch.get("bots"), {"sre"}) if ch else {}

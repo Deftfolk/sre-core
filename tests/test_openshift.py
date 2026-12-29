@@ -438,3 +438,20 @@ def test_the_bridge_serves_incident_memory_on_its_service_with_the_observer_toke
     assert vol["secret"]["secretName"].endswith("-observer-token")
     names = render.openshift_names(p)
     assert render.values(p)["BRIDGE_URL"] == f"http://{names['bridge']}.{names['namespace']}.svc.cluster.local:9110"
+
+
+def test_the_cluster_bridge_mounts_the_github_app_only_when_issues_are_on_and_probes_its_heartbeat(tmp_path):
+    d = _d()
+    d["integrations"]["github"] = {"enabled": True}
+    docs, p, _ = _manifests(tmp_path, d)
+    bridge = [x for x in docs["30-workloads.yaml"] if x["kind"] == "Deployment" and x["metadata"]["name"].endswith("-bridge")][0]
+    spec = bridge["spec"]["template"]["spec"]
+    c = spec["containers"][0]
+    assert {"name": "GITHUB_SECRET_DIR", "value": "/run/secrets/github"} in c["env"]
+    assert {"name": "github-app", "mountPath": "/run/secrets/github", "readOnly": True} in c["volumeMounts"]
+    assert {"name": "github-app", "secret": {"secretName": render.openshift_names(p)["github"]}} in spec["volumes"]
+    assert c["livenessProbe"]["exec"]["command"] == pack.heartbeat_probe(p)
+    d["integrations"]["github"] = {"enabled": False}
+    docs, _, _ = _manifests(tmp_path / "off", d)
+    bridge = [x for x in docs["30-workloads.yaml"] if x["kind"] == "Deployment" and x["metadata"]["name"].endswith("-bridge")][0]
+    assert not any(v["name"] == "github-app" for v in bridge["spec"]["template"]["spec"]["volumes"])

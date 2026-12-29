@@ -195,7 +195,8 @@ def notify_incident(alert: dict[str, Any], number: int, run: dict[str, Any], pos
                  f"card in ~{cfg.DECISIONS_CHANNEL}. Reactions on this post do nothing.")
     props = paging.bridge_props("incident", run)
     if root_id:
-        return bool(paging.journey_post(text, root_id=root_id, props=props, post=post))
+        return bool(paging.journey_post(text, root_id=root_id, props=props, post=post,
+                                        channel=paging.journey_channel(labels.get("severity", ""))))
     return paging.chat_post(text, post=post, props=props)
 
 
@@ -325,7 +326,7 @@ def incidents(gh: github.GitHub, *, dry_run: bool, state_path: Path, fetch=fetch
             f":hourglass_flowing_sand: **Investigating** `{common.chat_safe(labels.get('alertname'), 80)}` "
             f"({common.chat_safe(labels.get('severity') or 'warning', 20)}). Reading workload state, logs and "
             f"metrics. Nothing is changed. A write, if HolmesGPT asks for one, is posted for approval in "
-            f"~{cfg.DECISIONS_CHANNEL}.")
+            f"~{cfg.DECISIONS_CHANNEL}.", channel=paging.journey_channel(labels.get("severity") or "warning"))
         if opened:
             inv["journey_post_id"] = opened
             save()
@@ -377,7 +378,8 @@ def incidents(gh: github.GitHub, *, dry_run: bool, state_path: Path, fetch=fetch
         run["record_path"] = store.record_rel(store.record("incident", f"{alert['labels'].get('alertname')}-{fp}", prompt, run))
         if run.get("error"):
             paging.journey_post(f"The investigation did not finish ({common.chat_safe(run.get('result', ''), 500)}).",
-                                root_id=str(inv.get("journey_post_id") or ""))
+                                root_id=str(inv.get("journey_post_id") or ""),
+                                channel=paging.journey_channel((alert.get("labels") or {}).get("severity") or "warning"))
             if inv["attempts"] >= cfg.INVESTIGATION_ATTEMPTS:
                 inv["state"] = "failed"
                 save()

@@ -101,6 +101,12 @@ state on Podman passes `sre_observer_mounts` (read-only directories) and `sre_ex
 - A test install next to a live one needs its own `integrations.openshell.workspace` (providers are per workspace)
   and `settings.conversations: 0` when it shares a chat bot.
 - An alert storm is worked concurrently (`settings.max_parallel_investigations`), critical first.
+- Behaviour your old bridge had through environment variables is now in the pack: free channels, direct messages,
+  the conversation epoch, the digest, the paging mode and where non-critical investigations are shown (README,
+  "Chat, paging, GitHub issues and liveness"). Check each one; the defaults are digest on, paging `off-host`, and
+  every investigation shown in the critical channel.
+- GitHub issues are on unless `integrations.github.enabled` is false; then the install needs `github_app_id`,
+  `github_installation_id` and `github_app.pem` in the secrets directory.
 
 See the README for the details behind each step, `CONTRACT.md` for the roles and the approval rule, and
 `docs/TOPOLOGY.md` for hardening.

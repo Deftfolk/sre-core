@@ -378,6 +378,27 @@ An Alertmanager behind basic auth (`integrations.alertmanager.auth: true`, with 
 secrets directory) is read by HolmesGPT through its sandbox credential and by the bridge and the observer through a
 `user:password` file mounted read-only into those two containers (`ALERTMANAGER_BASIC_AUTH_FILE`).
 
+**Chat, paging, GitHub issues and liveness (both targets).** The bridge reads these from the pack; the environment
+variable in brackets still overrides each one:
+
+- `mattermost.channels.free`: channels where every message from an owner or operator is a question, without a
+  mention (`CHATOPS_FREE_CHANNELS`). `settings.direct_messages` (default 1): a direct message to the bot is a question
+  (`CHATOPS_DIRECT_MESSAGES`). `chat.conversation_epoch`: an opaque string; changing it makes the bridge forget every
+  earlier conversation turn (`CONVERSATION_EPOCH`).
+- `settings.digest` (default 1): the weekday digest in the decisions channel (`CHATOPS_DIGEST`).
+- `paging.mode`: `off-host` (the default: phone push and the dead-man ping are expected, and
+  `OffHostPagingNotConfigured` fires while they are missing) or `mac-only` (`PAGING_MODE`).
+- `mattermost.channels.non_critical`: where the investigation of a non-critical alert is shown (its progress line and
+  findings). The default is the critical channel; critical alerts always use the critical channel.
+- Viewers (`people.viewers`, resolved into `ids.json` by chat setup) read but cannot ask the agent (`CHATOPS_VIEWER_IDS`).
+  Chat setup also creates the free and non-critical channels and adds the bot to them.
+- GitHub issues (`integrations.github.enabled`, on unless a pack turns it off) need the incident App's files in the
+  secrets directory: `github_app_id`, `github_installation_id` and `github_app.pem` (each 0600). The install refuses to
+  run without them and mounts them read-only into the bridge at `/run/secrets/github`.
+- The bridge's liveness probe checks its main loop's heartbeat file. The probe fails when the file is older than the
+  loop time plus a full batch of HolmesGPT runs plus 300 s, and never fails before 1200 s; Kubernetes or Podman then
+  restarts the bridge. The `/metrics` endpoint runs in its own thread, so it keeps answering when the loop hangs.
+
 sre-core ships as a signed container image and an Ansible collection (`deftfolk.sre_core`). A product verifies
 the image, pins it by digest and runs the collection's playbooks with its pack:
 
@@ -590,11 +611,12 @@ What the eval exercises:
 
 ## Status
 
-**Last release: 3.4.0.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
+**Last release: 3.5.0.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
 pauses from Mattermost. 3.1 adds the OpenShift install (`docs/MIGRATION-3.1.md`), tested end to end in a test
 namespace; 3.2 adds use cases, both OpenShift Alertmanagers and OpenShell monitoring, and runs as a cluster's agent.
 3.3 runs every Podman part in a container; 3.4 adds a real eval (a pinned, backfilled Prometheus and the pack's
-egress redirected to fixtures) and incident-history tools served by the bridge. What was and was not exercised live
+egress redirected to fixtures) and incident-history tools served by the bridge. 3.5 moves the bridge's chat and paging settings into the pack, mounts the GitHub App's files and makes the
+bridge's liveness its main loop's heartbeat. What was and was not exercised live
 is listed under the installs above. [Deftfolk](https://github.com/Deftfolk) runs 3.3.1 on Podman; products adopt a
 release as described in [`docs/ADOPTING.md`](docs/ADOPTING.md).
 

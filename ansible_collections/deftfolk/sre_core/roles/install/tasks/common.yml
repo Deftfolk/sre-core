@@ -84,6 +84,29 @@
   loop_control: {label: "{{ item.item }}"}
   when: not ansible_check_mode
 
+- name: The bridge's install facts (GitHub issues, liveness probe)
+  ansible.builtin.set_fact:
+    sre_bridge: "{{ sre_pack_file | deftfolk.sre_core.sre_bridge_facts }}"
+  environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
+
+- name: GitHub issues need the incident App's files (integrations.github.enabled)
+  ansible.builtin.stat:
+    path: "{{ sre_secrets_dir }}/{{ item }}"
+  loop: "{{ sre_bridge.github_files.values() | list if sre_bridge.github else [] }}"
+  register: sre_github_files
+
+- name: The incident App's files are present
+  ansible.builtin.assert:
+    that: "item.stat.exists and item.stat.size > 0 and item.stat.mode == '0600'"
+    fail_msg: >-
+      {{ item.item }}: GitHub issues are on (integrations.github.enabled); put the incident App's
+      {{ {'github_app_id': 'App ID', 'github_installation_id': 'installation ID', 'github_app.pem': 'private key (PEM)'}[item.item] }}
+      in {{ sre_secrets_dir }}/{{ item.item }} (mode 0600), or set integrations.github.enabled false
+    quiet: true
+  loop: "{{ sre_github_files.results }}"
+  loop_control: {label: "{{ item.item }}"}
+  when: not ansible_check_mode
+
 - name: Read the secrets (in memory only)
   ansible.builtin.set_fact:
     sre_sec: >-
@@ -98,6 +121,11 @@
       {%-   set _ = out.update({f: lookup('ansible.builtin.file', sre_secrets_dir ~ '/' ~ f, errors='ignore') | trim}) -%}
       {%- endfor -%}{{ out }}
     sre_ids: "{{ lookup('ansible.builtin.file', sre_secrets_dir ~ '/ids.json', errors='ignore') | default('{}', true) | from_json }}"
+    sre_github_sec: >-
+      {%- set out = {} -%}
+      {%- for k, f in (sre_bridge.github_files.items() if sre_bridge.github else []) -%}
+      {%-   set _ = out.update({k: lookup('ansible.builtin.file', sre_secrets_dir ~ '/' ~ f, errors='ignore', rstrip=false)}) -%}
+      {%- endfor -%}{{ out }}
     sre_model_env: >-
       {%- set out = {} -%}
       {%- for line in (lookup('ansible.builtin.file', sre_secrets_dir ~ '/model.env', errors='ignore') or '').splitlines() -%}

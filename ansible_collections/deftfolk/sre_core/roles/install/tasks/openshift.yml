@@ -115,7 +115,8 @@
                           'MATTERMOST_SLASH_TOKEN': sre_sec.slash_token | default(''),
                           'ACTIONS_APPROVER_IDS': (sre_ids.approver_ids | default([])) | join(','),
                           'CHATOPS_OWNER_IDS': (sre_ids.owner_ids | default([])) | join(','),
-                          'CHATOPS_OPERATOR_IDS': (sre_ids.operator_ids | default([])) | join(',')} | deftfolk.sre_core.sre_secret_data)},
+                          'CHATOPS_OPERATOR_IDS': (sre_ids.operator_ids | default([])) | join(','),
+                          'CHATOPS_VIEWER_IDS': (sre_ids.viewer_ids | default([])) | join(',')} | deftfolk.sre_core.sre_secret_data)},
           {'apiVersion': 'v1', 'kind': 'Secret', 'type': 'Opaque',
            'metadata': {'name': sre_n.observer_token, 'namespace': sre_n.namespace},
            'data': ({'token': sre_sec.observer_token} | deftfolk.sre_core.sre_secret_data)},
@@ -124,7 +125,10 @@
            'data': ({'ca.crt': lookup('ansible.builtin.file', sre_secrets_dir ~ '/' ~ sre_gw.ca_file)} | deftfolk.sre_core.sre_secret_data)}]
          + ([{'apiVersion': 'v1', 'kind': 'Secret', 'type': 'Opaque',
               'metadata': {'name': sre_rem.release ~ '-mcp-auth', 'namespace': sre_rem.namespace},
-              'data': ({'token': sre_toolset_env.SRE_TOOLSET_REMEDIATION} | deftfolk.sre_core.sre_secret_data)}] if sre_rem else []) }}
+              'data': ({'token': sre_toolset_env.SRE_TOOLSET_REMEDIATION} | deftfolk.sre_core.sre_secret_data)}] if sre_rem else [])
+         + ([{'apiVersion': 'v1', 'kind': 'Secret', 'type': 'Opaque',
+              'metadata': {'name': sre_n.github, 'namespace': sre_n.namespace},
+              'data': (sre_github_sec | deftfolk.sre_core.sre_secret_data)}] if sre_bridge.github else []) }}
   no_log: true
   when: not ansible_check_mode
 

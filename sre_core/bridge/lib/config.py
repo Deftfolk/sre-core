@@ -157,8 +157,8 @@ HTTP_HANDLER_TIMEOUT = 10                          # seconds a client may take p
 #           risk is shown in the daily digest and OffHostPagingNotConfigured stays quiet.
 # off-host: ntfy + the dead-man ping are required; OffHostPagingNotConfigured fires while missing.
 # Unset or unknown = off-host (the strict reading: a missing decision is not a decision).
-PAGING_MODES = ("mac-only", "off-host")
-PAGING_MODE = os.environ.get("PAGING_MODE", "").strip().lower()
+PAGING_MODES = sre_pack.PAGING_MODES
+PAGING_MODE = (os.environ.get("PAGING_MODE") or (PACK.get("paging") or {}).get("mode") or "").strip().lower()
 PAGING_MODE = PAGING_MODE if PAGING_MODE in PAGING_MODES else "off-host"
 
 # ── people (decision D7): Mattermost account IDs resolved at deploy ───────────────
@@ -173,7 +173,9 @@ ALLOWED_IDS = (OWNER_IDS | OPERATOR_IDS) - VIEWER_IDS      # may ask agents; vie
 # ── Mattermost (every chat feature is off unless its variable is set) ─────────────
 MM_URL = os.environ.get("MATTERMOST_URL", _IT["chat"]["url"] if _V2 else "").rstrip("/")   # as the bridge reaches it
 MM_WEBHOOK = os.environ.get("MATTERMOST_WEBHOOK_URL", "")              # incoming webhook (ops channel)
-DIGEST = os.environ.get("CHATOPS_DIGEST", "1") != "0"                  # the weekday decisions-channel digest (off while I2 is on)
+# the weekday decisions-channel digest: CHATOPS_DIGEST, else the pack's settings.digest (default on)
+DIGEST = (os.environ["CHATOPS_DIGEST"].strip() != "0") if os.environ.get("CHATOPS_DIGEST", "").strip() \
+    else bool(sre_pack.setting(PACK, "digest"))
 MM_SLASH_TOKEN = os.environ.get("MATTERMOST_SLASH_TOKEN", "")          # /holmes slash command token
 MM_BOT_TOKEN = os.environ.get("MATTERMOST_BOT_TOKEN", "")              # bot `holmes` (fallback poster)
 _CH = PACK["mattermost"]["channels"]
@@ -181,6 +183,8 @@ TEAM = os.environ.get("CHATOPS_TEAM") or PACK["mattermost"]["team"]
 CRITICAL_CHANNEL = os.environ.get("CHATOPS_CRITICAL_CHANNEL") or _CH["critical"]
 DECISIONS_CHANNEL = os.environ.get("CHATOPS_DECISIONS_CHANNEL") or _CH["decisions"]   # approvals + digest
 ENGINEERING_CHANNEL = os.environ.get("CHATOPS_ENGINEERING_CHANNEL") or _CH["engineering"]
+# the visible investigation (progress line, findings) of a non-critical alert; default: the critical channel
+NON_CRITICAL_CHANNEL = os.environ.get("CHATOPS_NON_CRITICAL_CHANNEL") or _CH.get("non_critical") or CRITICAL_CHANNEL
 SLASH_PORT = int(os.environ.get("CHATOPS_SLASH_PORT", _IT["bridge"]["slash_port"] if _V2 else 0))
 SLASH_PER_HOUR = int(os.environ.get("CHATOPS_SLASH_PER_HOUR", "30"))
 
@@ -188,10 +192,11 @@ SLASH_PER_HOUR = int(os.environ.get("CHATOPS_SLASH_PER_HOUR", "30"))
 # person is a question (no @sre needed): CONV_FREE. One agent per such
 # channel, bots always ignored, so two agents never answer one message.
 CONVERSATIONS = _flag("CHATOPS_CONVERSATIONS")
-CONV_FREE = frozenset(csv(os.environ.get("CHATOPS_FREE_CHANNELS") or ""))
+CONV_FREE = frozenset(csv(os.environ.get("CHATOPS_FREE_CHANNELS") or ",".join(_CH.get("free") or [])))
 CONV_CHANNELS = frozenset(csv(os.environ.get("CHATOPS_CHANNELS") or ",".join(_CH["conversations"]))) | CONV_FREE
-CONV_DIRECT = _flag("CHATOPS_DIRECT_MESSAGES", "1")
-CONV_EPOCH = os.environ.get("CONVERSATION_EPOCH", "").strip()
+CONV_DIRECT = _flag("CHATOPS_DIRECT_MESSAGES") if os.environ.get("CHATOPS_DIRECT_MESSAGES", "").strip() \
+    else bool(sre_pack.setting(PACK, "direct_messages"))
+CONV_EPOCH = (os.environ.get("CONVERSATION_EPOCH") or (PACK.get("chat") or {}).get("conversation_epoch") or "").strip()
 
 # ── HolmesGPT's writes: upstream tool approval, answered from Mattermost ─────────────
 # A write HolmesGPT wants to run (its upstream remediation tools pause with approval_required) is posted as a card

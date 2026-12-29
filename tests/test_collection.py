@@ -59,6 +59,9 @@ def _render(name, placement="sandbox", toolset_env=None, ca=None, edit=None, **e
         sre_toolset_env=toolset_env or {},
         sre_osh_ca_bundle=ca or "", sre_osh=json.loads((ROOT / "openshell.json").read_text()),
         sre_ids={"approver_ids": ["a" * 26]}, sre_model_env={"OPENAI_API_BASE": "http://m", "OPENAI_API_KEY": "mk"})
+    from sre_core import pack as packs
+    values.update(sre_bridge={"github": packs.github_enabled(p), "github_files": dict(packs.GITHUB_SECRET_FILES),
+                              "liveness": packs.heartbeat_probe(p)}, sre_github_sec={})
     values.update(extra)
     return env.get_template(name).render(**values)
 
@@ -301,7 +304,7 @@ def test_a_products_plugin_gets_its_environment_and_read_only_host_directories_i
 
 
 def test_an_alertmanager_behind_basic_auth_reaches_the_bridge_and_the_observer_as_a_file():
-    # alt-infra (2026-12-29): with auth on, only HolmesGPT's sandbox got the credential; the bridge's polls got 401
+    # an adopter found (2026-12-29): with auth on, only HolmesGPT's sandbox got the credential; the bridge's polls got 401
     import base64
     def auth(p):
         p["integrations"]["alertmanager"]["auth"] = True
@@ -329,7 +332,7 @@ def test_the_bridge_container_holds_the_observer_token_for_the_incident_memory_r
 
 
 def test_the_observer_container_reads_the_hosts_state_root_and_only_the_directories_the_pack_names():
-    # alt-infra (2026-12-29): in the container ~ is /tmp, so textfile metrics, deploy history and test report read nothing
+    # an adopter found (2026-12-29): in the container ~ is /tmp, so textfile metrics, deploy history and test report read nothing
     pod = yaml.safe_load(_render("pod.yaml.j2", "sandbox", sre_obs_state_root="/h/.product",
                                  sre_obs_state_dirs=["/h/.product/observer/textfile", "/h/.product/deploy"]))
     obs = {c["name"]: c for c in pod["spec"]["containers"]}["observer"]
@@ -337,3 +340,36 @@ def test_the_observer_container_reads_the_hosts_state_root_and_only_the_director
     mounts = {m["mountPath"]: m for m in obs["volumeMounts"]}
     assert mounts["/h/.product/observer/textfile"]["readOnly"] and mounts["/h/.product/deploy"]["readOnly"]
     assert "/h/.product" not in mounts                                   # never the whole state root (secrets/)
+
+
+def _github_on(p):
+    p["integrations"]["github"] = {"enabled": True}
+
+
+def test_github_issues_on_podman_mount_the_incident_apps_files_where_the_bridge_reads_them():
+    # an adopter found (2026-12-29): GITHUB_SECRET_DIR was never mounted, so every issue failed with github enabled
+    files = {"app-id": "123", "installation-id": "456", "app.pem": "-----BEGIN X-----\nk\n-----END X-----\n"}
+    text = _render("secrets.yaml.j2", edit=_github_on, sre_github_sec=files)
+    sec = {d["metadata"]["name"]: d for d in yaml.safe_load_all(text)}
+    gh = [d for n, d in sec.items() if n.endswith("-github")][0]
+    assert gh["stringData"] == files                                      # the PEM keeps its trailing newline
+    pod = yaml.safe_load(_render("pod.yaml.j2", edit=_github_on))
+    bridge = {c["name"]: c for c in pod["spec"]["containers"]}["bridge"]
+    assert {"name": "GITHUB_SECRET_DIR", "value": "/run/secrets/github"} in bridge["env"]
+    assert {"name": "github-app", "mountPath": "/run/secrets/github", "readOnly": True} in bridge["volumeMounts"]
+    assert any(v["name"] == "github-app" and v["secret"]["secretName"].endswith("-github") for v in pod["spec"]["volumes"])
+
+
+def test_github_off_mounts_nothing_and_the_viewers_are_passed():
+    pod = yaml.safe_load(_render("pod.yaml.j2"))
+    bridge = {c["name"]: c for c in pod["spec"]["containers"]}["bridge"]
+    assert not any(m["name"] == "github-app" for m in bridge["volumeMounts"])
+    assert any(e["name"] == "CHATOPS_VIEWER_IDS" for e in bridge["env"])
+    sec = list(yaml.safe_load_all(_render("secrets.yaml.j2", sre_ids={"viewer_ids": ["v" * 26]})))
+    assert sec[0]["stringData"]["CHATOPS_VIEWER_IDS"] == "v" * 26 and not any(d["metadata"]["name"].endswith("-github") for d in sec)
+
+
+def test_the_bridges_liveness_is_its_main_loops_heartbeat():
+    pod = yaml.safe_load(_render("pod.yaml.j2"))
+    probe = {c["name"]: c for c in pod["spec"]["containers"]}["bridge"]["livenessProbe"]
+    assert "httpGet" not in probe and "/var/lib/ops-agent/heartbeat" in " ".join(probe["exec"]["command"])

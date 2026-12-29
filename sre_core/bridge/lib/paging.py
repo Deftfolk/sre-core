@@ -44,17 +44,24 @@ def _channel_id(name: str) -> str:
     return _channel_ids[name]
 
 
+def journey_channel(severity: str) -> str:
+    """Where an investigation is shown: the critical channel for a critical alert, else mattermost.channels.non_critical
+    (default: the critical channel too)."""
+    return cfg.CRITICAL_CHANNEL if str(severity).lower() == "critical" else cfg.NON_CRITICAL_CHANNEL
+
+
 def journey_post(text: str, *, root_id: str = "", props: dict[str, str] | None = None,
-                 post: Callable[..., Any] | None = None) -> str:
+                 post: Callable[..., Any] | None = None, channel: str = "") -> str:
     """One bot post in the incident channel, in `root_id`'s thread when that id is set.
 
     Returns the new post's id, or "" when chat is not configured or the post did not land. This is the
     visible investigation (a progress line, then the findings under it). It is not an approval card:
     a paused write gets its own top-level card in the decisions channel, and only a reaction on that card approves."""
-    if not (cfg.MM_BOT_TOKEN and cfg.MM_URL and cfg.CRITICAL_CHANNEL):
+    channel = channel or cfg.CRITICAL_CHANNEL
+    if not (cfg.MM_BOT_TOKEN and cfg.MM_URL and channel):
         return ""
     try:
-        body: dict[str, Any] = {"channel_id": _channel_id(cfg.CRITICAL_CHANNEL), "message": text,
+        body: dict[str, Any] = {"channel_id": _channel_id(channel), "message": text,
                                 "props": props or {}}
         if root_id:
             body["root_id"] = root_id

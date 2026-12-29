@@ -454,7 +454,7 @@ def openshift_names(pack: Any) -> dict[str, str]:
             "holmes_reader": f"{pfx}-holmes-reader", "pack": f"{pfx}-pack", "service_ca": f"{pfx}-service-ca",
             "kill_switch": f"{pfx}-kill-switch", "data": f"{pfx}-data", "bridge_env": f"{pfx}-bridge-env",
             "observer_token": f"{pfx}-observer-token", "openshell_ca": f"{pfx}-openshell-ca",
-            "holmes_reader_token": f"{pfx}-holmes-reader-token",
+            "holmes_reader_token": f"{pfx}-holmes-reader-token", "github": f"{pfx}-github",
             "cluster_reader": f"{ns}-{pfx}-holmes-reader", "alertmanager_read": f"{ns}-{pfx}-alertmanager-read",
             "observer_read": f"{ns}-{pfx}-observer-read"}
 
@@ -584,7 +584,8 @@ def openshift_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
         "env": bridge_env, "envFrom": [{"secretRef": {"name": n["bridge_env"]}}],
         "ports": [{"name": "metrics", "containerPort": 9110}, {"name": "slash", "containerPort": slash}],
         "securityContext": _security(), "resources": _resources(pack, "bridge", "50m", "256Mi"),
-        "livenessProbe": {"httpGet": {"path": "/metrics", "port": 9110}, "initialDelaySeconds": 60,
+        # the main loop's heartbeat file: /metrics is served by a thread and answers even when the loop hangs
+        "livenessProbe": {"exec": {"command": pack_mod.heartbeat_probe(pack)}, "initialDelaySeconds": 120,
                           "periodSeconds": 60, "failureThreshold": 3},
         "volumeMounts": [{"name": "config", "mountPath": "/etc/sre-agent", "readOnly": True},
                          {"name": "data", "mountPath": "/var/lib/ops-agent"},
@@ -600,6 +601,11 @@ def openshift_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
                                                          {"name": "openshell-ca", "secret": {"secretName": n["openshell_ca"]}},
                                                          {"name": "service-ca", "configMap": {"name": n["service_ca"]}},
                                                          {"name": "tmp", "emptyDir": {}}]}}}}
+    if pack_mod.github_enabled(pack):     # the incident App's files, where the bridge reads them (GITHUB_SECRET_DIR)
+        bridge_env.append({"name": "GITHUB_SECRET_DIR", "value": "/run/secrets/github"})
+        tpl = bridge["spec"]["template"]["spec"]
+        tpl["containers"][0]["volumeMounts"].append({"name": "github-app", "mountPath": "/run/secrets/github", "readOnly": True})
+        tpl["volumes"].append({"name": "github-app", "secret": {"secretName": n["github"]}})
     pvc: dict[str, Any] = {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": ins.get("storage_size", "1Gi")}}}
     if ins.get("storage_class"):
         pvc["storageClassName"] = ins["storage_class"]

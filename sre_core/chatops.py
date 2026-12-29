@@ -2,7 +2,7 @@
 writes only what is missing, so a second run makes no writes.
 
 From the pack (mattermost.team, mattermost.channels, chat.bots, chat.slash_trigger, people):
-  - the channels exist (critical, decisions, engineering, conversation channels);
+  - the channels exist (critical, decisions, engineering, conversation, free and non-critical channels);
   - the agent's bot account (`chat.bots.sre`: posts investigations, conversations, and the cards approvers answer when
     HolmesGPT pauses before a write). It must be a real bot with only the system_user role — a human account or an
     admin with that name is refused;
@@ -56,7 +56,8 @@ def setup(http: Http, pack: Any, secrets: Path, slash_url: str) -> list[str]:
     tid = team["id"]
 
     ch = mm["channels"]
-    wanted = [(ch["critical"], "P"), (ch["decisions"], "P"), (ch["engineering"], "O"), *((c, "O") for c in ch["conversations"])]
+    wanted = [(ch["critical"], "P"), (ch["decisions"], "P"), (ch["engineering"], "O"), *((c, "O") for c in ch["conversations"]),
+              *((c, "O") for c in ch.get("free") or []), *(((ch["non_critical"], "O"),) if ch.get("non_critical") else ())]
     kinds: dict[str, str] = {}
     for name, kind in wanted:                            # one channel in several roles: private if any role is private
         kinds[name] = "P" if "P" in (kind, kinds.get(name)) else kind

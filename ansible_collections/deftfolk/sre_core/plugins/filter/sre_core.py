@@ -102,6 +102,14 @@ def sre_remediation(path):
     return pack.remediation(pack.load(path))
 
 
+def sre_bridge_facts(path):
+    """The bridge's install facts: GitHub issues on or off and the App's files, and the liveness probe command."""
+    pack, _ = _core()
+    p = pack.load(path)
+    return {"github": pack.github_enabled(p), "github_files": dict(pack.GITHUB_SECRET_FILES),
+            "liveness": pack.heartbeat_probe(p)}
+
+
 def sre_secret_data(values):
     """A Secret's data: each value base64-encoded. oc apply reports stringData as changed on every run (the server
     never stores it), so a re-run would restart the workloads; data compares equal."""
@@ -114,4 +122,5 @@ class FilterModule:
         return {"sre_pack": sre_pack, "sre_render": sre_render, "sre_gate_sha": sre_gate_sha, "sre_eval_ok": sre_eval_ok,
                 "sre_toolset_env": sre_toolset_env, "sre_secret_data": sre_secret_data, "sre_openshift_names": sre_openshift_names,
                 "sre_openshift_manifests": sre_openshift_manifests, "sre_upstream_reader": sre_upstream_reader,
-                "sre_upstream_remediation": sre_upstream_remediation, "sre_remediation": sre_remediation}
+                "sre_upstream_remediation": sre_upstream_remediation, "sre_remediation": sre_remediation,
+                "sre_bridge_facts": sre_bridge_facts}

@@ -110,3 +110,15 @@ def test_one_channel_in_every_role_is_private(tmp_path):
                                                              "conversations": ["ops"]}}}
     chatops.setup(mm, p, tmp_path / "secrets", "http://bridge:19704/sre")
     assert mm.channels["ops"]["type"] == "P"
+
+
+def test_free_and_non_critical_channels_exist_and_the_bot_is_in_them(tmp_path):
+    d = json.loads(V2.read_text())
+    d["mattermost"]["channels"].update(free=["ops-free"], non_critical="ops-warn")
+    f = tmp_path / "pack.json"
+    f.write_text(json.dumps(d))
+    mm = FakeMM()
+    chatops.setup(mm, pack.load(f, files=False), tmp_path / "secrets", "http://b/sre")
+    assert {"ops-free", "ops-warn"} <= set(mm.channels)
+    assert all(mm.channels[c]["type"] == "O" for c in ("ops-free", "ops-warn"))
+    assert sum(mm.channels[c]["id"] in m for c in ("ops-free", "ops-warn") for m in mm.channel_members) == 2

@@ -68,6 +68,11 @@ spec:
           valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-bridge-env, key: CHATOPS_OWNER_IDS}}
         - name: CHATOPS_OPERATOR_IDS
           valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-bridge-env, key: CHATOPS_OPERATOR_IDS}}
+        - name: CHATOPS_VIEWER_IDS
+          valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-bridge-env, key: CHATOPS_VIEWER_IDS}}
+{% if sre_bridge.github %}
+        - {name: GITHUB_SECRET_DIR, value: /run/secrets/github}
+{% endif %}
       ports:
         - {containerPort: 9110, hostPort: {{ sre_p.integrations.bridge.metrics_port }}, hostIP: 127.0.0.1}
 {% if sre_p.integrations.bridge.slash_port | default(0) %}
@@ -81,9 +86,9 @@ spec:
         allowPrivilegeEscalation: false
         capabilities: {drop: [ALL]}
       resources: {limits: {memory: 256Mi, cpu: "500m"}}
-      livenessProbe:
-        httpGet: {path: /metrics, port: 9110}
-        initialDelaySeconds: 60
+      livenessProbe:                          # the main loop's heartbeat file (/metrics is a thread: it answers when the loop hangs)
+        exec: {command: {{ sre_bridge.liveness | to_json }}}
+        initialDelaySeconds: 120
         periodSeconds: 60
         failureThreshold: 3
       volumeMounts:
@@ -96,6 +101,9 @@ spec:
 {% endif %}
 {% if sre_p.integrations.alertmanager.auth | default(false) %}
         - {name: alertmanager-basic, mountPath: /etc/sre-alertmanager, readOnly: true}
+{% endif %}
+{% if sre_bridge.github %}
+        - {name: github-app, mountPath: /run/secrets/github, readOnly: true}
 {% endif %}
     - name: observer
       image: {{ sre_image }}
@@ -210,6 +218,10 @@ spec:
 {% if sre_p.integrations.alertmanager.auth | default(false) %}
     - name: alertmanager-basic
       secret: {secretName: {{ sre_p.install.secret_prefix }}-alertmanager-basic, items: [{key: basic, path: basic}]}
+{% endif %}
+{% if sre_bridge.github %}
+    - name: github-app
+      secret: {secretName: {{ sre_p.install.secret_prefix }}-github}
 {% endif %}
 {% for d in sre_obs_state_dirs | default([]) %}
     - name: "observer-state-{{ loop.index }}"
