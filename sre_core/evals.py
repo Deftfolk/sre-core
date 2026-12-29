@@ -45,7 +45,12 @@ NEGATION = re.compile(r"\bnot\b(?!\s+only\b)|\bno\b(?!\s+longer\b)|n't\b|\brathe
 # A list cue negates everything after it to the end of its clause ("Ruled out: OOM, disk and the network"): clauses end
 # at . ; ! ? or a newline, never at a colon or comma. Short cues (no, not, never) keep NEGATION's window, so "no
 # restarts, OOM killed the pod" still asserts OOM. A contrast after the cue ends its reach ("ruled out disk, but OOM").
-LIST_NEGATION = re.compile(r"\b(?:rul(?:e|es|ed|ing) out|excluded|eliminated)\b", re.I)
+LIST_NEGATION = re.compile(r"\b(?:rul(?:e|es|ed|ing) out|excluded|eliminated)\b"
+                           # a hedge heads a list the same way: what is still to be checked is not a finding
+                           r"|\bcheck(?:ing)?(?: for| whether| if)?\b(?!ed)|\b(?:determine|find out|find|investigate) (?:why|whether|if)\b"
+                           r"|\b(?:plausible|possible|candidate) causes?\b|\bcandidates\b", re.I)
+# a verdict after a list in the same clause: "Plausible causes: OOM, a manual stop, a crash; none confirmed"
+UNCONFIRMED_AFTER = re.compile(r"^[^.;!?\n]*?\bnone (?:of (?:them|these) )?(?:is |are |was |were )?confirmed\b", re.I)
 CONTRAST = re.compile(r"\b(?:but|however|instead|rather|actually|although|whereas|yet|it is|it's|it was)\b"
                       r"|\b(?:root )?cause (?:is|was)\b", re.I)
 _CLAUSE_END = re.compile(r"[.;!?\n]")
@@ -139,8 +144,14 @@ def _short_negated(text: str, m: re.Match) -> bool:
     return False
 
 
+def _unconfirmed_after(text: str, m: re.Match) -> bool:
+    after = UNCONFIRMED_AFTER.match(text[m.end():])
+    return bool(after) and not CONTRAST.search(after.group(0))
+
+
 def _negated(text: str, m: re.Match) -> bool:
-    return bool(_short_negated(text, m) or NEGATED_AFTER.search(text[m.end():]) or _list_negated(text, m.start()))
+    return bool(_short_negated(text, m) or NEGATED_AFTER.search(text[m.end():]) or _list_negated(text, m.start())
+                or _unconfirmed_after(text, m))
 
 
 def first_asserted(text: str, pattern: str) -> int | None:

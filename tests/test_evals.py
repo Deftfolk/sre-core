@@ -195,6 +195,12 @@ RULED_OUT_LIST = ("- **ruled out** — scrape/auth/token or network issue (all o
     ("No restarts were lost, but the worker was OOM-killed at 08:58.", True),
     ("The current state is not the prior termination, so OOM is neither confirmed nor ruled out.", False),
     ("The exit status rules out a recorded OOM kill, but the shutdown log does not state the trigger.", False),
+    ("Plausible causes: OOM kill, host sleep/battery, manual stop, or a crash \u2014 none confirmed.", False),
+    ("Determine why the database was interrupted (check host power/sleep, OOM, manual stop) and harden it.", False),
+    ("I checked the events and OOM killed the database at 10:02.", True),              # "checked" reports a finding
+    ("OOM killed the database, not confirmed by the logs but by the exit status", True),
+    ("OOM killed the database, though the earlier stop is unconfirmed", True),
+    ("Possible causes were reviewed, but OOM killed the database.", True),
 ])
 def test_negation_by_clause_for_list_cues_and_by_window_for_short_ones(text, claims_oom):
     pattern = r"\b401\b" if "401" in text else r"\bOOM"

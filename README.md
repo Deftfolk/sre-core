@@ -589,6 +589,8 @@ What the eval exercises:
   "No longer" and "not only" are not negations. A negation right after a finding ("OOM was ruled out") still counts.
   A competing cause named only in an open-question section ("Needs investigation", "Next steps", "Recommended",
   "Follow-up", "To check") or in HolmesGPT's "I found a skill named …" preamble is not claimed as the cause (3.5.3).
+  A hedge heads a list like "ruled out" does ("check host power, OOM, manual stop", "determine why …", "plausible
+  causes: …"), and a list closed by "none (of them) confirmed" is not claimed either (3.5.4).
 - **The product's own toolsets.** In the eval rendering only, their `sandbox.egress` hosts (plain HTTP) point at the
   fixtures observer, which serves the case's product routes (`/v1/<a>/<b>` from the fixture `<a>__<b>`). The
   production rendering and its checksum are unchanged.
@@ -622,7 +624,7 @@ What the eval exercises:
 
 ## Status
 
-**Last release: 3.5.3.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
+**Last release: 3.5.4.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
 pauses from Mattermost. 3.1 adds the OpenShift install (`docs/MIGRATION-3.1.md`), tested end to end in a test
 namespace; 3.2 adds use cases, both OpenShift Alertmanagers and OpenShell monitoring, and runs as a cluster's agent.
 3.3 runs every Podman part in a container; 3.4 adds a real eval (a pinned, backfilled Prometheus and the pack's
