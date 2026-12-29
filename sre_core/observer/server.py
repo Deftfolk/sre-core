@@ -26,8 +26,11 @@ from the product's secrets). Any other method is 405. Logs carry method, path an
 from __future__ import annotations
 
 import hmac
+import json
 import os
+import subprocess
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -145,20 +148,45 @@ class Handler(BaseHTTPRequestHandler):
             f = config.FIXTURES / f"{name}.txt"
             return self._send(200, f.read_text() if f.is_file() else ("[]" if name != "healthy" else "ok\n"),
                               "application/json" if name != "healthy" else "text/plain; charset=utf-8")
+        if config.FIXTURES is not None and url.path.startswith("/api/v1/"):
+            return self._prometheus(url.path, {k: v[0] for k, v in parse_qs(url.query).items() if v})
         if url.path == "/metrics":
             try:
                 return self._send(200, observer_metrics.cached_render(), "text/plain; version=0.0.4")
             except Exception as exc:  # noqa: BLE001 — never a traceback to the client
                 return self._send(500, f"ops-observer: metrics failed ({type(exc).__name__})\n")
-        if not authorized(self.headers.get("Authorization"), self.token):
+        # fixtures mode serves only the case's canned files and never the host: a product toolset (which holds no
+        # observer token in the eval) reads its routes too
+        if config.FIXTURES is None and not authorized(self.headers.get("Authorization"), self.token):
             return self._send(401, "ops-observer: missing or wrong bearer token\n")
         code, body = route(url.path, parse_qs(url.query))
         return self._send(code, body)
 
+    def _prometheus(self, path: str, q: dict[str, str]) -> None:
+        """Fixtures mode: Prometheus's HTTP API for the active case (sre_core.eval_prometheus)."""
+        from .. import eval_prometheus as ep
+        af = config.FIXTURES / "alerts.txt"
+        try:
+            alerts = json.loads(af.read_text()) if af.is_file() else []
+            body = ep.answer(config.FIXTURES, path, q, time.time(), alerts,
+                             lambda argv: subprocess.run(argv, capture_output=True, text=True, timeout=120))
+        except Exception as exc:  # noqa: BLE001 — never a traceback to the client
+            body = {"status": "error", "errorType": "internal", "error": f"eval Prometheus: {type(exc).__name__}"}
+        return self._send(200 if body.get("status") == "success" else 400, json.dumps(body), "application/json")
+
+    def do_POST(self) -> None:  # noqa: N802 — only the eval's Prometheus queries (fixtures mode)
+        from .. import eval_prometheus as ep
+        url = urlparse(self.path)
+        if config.FIXTURES is None or not ep.POSTABLE.match(url.path):
+            return self._refuse()
+        n = min(int(self.headers.get("Content-Length") or 0), 65_536)
+        form = {k: v[0] for k, v in parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items() if v}
+        return self._prometheus(url.path, {**{k: v[0] for k, v in parse_qs(url.query).items() if v}, **form})
+
     def _refuse(self) -> None:
         self._send(405, "ops-observer: read-only (GET only)\n")
 
-    do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = _refuse  # noqa: N815
+    do_PUT = do_DELETE = do_PATCH = do_HEAD = _refuse  # noqa: N815
 
     def log_message(self, fmt: str, *args) -> None:  # method, path, status only
         sys.stderr.write(f"{self.log_date_time_string()} {self.command} {urlparse(self.path).path} "

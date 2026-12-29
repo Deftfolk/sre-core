@@ -217,7 +217,9 @@ def test_the_container_is_hardened_and_reaches_only_the_fixtures_observer(pack_d
     assert f"@http://host.containers.internal:{port}/v1/ps" not in w.core_yaml        # sanity: header, then URL
     assert f"http://host.containers.internal:{port}/v1/ps" in w.core_yaml
     assert f"http://host.containers.internal:{port}/api/v2/alerts" in w.core_yaml
-    assert "enabled: false\n    subtype: prometheus" in w.config_yaml and "prometheus_url: http://127.0.0.1:9" in w.config_yaml
+    # Prometheus is on and is the fixtures observer too (the case's frozen series, eval_prometheus)
+    assert "enabled: true\n    subtype: prometheus" in w.config_yaml
+    assert f"prometheus_url: http://host.containers.internal:{port}" in w.config_yaml
 
 
 @pytest.mark.parametrize("world", [

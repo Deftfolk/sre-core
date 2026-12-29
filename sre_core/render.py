@@ -117,8 +117,10 @@ def values(pack: Any, eval_url: str | None = None) -> dict[str, str]:
         "          - allow: {method: GET, path: \"/-/healthy\"}")
     v["PROMETHEUS_ENABLED"] = "true"
     if eval_url:
+        # the fixtures observer also plays Prometheus: a case's frozen series in a temporary Prometheus
+        # (sre_core.eval_prometheus), pinned answers, the rules with the case's alert firing
         v.update(OBSERVER_URL=eval_url.rstrip("/"), ALERTMANAGER_URL=eval_url.rstrip("/"), ALERTMANAGER_AUTH="",
-                 PROMETHEUS_URL="http://127.0.0.1:9", PROMETHEUS_ENABLED="false")
+                 PROMETHEUS_URL=eval_url.rstrip("/"), PROMETHEUS_ENABLED="true")
     for k in ("MODEL", "PROMETHEUS_URL", "ALERTMANAGER_URL", "OBSERVER_URL", "OBSERVER_HEADER"):
         if not SAFE_VALUE.match(v[k]):
             raise RenderError(f"{k} cannot be placed safely in YAML")
@@ -217,6 +219,16 @@ def _egress_policies(pack: Any) -> str:
 EVAL_OFF = ("bash", "internet", "connectivity_check", "robusta", "kubernetes/core", "kubernetes/logs",
             "kubernetes/live-metrics", "kubernetes/kube-prometheus-stack", "helm/core", "openshift/core",
             "openshift/logs", "openshift/security", "openshift/live-metrics", "docker/core")
+
+
+def eval_redirect(pack: Any, text: str, eval_url: str | None) -> str:
+    """In the eval rendering only: a product toolset's own data sources (its sandbox.egress hosts, plain HTTP) point
+    at the fixtures observer, which serves the case's product routes; the production rendering is unchanged."""
+    if not eval_url:
+        return text
+    for e in (pack.get("sandbox") or {}).get("egress") or []:
+        text = re.sub(rf"http://{re.escape(str(e['host']))}:{int(e['port'])}(?![0-9])", eval_url.rstrip("/"), text)
+    return text
 
 
 def holmes_config(pack: Any, v: dict[str, str], eval_url: str | None = None) -> dict[str, Any]:
@@ -319,7 +331,8 @@ def render(pack: Any, pack_dir: Path, eval_url: str | None = None) -> dict[str, 
         "holmes/model_list.yaml": (pack_dir / pack["holmes"]["model_list"]).read_text(),
     }
     for rel in pack["holmes"]["toolsets"]:          # the product's own toolsets may use the core's placeholders
-        files[f"holmes/toolsets/{Path(rel).name}"] = _fill((pack_dir / rel).read_text(), v, rel)
+        files[f"holmes/toolsets/{Path(rel).name}"] = eval_redirect(pack, _fill((pack_dir / rel).read_text(), v, rel),
+                                                                   eval_url)
     files["prometheus/rules/core.json"] = _fill((CORE / "rules" / "core.json").read_text(), v, "rules/core.json")
     rules_dir = pack_dir / pack["paths"]["rules"]
     for f in sorted(rules_dir.glob("*")) if rules_dir.is_dir() else []:
