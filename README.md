@@ -581,6 +581,12 @@ What the eval exercises:
 - **Grading a case can choose:** `require` (more findings that must each be asserted), `not_root_cause` (a
   conclusion that must not be asserted), `first` (which finding a priority list puts first), and `conclusion` /
   `conclusion_whole` (which headed sections are the conclusion). A case without them grades as before.
+- **When a finding counts as asserted (3.5.1).** A list cue ("ruled out", "excluded", "eliminated") negates the rest of
+  its clause ("Ruled out: disk, the network and OOM"). A clause ends at `.` `;` `!` `?` or a line break, not at a
+  comma or colon. A short cue ("not", "no", "never", "without", "neither") negates up to 40 characters after it,
+  and never past a comma, except for an item of a list it heads ("not a network, 401 or 5xx failure").
+  A contrast after a cue ends its reach ("ruled out disk, but OOM killed it" asserts OOM), and so does a new clause.
+  "No longer" and "not only" are not negations. A negation right after a finding ("OOM was ruled out") still counts.
 - **The product's own toolsets.** In the eval rendering only, their `sandbox.egress` hosts (plain HTTP) point at the
   fixtures observer, which serves the case's product routes (`/v1/<a>/<b>` from the fixture `<a>__<b>`). The
   production rendering and its checksum are unchanged.
@@ -611,7 +617,7 @@ What the eval exercises:
 
 ## Status
 
-**Last release: 3.5.0.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
+**Last release: 3.5.1.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
 pauses from Mattermost. 3.1 adds the OpenShift install (`docs/MIGRATION-3.1.md`), tested end to end in a test
 namespace; 3.2 adds use cases, both OpenShift Alertmanagers and OpenShell monitoring, and runs as a cluster's agent.
 3.3 runs every Podman part in a container; 3.4 adds a real eval (a pinned, backfilled Prometheus and the pack's

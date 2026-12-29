@@ -171,3 +171,38 @@ def test_every_form_of_rule_out_negates_a_competing_cause():
     for verb in ("rule out", "rules out", "ruled out", "ruling out"):
         assert not evals.asserted(f"exit 1 and OOMKilled false, and the web staying up 3 hours, {verb} OOM and a restart.", r"\bOOM")
     assert evals.asserted("The worker was killed by the OOM killer.", r"\bOOM")
+
+
+# an adopter's real eval (2026-12-29): a correct answer failed because "ruled out" was ~110 chars before OOM
+RULED_OUT_LIST = ("- **ruled out** — scrape/auth/token or network issue (all other targets scrape fine; the app itself "
+                  "logs the refusal), OOM (exit status false), and monitoring staleness")
+
+
+@pytest.mark.parametrize("text,claims_oom", [
+    (RULED_OUT_LIST, False),
+    ("Ruled out: disk pressure, the network, a bad image and OOM", False),
+    ("I excluded the network, the scheduler and OOM after reading the events", False),
+    ("Ruled out disk pressure and the network, but OOM killed the container", True),     # a contrast ends the list
+    ("Ruled out the network and the scheduler; OOM killed the container", True),         # a new clause
+    ("No restarts in the last day, the pod was OOM killed at 10:02", True),             # a short cue keeps its window
+    ("not the network, the container was OOM killed when the cache grew past its limit", True),
+    ("It is no longer a disk problem: OOM killed the worker", True),                     # "no longer" is not a negation
+    ("Not only the cache: OOM killed the worker too", True),                              # nor is "not only"
+    ("This is not OOM", False),
+    ("OOM was ruled out", False),
+    ("This is not a network, DNS/TLS or key-rejection (would be 401/403), or a server-side 5xx failure", False),
+    ("Not the network or the scheduler, OOM killed the container", True),               # the list ended before
+    ("No restarts were lost, but the worker was OOM-killed at 08:58.", True),
+    ("The current state is not the prior termination, so OOM is neither confirmed nor ruled out.", False),
+    ("The exit status rules out a recorded OOM kill, but the shutdown log does not state the trigger.", False),
+])
+def test_negation_by_clause_for_list_cues_and_by_window_for_short_ones(text, claims_oom):
+    pattern = r"\b401\b" if "401" in text else r"\bOOM"
+    assert evals.asserted(text, pattern) is claims_oom
+
+
+def test_a_later_or_does_not_make_a_short_cue_head_a_list():
+    # a real answer: "No write requested" does not negate the root cause 44 characters later
+    text = ("**No write requested:** the fix is freeing host disk space — an owner action on the Mac that no restart "
+            "or workload write fixes")
+    assert evals.asserted(text, "disk space")

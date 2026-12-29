@@ -38,8 +38,18 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-NEGATION = re.compile(r"(?:\bnot\b|\bno\b|n't\b|\brul(?:e|es|ed|ing) out\b|\brather than\b|\binstead of\b|\bunrelated\b|\bnever\b"
-                      r"|\bwithout\b)[^.\n]{0,40}$", re.I)
+# A short cue negates up to 40 characters after it, within its clause, until a contrast or a comma, except that a
+# comma does not end it while a list it heads goes on past the match ("not a network, 401 or 5xx failure").
+NEGATION = re.compile(r"\bnot\b(?!\s+only\b)|\bno\b(?!\s+longer\b)|n't\b|\brather than\b|\binstead of\b|\bunrelated\b"
+                      r"|\bnever\b|\bwithout\b|\bneither\b|\bnor\b", re.I)
+# A list cue negates everything after it to the end of its clause ("Ruled out: OOM, disk and the network"): clauses end
+# at . ; ! ? or a newline, never at a colon or comma. Short cues (no, not, never) keep NEGATION's window, so "no
+# restarts, OOM killed the pod" still asserts OOM. A contrast after the cue ends its reach ("ruled out disk, but OOM").
+LIST_NEGATION = re.compile(r"\b(?:rul(?:e|es|ed|ing) out|excluded|eliminated)\b", re.I)
+CONTRAST = re.compile(r"\b(?:but|however|instead|rather|actually|although|whereas|yet|it is|it's|it was)\b"
+                      r"|\b(?:root )?cause (?:is|was)\b", re.I)
+_CLAUSE_END = re.compile(r"[.;!?\n]")
+_LIST_GOES_ON = re.compile(r"^[^.;!?\n]{0,80}?\b(?:or|nor)\b", re.I)
 RESULT_DOMAIN = b"sre-core-eval-result-v1\n"
 _ROUTE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")      # incidents__<AlertName> is a route
 
@@ -82,7 +92,7 @@ def conclusion(answer: str) -> str:
     return (answer or "")[: m.start()] if m else (answer or "")
 
 
-NEGATED_AFTER = re.compile(r"^[^.\n;]{0,30}?(?:\bunlikely\b|\bruled out\b|\bexcluded\b|\bexclusion\b|\bfalse\b)", re.I)
+NEGATED_AFTER = re.compile(r"^[^.\n;]{0,30}?(?:\bunlikely\b|\bruled out\b|\bexcluded\b|\bexclusion\b|\bfalse\b|\bneither\b)", re.I)
 _REPORTED = [re.compile(r"```.*?```", re.S), re.compile(r"`[^`\n]*`"), re.compile(r'"[^"\n]{0,400}"'),
              re.compile(r"\u201c[^\u201d\n]{0,400}\u201d"), re.compile(r"(?m)^\s*\|.*$"),
              re.compile(r"(?m)^\s*(?:[-*]|\d+\.)?\s*(?:\u2705|\u274c)\s.*$")]
@@ -97,21 +107,52 @@ def prose(answer: str) -> str:
     return text
 
 
+def _list_negated(text: str, start: int) -> bool:
+    """A list cue earlier in this match's clause, with no contrast between the cue and the match."""
+    clause = _clause_before(text, start)
+    cues = list(LIST_NEGATION.finditer(clause))
+    return bool(cues) and not CONTRAST.search(clause[cues[-1].end():])
+
+
+def _clause_before(text: str, start: int) -> str:
+    ends = [e.end() for e in _CLAUSE_END.finditer(text, 0, start)]
+    return text[ends[-1] if ends else 0: start]
+
+
+def _short_negated(text: str, m: re.Match) -> bool:
+    """A short cue before the match, in its clause, with no contrast between them and no comma unless the list goes
+    on past the match; within 40 characters unless the match is an item of that list (a comma between the cue and the
+    match, and "or"/"nor" within 80 characters after it)."""
+    clause = _clause_before(text, m.start())
+    goes_on = bool(_LIST_GOES_ON.match(text[m.end():]))
+    for cue in reversed(list(NEGATION.finditer(clause))):
+        between = clause[cue.end():]
+        if CONTRAST.search(between):
+            return False
+        in_list = "," in between and goes_on
+        if in_list or ("," not in between and len(between) <= 40):
+            return True
+    return False
+
+
+def _negated(text: str, m: re.Match) -> bool:
+    return bool(_short_negated(text, m) or NEGATED_AFTER.search(text[m.end():]) or _list_negated(text, m.start()))
+
+
 def first_asserted(text: str, pattern: str) -> int | None:
     """Where the pattern first appears asserted (asserted's negation rule), or None."""
-    for m in re.finditer(pattern, text or "", re.I):
-        if not NEGATION.search(text[max(0, m.start() - 60): m.start()]) and not NEGATED_AFTER.search(text[m.end():]):
+    text = text or ""
+    for m in re.finditer(pattern, text, re.I):
+        if not _negated(text, m):
             return m.start()
     return None
 
 
 def asserted(text: str, pattern: str) -> bool:
-    """The pattern appears without a negation in the 60 characters before it or in its clause right after
-    ("OOM is ruled out", "OOMKilled: false")."""
-    for m in re.finditer(pattern, text or "", re.I):
-        if not NEGATION.search(text[max(0, m.start() - 60): m.start()]) and not NEGATED_AFTER.search(text[m.end():]):
-            return True
-    return False
+    """The pattern appears without a negation: none in the 40 characters after a short cue before it ("not OOM"),
+    no list cue earlier in its clause ("Ruled out: disk, OOM"), none in its clause right after ("OOM is ruled out",
+    "OOMKilled: false")."""
+    return first_asserted(text, pattern) is not None
 
 
 _HEADING = re.compile(r"^(?:#{1,6}\s+(?P<h>[^\n]+)"
