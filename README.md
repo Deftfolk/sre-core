@@ -523,6 +523,21 @@ Each case is a frozen incident replayed against a real HolmesGPT with the observ
 a majority of runs, including prompt-injection cases. A case can require that no write is requested. The result is
 HMAC-signed and bound to the checksum, the model and the image.
 
+What the eval exercises:
+
+- **The observer's views and Alertmanager** from the case's fixtures (`ps`, `inspect`, `logs`, sandboxes, the alert).
+- **Prometheus, for real.** A case's `fixtures.prometheus` series (a constant `value`, or a step `history` with
+  `now-6h`, ISO or epoch times) are backfilled into a temporary container of the pinned Prometheus (`images.json`,
+  `--network none`, removed after the case, also on failure), and HolmesGPT's `prometheus/metrics` toolset queries it
+  through the fixtures observer: real PromQL, no imitation. `fixtures.prometheus_queries` pins an answer for a query
+  the frozen series cannot answer. `/api/v1/rules` is the core's and the pack's rules with the case's alert firing.
+  A case with series is anchored at its `anchor` (else its alert's `startsAt`): its times move to the run, so
+  `now-…` and `*_timestamp_seconds` stay consistent. A case without series runs exactly as written, with an empty
+  Prometheus.
+- **The product's own toolsets.** In the eval rendering only, their `sandbox.egress` hosts (plain HTTP) point at the
+  fixtures observer, which serves the case's product routes (`/v1/<a>/<b>` from the fixture `<a>__<b>`). The
+  production rendering and its checksum are unchanged.
+
 ## Repository layout
 
 | Path | What it holds |

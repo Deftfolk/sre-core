@@ -42,8 +42,8 @@ def skills(pack_dir: Path, pack: Any) -> dict[str, Path]:
     return out
 
 
-def _load_rules(path: Path) -> list[dict[str, Any]]:
-    text = path.read_text()
+def rule_groups(text: str) -> list[dict[str, Any]]:
+    """A rule file's groups: JSON, or YAML when PyYAML is installed (none otherwise)."""
     try:
         data = json.loads(text)
     except ValueError:
@@ -52,8 +52,11 @@ def _load_rules(path: Path) -> list[dict[str, Any]]:
         except ImportError:
             return []
         data = yaml.safe_load(text)
-    groups = (data or {}).get("groups", []) if isinstance(data, dict) else []
-    return [r for g in groups for r in (g.get("rules") or []) if isinstance(r, dict) and r.get("alert")]
+    return [g for g in ((data or {}).get("groups", []) if isinstance(data, dict) else []) if isinstance(g, dict)]
+
+
+def _load_rules(path: Path) -> list[dict[str, Any]]:
+    return [r for g in rule_groups(path.read_text()) for r in (g.get("rules") or []) if isinstance(r, dict) and r.get("alert")]
 
 
 def rules(pack_dir: Path, pack: Any) -> list[dict[str, Any]]:

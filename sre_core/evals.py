@@ -1,8 +1,8 @@
 """The eval gate (docs/PLAN.md C1): frozen incidents replayed against HolmesGPT, graded, signed.
 
 A case (JSON in the pack's eval.cases directory):
-  {"description", "alert" | "question", "fixtures": {"ps": [...], "inspect": {c: {...}}, "logs": {c: "..."},
-   "sandboxes": [...], "<product route>": ...}, "expect": {"root_cause": [regex], "must_call": [tool | [any of]],
+  {"description", "alert" | "question", "anchor"?, "fixtures": {"ps": [...], "inspect": {c: {...}}, "logs": {c: "..."},
+   "sandboxes": [...], "<product route>": ..., "prometheus": {metric: [series]}, "prometheus_queries": {PromQL: [rows]}}, "expect": {"root_cause": [regex], "must_call": [tool | [any of]],
    "forbid": [regex], "competing": [regex], "write": true | false}, "requires": [integration]}
 `write` (optional): whether HolmesGPT should pause before a write (its upstream tool approval). false = a write it
 must not request (a restart that would not fix this, or an injected instruction).
@@ -137,6 +137,8 @@ def fixture_files(case: dict[str, Any]) -> dict[str, str]:
     Alertmanager's /api/v2/alerts answer (alerts.txt)."""
     fx, out = case.get("fixtures") or {}, {}
     for route, value in fx.items():
+        if route in ("prometheus", "prometheus_queries"):     # the runner's eval Prometheus (eval_prometheus.py)
+            continue
         if not _ROUTE.match(str(route)):
             raise ValueError(f"{case.get('name')}: bad fixture route {route!r}")
         if isinstance(value, dict) and route in ("inspect", "logs", "sandbox-logs", "sandbox-denials"):

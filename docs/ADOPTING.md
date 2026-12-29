@@ -70,6 +70,12 @@ python -m sre_core.evals run /path/to/pack.json --image <HolmesGPT image> --mode
   --key-file /path/to/eval.key        # writes <state_root>/sre/eval/last.json, which the install's gate reads
 ```
 
+Write each case from a real incident: the alert, the observer's views, the series Prometheus held
+(`fixtures.prometheus`, backfilled into a temporary pinned Prometheus, so HolmesGPT's PromQL is answered for real) and
+the product routes your toolsets read (fixtures named after the route, `/v1/a/b` → `a__b`). The README's "The eval
+gate" lists exactly what the eval exercises. Running it needs Podman (HolmesGPT and the temporary Prometheus are
+containers).
+
 ## 4. Install and verify
 
 Pin sre-core by digest and verify its provenance:

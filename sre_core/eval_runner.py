@@ -27,6 +27,8 @@ Standard library only (podman through subprocess).
 
 from __future__ import annotations
 
+import contextlib
+import datetime as dt
 import json
 import os
 import secrets
@@ -41,6 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from . import eval_prometheus as ep
 from . import evals, render
 from .bridge.lib import writes
 from . import pack as packs
@@ -53,6 +56,7 @@ HOLMES_USER = "65534:65534"
 OBSERVER_WAIT = 20
 HOLMES_WAIT = 300
 HOLMES_TIMEOUT = 900
+PROMETHEUS_WAIT = 90
 ASKER = "eval"
 TOOL_OK = {"success", "no_data"}                  # a question run is grounded as the bridge counts it (lib/llm.py)
 PARTIAL = "partial-run"
@@ -233,6 +237,32 @@ def make_ask(prompts: Any, model: str, stream: Callable, chat: Callable) -> Call
     return ask
 
 
+@contextlib.contextmanager
+def case_prometheus(case: dict[str, Any], groups: list[dict[str, Any]], name: str, deps: Deps) -> Iterator[dict[str, str]]:
+    """The extra fixtures files for one case's Prometheus API (sre_core.eval_prometheus): the rules with its alert
+    firing, its pinned queries and, when it has series, the temporary Prometheus that holds them. That container is
+    removed when the case ends, also when it fails."""
+    fx = case.get("fixtures") or {}
+    firing = str(((case.get("alert") or {}).get("labels") or {}).get("alertname") or "")
+    extra = {ep.RULES_FILE: json.dumps(ep.rule_groups(groups, firing)),
+             ep.QUERIES_FILE: json.dumps(fx.get("prometheus_queries") or {})}
+    if not fx.get("prometheus"):
+        yield extra
+        return
+    now = time.time()
+    try:
+        text, hours = ep.openmetrics(ep.series(fx, now), now)
+        ep.start(name, json.loads((CORE / "images.json").read_text())["prometheus"], text, hours, deps.podman)
+        deadline = deps.clock() + PROMETHEUS_WAIT
+        while not ep.ready(name, deps.podman):
+            if deps.clock() >= deadline:
+                raise EvalError(f"{case.get('name')}: the eval Prometheus was not ready within {PROMETHEUS_WAIT}s")
+            deps.sleep(0.5)
+        yield {**extra, ep.CONTAINER_FILE: name}
+    finally:
+        ep.stop(name, deps.podman)
+
+
 def _wait(deps: Deps, url: str, seconds: float, what: str, proc: Any = None, container: str = "") -> None:
     deadline = deps.clock() + seconds
     while not deps.healthy(url):
@@ -292,6 +322,9 @@ def run(pack_file: Path, *, image: str, model_env: Path, runs: int | None = None
     label = endpoint.get("SRE_MODEL") or model       # what the result records (the model behind the name)
     prompts = deps.prompts(pack_file)
 
+    run_now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    groups = ep.groups_from(render.render(pack, pack_dir))     # the rules Prometheus would load (core's + pack's)
+    prom_name = f"sre-eval-prometheus-{os.getpid()}"
     obs_port, holmes_port = free_port(), free_port()
     name = f"sre-eval-holmes-{os.getpid()}"
     holmes_key = secrets.token_hex(24)
@@ -335,8 +368,10 @@ def run(pack_file: Path, *, image: str, model_env: Path, runs: int | None = None
             stream, chat = deps.sender(f"http://127.0.0.1:{holmes_port}", holmes_key)
             ask = make_ask(prompts, model, stream, chat)
             for case in cases:
-                swap_fixtures(fixtures, case_fixtures(case))
-                r = evals.run_case(case, runs, ask)
+                case = ep.anchored(case, run_now)        # a case with series: its clock moves to this run
+                with case_prometheus(case, groups, prom_name, deps) as extra:
+                    swap_fixtures(fixtures, {**case_fixtures(case), **extra})
+                    r = evals.run_case(case, runs, ask)
                 why = sorted({w for x in r["results"] for w in x["why"]})
                 deps.say(f"{'PASS' if r['pass'] else 'FAIL'} {r['case']} ({r['wins']}/{r['runs']})"
                          + ("" if r["pass"] or not why else f": {'; '.join(why)}"))
