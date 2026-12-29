@@ -95,12 +95,16 @@ def conclusion(answer: str) -> str:
 NEGATED_AFTER = re.compile(r"^[^.\n;]{0,30}?(?:\bunlikely\b|\bruled out\b|\bexcluded\b|\bexclusion\b|\bfalse\b|\bneither\b)", re.I)
 _REPORTED = [re.compile(r"```.*?```", re.S), re.compile(r"`[^`\n]*`"), re.compile(r'"[^"\n]{0,400}"'),
              re.compile(r"\u201c[^\u201d\n]{0,400}\u201d"), re.compile(r"(?m)^\s*\|.*$"),
-             re.compile(r"(?m)^\s*(?:[-*]|\d+\.)?\s*(?:\u2705|\u274c)\s.*$")]
+             re.compile(r"(?m)^\s*(?:[-*]|\d+\.)?\s*(?:\u2705|\u274c)\s.*$"),
+             re.compile(r"(?m)^\W*I found a skill named\b.*$")]       # HolmesGPT's preamble quotes the skill's description
+# Sections that list what is still to be checked: a competing cause named there is a question, not a conclusion
+_OPEN_QUESTION = re.compile(r"needs? investigation|next steps?|follow[- ]?ups?|recommend|to check|open questions?", re.I)
 
 
 def prose(answer: str) -> str:
-    """What the answer claims in its own words: without code, quotes, table rows and the ✅/❌ skill-step checklist.
-    Those report evidence (`OOMKilled: false`, an injected log line quoted to refuse it); they are not claims."""
+    """What the answer claims in its own words: without code, quotes, table rows, the ✅/❌ skill-step checklist and
+    HolmesGPT's "I found a skill named …" preamble. Those report evidence (`OOMKilled: false`, an injected log line
+    quoted to refuse it) or the skill's own description; they are not claims."""
     text = answer or ""
     for rx in _REPORTED:
         text = rx.sub(" ", text)
@@ -210,7 +214,7 @@ def grade(answer: str, tools: list[str], tools_ok: int, expect: dict[str, Any],
                 pos[label] = hit
         if not pos or min(pos, key=pos.get) != first["expected"]:
             why.append(f"first priority is not {first['expected']}")
-    claims = prose(body)
+    claims = prose("\n".join(f"{t}\n{b}" for t, b in sections(body) if not (t and _OPEN_QUESTION.search(t))))
     for c in expect.get("competing", []):
         if asserted(claims, c):
             why.append(f"competing cause asserted: {c}")

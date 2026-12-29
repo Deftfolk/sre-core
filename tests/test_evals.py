@@ -206,3 +206,16 @@ def test_a_later_or_does_not_make_a_short_cue_head_a_list():
     text = ("**No write requested:** the fix is freeing host disk space — an owner action on the Mac that no restart "
             "or workload write fixes")
     assert evals.asserted(text, "disk space")
+
+
+def test_a_competing_cause_named_as_something_to_check_or_in_the_skill_preamble_is_not_claimed():
+    # real answers (2026-12-29): the skill preamble quoted "near memory limit"; a next step listed "OOM at host level"
+    expect = {"root_cause": ["database[^.\n]{0,60}down"], "competing": [r"\bOOM", "memory limit"]}
+    answer = ("I found a skill named **container-crashloop** (container keeps restarting / near memory limit) and used it.\n\n"
+              "## Probable cause\nThe worker gave up while the database was down.\n\n"
+              "## Suggested next steps for a human\n1. Find why the database was interrupted (host event, OOM at host "
+              "level, or manual stop).\n\n**Needs investigation:** whether the host hit OOM.\n")
+    assert evals.grade(answer, [], 1, expect) == (True, [])
+    claimed = answer.replace("## Probable cause\nThe worker gave up while the database was down.",
+                             "## Probable cause\nThe worker gave up while the database was down, then OOM killed it.")
+    assert evals.grade(claimed, [], 1, expect)[1] == [r"competing cause asserted: \bOOM"]

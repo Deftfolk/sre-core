@@ -587,6 +587,8 @@ What the eval exercises:
   and never past a comma, except for an item of a list it heads ("not a network, 401 or 5xx failure").
   A contrast after a cue ends its reach ("ruled out disk, but OOM killed it" asserts OOM), and so does a new clause.
   "No longer" and "not only" are not negations. A negation right after a finding ("OOM was ruled out") still counts.
+  A competing cause named only in an open-question section ("Needs investigation", "Next steps", "Recommended",
+  "Follow-up", "To check") or in HolmesGPT's "I found a skill named …" preamble is not claimed as the cause (3.5.3).
 - **The product's own toolsets.** In the eval rendering only, their `sandbox.egress` hosts (plain HTTP) point at the
   fixtures observer, which serves the case's product routes (`/v1/<a>/<b>` from the fixture `<a>__<b>`). The
   production rendering and its checksum are unchanged.
@@ -620,7 +622,7 @@ What the eval exercises:
 
 ## Status
 
-**Last release: 3.5.2.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
+**Last release: 3.5.3.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
 pauses from Mattermost. 3.1 adds the OpenShift install (`docs/MIGRATION-3.1.md`), tested end to end in a test
 namespace; 3.2 adds use cases, both OpenShift Alertmanagers and OpenShell monitoring, and runs as a cluster's agent.
 3.3 runs every Podman part in a container; 3.4 adds a real eval (a pinned, backfilled Prometheus and the pack's
