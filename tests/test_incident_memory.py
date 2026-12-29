@@ -159,3 +159,12 @@ def test_the_eval_answers_a_cases_frozen_incident_memory_with_the_bridges_own_co
         assert "WorkerDown" in server.route("/v1/incidents", {"days": ["7"]})[1]
     finally:
         ocfg.FIXTURES = old
+
+
+def test_other_alerts_firing_at_the_time_stay_in_alertmanagers_answer():
+    from sre_core import evals
+    other = {"labels": {"alertname": "SyntheticProbeFailing"}, "startsAt": "2026-12-20T13:45:00Z", "status": {"state": "active"}}
+    case = {"name": "c", "alert": {"labels": {"alertname": "ContainerRestarting"}, "startsAt": "2026-12-20T13:40:00Z"},
+            "expect": {}, "fixtures": {"alerts": [other, {"labels": {"alertname": "ContainerRestarting"}}]}}
+    alerts = json.loads(evals.fixture_files(case)["alerts.txt"])
+    assert [a["labels"]["alertname"] for a in alerts] == ["ContainerRestarting", "SyntheticProbeFailing"]

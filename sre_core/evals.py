@@ -203,9 +203,11 @@ def fixture_files(case: dict[str, Any]) -> dict[str, str]:
             out[f"{route}.txt"] = value if isinstance(value, str) else json.dumps(value, indent=1)
     if case.get("alert"):
         a = case["alert"]
-        out["alerts.txt"] = json.dumps([{"labels": a.get("labels") or {}, "annotations": a.get("annotations") or {},
-                                         "startsAt": a.get("startsAt"), "fingerprint": "e0e0e0e0e0e0e0e0",
-                                         "status": {"state": "active"}}])
+        own = {"labels": a.get("labels") or {}, "annotations": a.get("annotations") or {},
+               "startsAt": a.get("startsAt"), "fingerprint": "e0e0e0e0e0e0e0e0", "status": {"state": "active"}}
+        # the other alerts firing at the time (fixtures.alerts) stay in Alertmanager's answer, after the case's own
+        others = [x for x in (fx.get("alerts") or []) if isinstance(x, dict) and x.get("labels") != own["labels"]]
+        out["alerts.txt"] = json.dumps([own] + others)
     return out
 
 
