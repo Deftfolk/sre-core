@@ -751,10 +751,12 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
             p.append("integrations.observer.url: an http(s) URL as HolmesGPT's sandbox reaches the observer")
         if target == "openshift" and "url" not in obs:
             p.append("integrations.observer.url: required on openshift (the observer's Service, as the sandbox reaches it)")
-    br = _keys(p, "integrations.bridge", it.get("bridge"), {"metrics_port", "slash_port"}) if it else {}
+    br = _keys(p, "integrations.bridge", it.get("bridge"), {"metrics_port", "slash_port"}, frozenset({"url"})) if it else {}
     for k in ("metrics_port", "slash_port"):
         if br:
             _port(p, f"integrations.bridge.{k}", br.get(k))
+    if br and "url" in br and not (isinstance(br["url"], str) and _URL.match(br["url"])):
+        p.append("integrations.bridge.url: an http(s) URL as HolmesGPT's sandbox reaches the bridge (incident memory)")
     chat = _keys(p, "integrations.chat", it.get("chat"), {"kind", "url"}, frozenset({"host_url"})) if it else {}
     if chat and "host_url" in chat and not (isinstance(chat["host_url"], str) and _URL.match(chat["host_url"])):
         p.append("integrations.chat.host_url: an http(s) URL as the host reaches the chat server (chat setup)")

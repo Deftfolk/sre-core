@@ -109,6 +109,8 @@ def holmes_api_key() -> str:
 # HolmesGPT (read-only); the rest stays private to the bridge.
 STATE_FILE = "state.json"
 HISTORY_DIR = "history"
+# The observer's bearer token, mounted into the bridge as well: it guards HolmesGPT's incident memory routes
+HISTORY_TOKEN_FILE = os.environ.get("SRE_HISTORY_TOKEN_FILE", "/etc/sre-observer/token")
 CHAT_STATE = "chatops.json"            # next to state.json; its own lock (the slash thread writes it)
 
 # ── budgets and loop tunables ─────────────────────────────────────────────────────

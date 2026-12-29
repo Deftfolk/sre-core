@@ -43,7 +43,7 @@ from . import platform as platform_ro
 from . import podman as podman_ro
 from . import signals as signals_ro
 
-FIXTURE_NAME = __import__("re").compile(r"^[a-z0-9][a-z0-9_.-]{0,120}$")
+FIXTURE_NAME = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,120}$")   # alert names are CamelCase
 HISTORY_LINES = 40
 
 

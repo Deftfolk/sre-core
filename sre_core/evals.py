@@ -41,7 +41,7 @@ from typing import Any, Callable
 NEGATION = re.compile(r"(?:\bnot\b|\bno\b|n't\b|\brul(?:e|es|ed|ing) out\b|\brather than\b|\binstead of\b|\bunrelated\b|\bnever\b"
                       r"|\bwithout\b)[^.\n]{0,40}$", re.I)
 RESULT_DOMAIN = b"sre-core-eval-result-v1\n"
-_ROUTE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,60}$")
+_ROUTE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")      # incidents__<AlertName> is a route
 
 
 CORE_CASES = Path(__file__).resolve().parent.parent / "evals" / "cases"

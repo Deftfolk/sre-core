@@ -92,3 +92,33 @@ toolsets:
         description: Current silences (read-only).
         command: >-
           curl -sS --fail-with-body --max-time 10 @@ALERTMANAGER_AUTH@@@@ALERTMANAGER_URL@@/api/v2/silences
+
+  @@TOOL_PREFIX@@/incidents:
+    description: >-
+      This product's incident memory (read-only, from the bridge): which incidents opened and resolved, how often an
+      alert fired before, how long it took to resolve, and what the last investigations found. Answers "seen before?".
+      Investigation records are kept for the product's record_keep_days.
+    tags: [core]
+    prerequisites:
+      - command: >-
+          curl -sf --max-time 5 -o /dev/null -H @@@OBSERVER_HEADER@@ '@@BRIDGE_URL@@/v1/incidents?days=1'
+    tools:
+      - name: @@TOOL_PREFIX@@_incident_history_list
+        description: >-
+          Incidents opened in the last N days (N a whole number, 1-90) plus any still firing: alertname, component,
+          issue, status, opened/resolved (UTC), duration, investigation outcome; then totals, open count, median time
+          to resolve and counts by alert.
+        command: >-
+          curl -sS --fail-with-body --max-time 30 -H @@@OBSERVER_HEADER@@ '@@BRIDGE_URL@@/v1/incidents?days='{{ days }}
+      - name: @@TOOL_PREFIX@@_incident_history_for_alert
+        description: >-
+          One alertname (e.g. ContainerRestarting): occurrences on record, last seen, firing now, median and max time
+          to resolve, components, issues, and one-line summaries of the last 5 investigations (outcome, model, tools).
+        command: >-
+          curl -sS --fail-with-body --max-time 30 -H @@@OBSERVER_HEADER@@ '@@BRIDGE_URL@@/v1/incidents/'{{ alertname }}
+      - name: @@TOOL_PREFIX@@_investigation_records_recent
+        description: >-
+          The latest N investigation records (N a whole number, 1-20), newest first: kind (incident|health), key, time,
+          model, outcome (ok|ungrounded|error), tool calls and the first 600 characters of the answer.
+        command: >-
+          curl -sS --fail-with-body --max-time 30 -H @@@OBSERVER_HEADER@@ '@@BRIDGE_URL@@/v1/investigations?count='{{ count }}
