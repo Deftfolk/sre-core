@@ -21,7 +21,7 @@ scrape_configs:
       - targets: ["@@ALERTMANAGER_TARGET@@"]
   - job_name: sre-observer
     static_configs:
-      - targets: ["host.containers.internal:@@OBSERVER_PORT@@"]
+      - targets: ["127.0.0.1:@@OBSERVER_PORT@@"]          # the observer runs in the agent's pod
   - job_name: sre-bridge
     static_configs:
       - targets: ["127.0.0.1:9110"]

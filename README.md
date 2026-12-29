@@ -38,6 +38,31 @@ sre-core does not rebuild what HolmesGPT has. It integrates what upstream does n
   posted is denied when it is read.
 - What a write can reach is the remediation tool's own scope: its ServiceAccount, RBAC and allow-lists.
 
+```mermaid
+sequenceDiagram
+    autonumber
+    participant H as HolmesGPT
+    participant B as bridge
+    participant C as Mattermost
+    participant A as approver
+    participant R as remediation MCP
+
+    H->>B: approval_required, pending_approvals
+    alt kill switch file disabled is present
+        B->>H: tool_decisions deny, no card
+    else card
+        B->>C: one top-level card from the bot, exact arguments
+        A->>C: white_check_mark, or x
+        B->>C: re-read the post and its reactions
+        Note over B: bot's own unedited non-webhook card<br/>approver account ID, deny wins<br/>kill switch denies again here
+        B->>H: tool_decisions, once
+        H->>R: the call, only if approved
+        B->>C: outcome in the card's thread
+    end
+```
+
+The card text is fixed before anyone reacts. A later edit of that post makes the verdict invalid. Upstream also pauses some reads, such as a web fetch. The card then says "Approval requested", and the same re-read decides it.
+
 Podman workloads have no upstream remediation tool: on a Podman product Holmes investigates and recommends, and a
 human runs the fix.
 
@@ -55,46 +80,84 @@ Tested on 2026-12-27: a denied `kubectl scale` left the Deployment unchanged; an
 
 ```mermaid
 flowchart LR
-    workloads[("<b>Product workloads</b><br/>Deployments, sandboxes")]
+    workloads["Product workloads"]
 
     subgraph detect["1 · Detect"]
         direction TB
-        observer["<b>observer</b><br/>read-only views"]
-        prom["<b>Prometheus</b>"]
-        am["<b>Alertmanager</b>"]
-        observer --> prom
+        observer["observer /metrics"]
+        promU["User-workload Prometheus"]
+        promP["Platform Prometheus"]
+        amUser["Alertmanager user-workload"]
+        amPlat["Alertmanager platform"]
+        observer -->|"scraped"| promU
+        promU --> amUser
+        promP --> amPlat
     end
 
-    subgraph agent["2 · Investigate and remediate (HolmesGPT, upstream)"]
+    subgraph agent["2 · HolmesGPT, upstream, in an OpenShell sandbox"]
         direction TB
-        holmes["<b>HolmesGPT</b><br/>OpenShell sandbox"]
-        tools["toolsets, skills,<br/>MCP servers"]
-        remed["remediation tool<br/>(paused until approved)"]
+        holmes["HolmesGPT"]
+        tools["toolsets, skills, read MCP"]
+        remed["Kubernetes Remediation MCP"]
         holmes --> tools
         holmes --> remed
     end
 
-    subgraph integ["3 · Integrate (sre-core)"]
+    subgraph integ["3 · sre-core"]
         direction TB
-        bridge["<b>bridge</b><br/>alert loop, chat, approval cards"]
+        bridge["bridge"]
     end
 
-    subgraph decide["4 · Decide (human)"]
+    subgraph decide["4 · Decide"]
         direction TB
-        chat(["<b>Mattermost</b>"])
-        approver(("approver"))
-        approver -- "reaction on the card" --> chat
+        chat["Mattermost"]
+        approver["approver"]
+        approver -->|"check mark or x"| chat
     end
 
-    workloads -. "metrics, state" .-> observer
-    am -- "firing alert, polled" --> bridge
-    bridge -- "/api/chat (stream)" --> holmes
-    holmes -- "approval_required" --> bridge
-    bridge -- "card; re-read reactions" --> chat
-    bridge -- "tool_decisions" --> holmes
-    tools -. "reads" .-> workloads
-    remed -- "the approved write" --> workloads
+    amUser -->|"poll"| bridge
+    amPlat -->|"alertmanager.also"| bridge
+    bridge -->|"POST /api/chat stream"| holmes
+    holmes -->|"approval_required"| bridge
+    bridge -->|"card, then re-read"| chat
+    bridge -->|"tool_decisions once"| holmes
+    tools -.->|"reads"| workloads
+    tools -.->|"PromQL"| promU
+    remed -->|"approved write"| workloads
+
+    classDef ro fill:#dafbe1,stroke:#1a7f37,color:#002d11
+    classDef agent fill:#ddf4ff,stroke:#0969da,color:#0a3069
+    classDef human fill:#fbefff,stroke:#8250df,color:#3e1f79
+    classDef act fill:#fff1e5,stroke:#bc4c00,color:#3d1300
+    class observer,promU,promP,amUser,amPlat ro
+    class holmes,tools,bridge agent
+    class chat,approver human
+    class remed,workloads act
 ```
+
+The bridge polls Alertmanager. The observer does not. A silence stays in the poll, so it is not treated as resolved. If either Alertmanager cannot be read, the tick is skipped. A Podman pack has one Prometheus and one Alertmanager, and `integrations.alertmanager.also` is empty. The two pairs in the diagram are the OpenShift case.
+
+### What the observer is
+
+```mermaid
+flowchart TB
+    subgraph scrape["No token"]
+        metrics["GET /metrics"]
+        health["GET /healthz"]
+    end
+    subgraph v1["Bearer token, GET only"]
+        podman["Podman and launchd, when no namespaces are set"]
+        kube["Kubernetes, when observer.namespaces is set"]
+        platform["OpenShell sandboxes, gateway, controller, when observer.platform is set"]
+        signals["GET /v1/prometheus/query and /v1/alertmanager/*"]
+    end
+    prom["Prometheus"]
+    holmes["HolmesGPT, optional curl"]
+    metrics --> prom
+    v1 -.-> holmes
+```
+
+`/metrics` is numbers only. `SandboxNotReady` uses `sre_sandbox_ready` from that scrape. Other POST, PUT, and DELETE verbs return 405. Holmes's upstream Prometheus and Kubernetes toolsets can answer the same questions as the `/v1` routes. The scrape is the part the alert rules still depend on.
 
 | Component | Holds | Does |
 |---|---|---|
@@ -106,26 +169,31 @@ flowchart LR
 ## How an incident flows
 
 ```mermaid
-sequenceDiagram
-    autonumber
-    participant AM as Alertmanager
-    participant B as bridge
-    participant H as HolmesGPT
-    participant C as Mattermost
-    participant A as approver
+flowchart TD
+    poll["Poll every Alertmanager: active, silenced, inhibited, unprocessed"]
+    skip["Any read fails: skip the tick"]
+    relay["Critical relay, before investigations"]
+    keep["Keep severity in the pack, drop never_investigate and delegated_teams"]
+    plan["One step per fingerprint"]
+    open["open: new and active. A silenced new alert waits"]
+    reopen["reopen: resolved before, active again. Cooldown can skip a new run"]
+    still["still_firing: a new ET day. A note, no new investigation"]
+    resolve["resolve: fingerprint gone from every Alertmanager"]
+    investigate["investigate: firing and active, state pending, retry, or running"]
+    order["Critical first, then oldest. Cap max_runs_per_tick, default 4"]
+    parallel["Holmes calls in parallel, max_parallel_investigations, default 4"]
+    apply["Apply chat, issues, and state.json in queue order"]
 
-    AM->>B: firing alert (polled)
-    B->>H: investigate (stream, tool approval on)
-    Note over H: reads with its toolsets,<br/>skills and MCP servers
-    H-->>B: approval_required (a write it wants to run)
-    B->>C: one card from the bot, in the decisions channel
-    A->>C: check mark, or x
-    B->>C: re-read the card and its reactions
-    Note over B: approver by account ID, deny wins,<br/>kill switch denies
-    B->>H: tool_decisions (once)
-    H-->>B: the write ran (or was refused), the answer
-    B->>C: outcome in the card's thread
+    poll -->|fail| skip
+    poll -->|ok| relay --> keep --> plan
+    plan --> open
+    plan --> reopen
+    plan --> still
+    plan --> resolve
+    plan --> investigate --> order --> parallel --> apply
 ```
+
+`running` means the last process died mid-run, so the next tick takes it again. State is saved after each GitHub or chat side effect. One Holmes failure does not cancel the others. A model stop at `finish_reason: length` before the run finishes is a failed investigation and is retried.
 
 Every tool call of an investigation is kept with its record, so the answer can be checked against its evidence.
 A model answer that stops at its output limit before it finishes is a failed investigation and is retried.
@@ -152,6 +220,24 @@ OpenShift keeps platform alerts (`alertmanager-main` in `openshift-monitoring`) 
 (`alertmanager-user-workload`) in two Alertmanagers. `integrations.alertmanager.also` lists the extra ones the bridge
 reads; their alerts are merged by fingerprint, and if any of them cannot be read the bridge skips that poll rather
 than treat its alerts as resolved.
+
+```mermaid
+flowchart LR
+    promP["Platform Prometheus"]
+    promU["User-workload Prometheus"]
+    amP["alertmanager-main"]
+    amU["alertmanager-user-workload"]
+    bridge["bridge fetch_alerts"]
+    selector["routing.alert_selector filters"]
+    promP --> amP
+    promU --> amU
+    amU -->|"ALERTMANAGER_URL"| bridge
+    amP -->|"integrations.alertmanager.also"| bridge
+    selector --> bridge
+    bridge -->|"one map, keyed by fingerprint"| queue["incident plan"]
+```
+
+`routing.alert_selector` is sent as Alertmanager `filter` parameters. An empty selector means every alert those servers hold.
 
 ## A product pack
 
@@ -180,6 +266,19 @@ available once it passes (HolmesGPT re-checks every 300 s). The core supplies tw
   `POST` for search, PromQL and MCP calls), the executables allowed to connect, and optionally the credential added
   there. Common data sources (Loki, Tempo, Grafana, Elasticsearch, Datadog, New Relic, VictoriaLogs) need no entry:
   the core knows their hosts and headers.
+
+```mermaid
+flowchart LR
+    file["0600 file in the secrets directory"]
+    ph["holmes.config holds a placeholder"]
+    sbx["sandbox stores the placeholder"]
+    sup["supervisor inserts the real value on one allowed host"]
+    raw["private CA: tls passthrough, real token already in the sandbox"]
+    file --> ph --> sbx --> sup
+    file --> raw
+```
+
+OpenShell can add a credential only to a connection it inspects. It cannot inspect HTTPS signed by a private CA, such as a cluster API, Thanos, or Alertmanager. Those hosts use `sandbox.egress` `tls: passthrough` and `holmes.secret_env`, not a placeholder.
 
 This example is the shape tested on OpenShift on 2026-12-27: a read-only cluster MCP server through upstream's
 `mcp_servers`, and an in-cluster service that needs a bearer token, where Holmes held only the placeholder:
@@ -220,7 +319,27 @@ for a stopped sandbox, a sandbox that is up but failing, and the gateway versus 
 
 ## Install
 
+```mermaid
+flowchart TB
+    shared["Same on both: bridge, observer, Holmes in OpenShell, Mattermost"]
+    podman["install.target podman"]
+    openshift["install.target openshift"]
+    podmanOut["Holmes investigates. A person runs the fix"]
+    ocpOut["Remediation MCP if enabled. Two Alertmanagers. Gateway already on the cluster"]
+    shared --> podman --> podmanOut
+    shared --> openshift --> ocpOut
+```
+
 ### A Podman host
+
+On Podman every part runs as a container in the agent's pod (the observer included; no host processes), and the agent
+investigates only: there is no remediation tool for Podman. **Tested live on 2026-12-29** (3.3, macOS with a rootful
+Podman machine, next to another agent, against an existing gateway in its own workspace, no chat): the install
+converged; the observer container read Podman through the mounted socket and listed only the pack's pods; a stopped
+container fired the core `ContainerDown` alert, the bridge took it from the bundled Alertmanager and Holmes, in its
+OpenShell sandbox, investigated with the observer's tools and Prometheus and found the container stopped by a user
+(exit 0, no restarts, a clean SIGTERM at the moment it was stopped). Everything was removed afterwards. Not exercised:
+a bundled gateway created by this release, and posting to chat.
 
 sre-core ships as a signed container image and an Ansible collection (`deftfolk.sre_core`). A product verifies
 the image, pins it by digest and runs the collection's playbooks with its pack:
@@ -239,9 +358,17 @@ ansible-playbook ansible_collections/deftfolk/sre_core/playbooks/install.yml -e 
 
 | Playbook | What it guarantees |
 |---|---|
-| `install.yml` | The eval gate passes first. Holmes's sandbox runs with tool approval on. The pod is recreated only when its spec changes; a re-run reports `changed=0`. An upgrade from 2.x stops and removes the old actuator and flow-worker jobs. |
+| `install.yml` | The eval gate passes first. Holmes's sandbox runs with tool approval on. The pod is recreated only when its spec changes; a re-run reports `changed=0`. An upgrade stops and removes the host jobs of earlier releases (the observer's, 2.x's actuator and flow worker). |
 | `test.yml` | The pod runs, the observer and bridge answer, and HolmesGPT answers through the gateway on the bridge's own path. |
-| `down.yml` | Stops the pod and the observer job; keeps the data volume, secrets and config. |
+| `down.yml` | Stops the pod and HolmesGPT's sandbox; keeps the data volume, secrets and config. |
+
+On Podman every part is a container in the agent's pod; nothing runs as a host process. The observer sees the
+product's containers through the Podman socket (mounted read-only into the observer alone, read verbs only) and the
+OpenShell gateway's sandboxes through its Kubernetes API with a read-only ServiceAccount: with a bundled gateway the
+install publishes k3s's API on host loopback (`integrations.openshell.api_port`, default the gateway port + 1) and
+creates that account; for an existing gateway, `integrations.openshell.kube_url` plus `openshell_kube_token` and
+`openshell_kube_ca.crt` in the secrets directory (without them the sandbox views report that they are not
+available). Podman is investigation only: upstream HolmesGPT has no Podman remediation tool.
 
 Roll back by running `install.yml` with the previous digest. See [`docs/TOPOLOGY.md`](docs/TOPOLOGY.md) for the
 hardening every container gets (non-root, read-only root filesystem, no capabilities, resource limits).
@@ -264,6 +391,34 @@ in and `helm` is installed. What it does:
   `kubernetes/*` (`holmes.kubeconfig`). Hosts signed by a private CA are raw tunnels in the sandbox policy
   (`sandbox.egress` with `tls: passthrough`), scoped to the executables that use them.
 - **Upstream's remediation server** when the pack enables it (above).
+
+```mermaid
+flowchart TB
+    subgraph ns["Pack namespace"]
+        bridgeD["bridge Deployment"]
+        observerD["observer Deployment"]
+        packcm["pack ConfigMap"]
+        data["data volume"]
+        kill["kill-switch ConfigMap"]
+        sa["Holmes ServiceAccount, read-only"]
+    end
+    subgraph gw["Existing OpenShell gateway"]
+        sandbox["Holmes sandbox"]
+    end
+    subgraph rem["Only if integrations.remediation.enabled"]
+        mcp["Kubernetes Remediation MCP"]
+        np["NetworkPolicy admits supervisor pods"]
+    end
+    sa --> sandbox
+    bridgeD --> sandbox
+    sandbox --> mcp
+    np --> mcp
+    packcm --> bridgeD
+    data --> bridgeD
+    kill --> bridgeD
+```
+
+The remediation chart is upstream's, pinned in `images.json`. The install changes three things for OpenShift: no pinned `runAsUser`, the NetworkPolicy above, and a token with no trailing newline. `integrations.remediation.namespaces` turns its ClusterRole into one Role per namespace.
 
 ```bash
 ansible-playbook ansible_collections/deftfolk/sre_core/playbooks/install_openshift.yml -e '{
@@ -379,7 +534,7 @@ HMAC-signed and bound to the checksum, the model and the image.
 
 ## Status
 
-**Last release: 3.2.0.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
+**Last release: 3.3.0.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
 pauses from Mattermost. 3.1 adds the OpenShift install (`docs/MIGRATION-3.1.md`), tested end to end in a test
 namespace; 3.2 adds use cases, both OpenShift Alertmanagers and OpenShell monitoring, and runs as a cluster's agent.
 What was and was not exercised live is listed under the OpenShift install above. [Deftfolk](https://github.com/Deftfolk) runs 1.1.2 in production until it migrates.

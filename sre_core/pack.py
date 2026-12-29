@@ -746,7 +746,17 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         _openshell_cluster(p, it["openshell"])
     elif it and "openshell" in it:
         osh = _keys(p, "integrations.openshell", it["openshell"], {"mode"},
-                    frozenset({"gateway_port", "cli", "host_gateway_ip", "ca_file", "node_container", "workspace"}))
+                    frozenset({"gateway_port", "cli", "host_gateway_ip", "ca_file", "node_container", "workspace",
+                               "api_port", "kube_url"}))
+        if osh and "api_port" in osh:
+            _port(p, "integrations.openshell.api_port", osh["api_port"])
+            if osh.get("mode") != "bundled":
+                p.append("integrations.openshell.api_port: only for mode bundled (the port the core publishes k3s's API on)")
+        if osh and "kube_url" in osh:
+            if not (isinstance(osh["kube_url"], str) and _URL.match(osh["kube_url"])):
+                p.append("integrations.openshell.kube_url: the gateway's Kubernetes API as the agent's pod reaches it")
+            if osh.get("mode") != "external":
+                p.append("integrations.openshell.kube_url: only for mode external (bundled: the core sets it up)")
         for k in ("cli", "ca_file"):
             if osh and k in osh:
                 _rel(p, f"integrations.openshell.{k}", osh[k])

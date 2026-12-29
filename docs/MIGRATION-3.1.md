@@ -60,3 +60,15 @@ conversation limits, write rounds); every field is optional and keeps its 3.0 va
 - **`integrations.alertmanager.also`** (3.2): more Alertmanager URLs the bridge reads, merged by fingerprint. On
   OpenShift, list the platform Alertmanager (`alertmanager-main` in `openshift-monitoring`, port 9094) next to the
   user-workload one; the bridge's ServiceAccount needs read access to both.
+
+## 3.3
+
+- **Podman: every part is a container.** The observer moved from a launchd job into the agent's pod; an upgrade
+  removes the old job. It reads the product's containers through the Podman socket (mounted read-only into it
+  alone) and the OpenShell gateway's sandboxes through the gateway's Kubernetes API. With a bundled gateway the
+  install publishes k3s's API on host loopback (`integrations.openshell.api_port`, default the gateway port + 1;
+  the k3s pod is recreated once to add it) and creates a read-only ServiceAccount; an existing gateway needs
+  `integrations.openshell.kube_url` and the files `openshell_kube_token`, `openshell_kube_ca.crt`.
+- **Without launchd** (a container, a cluster) nothing about launchd host jobs is reported: not applicable, not down.
+- Also on main since 3.2: concurrent investigations (`settings.max_parallel_investigations`), critical alerts
+  first, and alert windows by severity (`settings.alert_for_minutes_*`).

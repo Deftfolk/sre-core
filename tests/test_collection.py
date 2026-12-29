@@ -49,6 +49,7 @@ def _render(name, placement="sandbox", toolset_env=None, ca=None):
         sre_config_dir="/h/.deftfolk/sre/config", sre_state="/h/.deftfolk/sre", sre_secrets_dir="/h/secrets",
         sre_core_dir="/h/sre-core", sre_python="/usr/bin/python3",
         sre_holmes_url="https://sre--holmesgpt--api.openshell.localhost:19705",
+        sre_holmes_host="sre--holmesgpt--api.openshell.localhost:19705",
         sre_spec_sha="x", sre_images=json.loads((ROOT / "images.json").read_text()),
         sre_sec={"holmes_api_key": "h", "holmes_approval_key": "A", "observer_token": "o"},
         sre_toolset_env=toolset_env or {},
@@ -84,16 +85,20 @@ def test_every_container_is_non_root_read_only_and_ports_bind_loopback():
     assert not any(n.startswith("temporal") for n in cs)                    # no Temporal since 3.0
 
 
-def test_the_observer_is_the_only_launchd_job_and_runs_from_the_core():
-    obs = plistlib.loads(_render("observer.plist.j2").encode())
-    assert obs["Label"] == "com.deftfolk.ops-observer"
-    assert obs["ProgramArguments"][1:3] == ["-m", "sre_core.observer"]
-    assert obs["EnvironmentVariables"]["PYTHONPATH"] == "/h/sre-core"
-    assert "token" not in json.dumps(obs).lower().replace("--token-file", "").replace("observer_token", "")
+def test_the_observer_runs_in_the_pod_and_no_launchd_job_remains():
+    # 3.3: on Podman every part is a container; the observer reads Podman through the mounted socket only
+    pod = yaml.safe_load(_render("pod.yaml.j2", "sandbox"))
+    cs = {c["name"]: c for c in pod["spec"]["containers"]}
+    obs = cs["observer"]
+    assert "sre_core.observer" in " ".join(obs.get("command", []) + obs.get("args", []))
+    mounts = {m["name"]: m for m in obs["volumeMounts"]}
+    assert mounts["podman-socket"]["readOnly"] and mounts["podman-socket"]["mountPath"] == "/run/sre-podman.sock"
+    assert obs["securityContext"]["runAsUser"] == 65534 and obs["securityContext"]["runAsGroup"] == 0
+    assert not any("podman-socket" in str(c.get("volumeMounts")) for n, c in cs.items() if n != "observer")
     templates = {f.name for f in (COLL / "roles" / "install" / "templates").iterdir()}
-    assert "actuator.plist.j2" not in templates and "flow-worker.plist.j2" not in templates
+    assert not any(t.endswith(".plist.j2") for t in templates)
     tasks = (COLL / "roles" / "install" / "tasks" / "podman.yml").read_text()
-    assert "for job in sre-actuator sre-flow-worker" in tasks                # an upgrade removes the 2.x jobs
+    assert "sre-actuator" in tasks and "sre-flow-worker" in tasks              # an upgrade removes the old host jobs
 
 
 def test_holmesgpt_runs_with_upstream_tool_approval_and_a_stable_signing_key():
@@ -150,7 +155,8 @@ def test_the_openshell_pod_is_one_privileged_k3s_on_loopback_and_mounts_nothing_
     (c,) = pod["spec"]["containers"]
     pins = json.loads((ROOT / "openshell.json").read_text())
     assert c["image"] == pins["k3s_image"] and "@sha256:" in c["image"] and c["securityContext"] == {"privileged": True}
-    assert c["ports"] == [{"containerPort": pins["gateway_node_port"], "hostPort": 19870, "hostIP": "127.0.0.1"}]
+    assert {"containerPort": pins["gateway_node_port"], "hostPort": 19870, "hostIP": "127.0.0.1"} in c["ports"]
+    assert all(p["hostIP"] == "127.0.0.1" for p in c["ports"])            # the k3s API for the observer: loopback too
     mounts = {m["name"]: m for m in c["volumeMounts"]}
     assert set(mounts) == {"data", "manifests", "run", "varrun"} and mounts["manifests"]["readOnly"]   # config: uploaded
     vols = json.dumps(pod["spec"]["volumes"])
@@ -261,3 +267,12 @@ def test_the_start_script_keeps_one_newline_between_joined_ca_files(tmp_path):
     assert out.returncode == 0, out.stderr
     text = (tmp_path / "b.pem").read_text()
     assert "-----END CERTIFICATE----------BEGIN" not in text and text.count("-----BEGIN CERTIFICATE-----") == 2
+
+
+def test_the_pod_aliases_the_holmes_host_of_its_own_workspace_and_sets_no_webhook_without_a_secret():
+    # live (2026-12-29): a test pack in workspace sre-podtest got the alias of the default workspace, so the bridge
+    # dialled its own loopback; and with no webhook secret the bridge still got the chat URL as a webhook
+    template = (ROOT / "ansible_collections/deftfolk/sre_core/roles/install/templates/pod.yaml.j2").read_text()
+    assert "sre_holmes_host.split(':')[0]" in template and "hostnames: [sre--holmesgpt--api" not in template
+    secrets = _render("secrets.yaml.j2", "sandbox")
+    assert 'MATTERMOST_WEBHOOK_URL: ""' in secrets or "MATTERMOST_WEBHOOK_URL: ''" in secrets

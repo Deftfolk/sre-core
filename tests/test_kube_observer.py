@@ -116,7 +116,7 @@ def test_the_http_view_and_metrics_use_kubernetes_when_namespaces_are_set(api):
     text = metrics.render()
     assert "deftfolk_container_restarts_total" in text
     assert 'pod="demo-worker"' in text and "deftfolk_container_running" in text
-    assert "deftfolk_observer_launchctl_up 0" in text
+    assert "observer_launchctl_up" not in text          # no launchd in a cluster: not applicable, not down
     assert "deftfolk_host_job_last_success" in text
     with pytest.raises(kube.UsageError):
         kube.cmd_logs("payments-0")

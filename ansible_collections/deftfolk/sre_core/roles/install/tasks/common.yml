@@ -8,8 +8,8 @@
 #              tokens and ids.json come from chat setup (python -m sre_core.chatops via the product, or the D1 API)
 #   eval gate  refuses unless the last eval result matches this release's checksum (override: -e skip_eval=true)
 #   files      <state>/config: rendered HolmesGPT config, toolsets, rules, core skills + the pack's (no secrets)
-#   host jobs  launchd <label prefix>ops-observer, reloaded only when its plist changed (the 2.x actuator and flow
-#              worker jobs are stopped and removed: remediation is HolmesGPT's own, approved from chat)
+#   host jobs  none: on Podman every part is a container in the agent's pod (the observer since 3.3); launchd jobs
+#              of earlier releases (observer, actuator, flow worker) are stopped and removed on upgrade
 #   openshell  with integrations.openshell.mode bundled: the product's own gateway (tasks/openshell.yml)
 #   pod        <install.pod>, recreated only when its spec hash changes; its data volume is created once, never removed
 - name: Inputs are set

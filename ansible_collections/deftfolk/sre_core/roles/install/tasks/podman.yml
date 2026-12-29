@@ -1,23 +1,11 @@
 # deftfolk.sre_core.install for a Podman host (install.target podman, the default).
-# ── host jobs ──
-- name: Host job names
-  ansible.builtin.set_fact:
-    sre_jobs:
-      observer: ops-observer
-
-- name: The observer's launchd job (no secrets in the plist)
-  ansible.builtin.template:
-    src: "{{ item }}.plist.j2"
-    dest: "{{ sre_launch_dir }}/{{ sre_p.namespace.label_prefix }}{{ sre_jobs[item] }}.plist"
-    mode: "0644"
-  loop: [observer]
-  register: sre_plists
-
-- name: The 2.x actuator and flow worker jobs are stopped and removed (remediation is HolmesGPT's own since 3.0)
+# ── no host jobs: every part runs in a Podman container (the observer is in the agent's pod since 3.3) ──
+- name: Host jobs of earlier releases are stopped and removed (the observer's, 2.x's actuator and flow worker)
   ansible.builtin.shell:
     cmd: |
       set -eu
-      for job in sre-actuator sre-flow-worker; do
+      [ "$(uname -s)" = Darwin ] || exit 0
+      for job in ops-observer sre-actuator sre-flow-worker; do
         label="{{ sre_p.namespace.label_prefix }}$job"; plist="{{ sre_launch_dir }}/$label.plist"
         [ -e "$plist" ] || launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || continue
         launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
@@ -27,23 +15,16 @@
   changed_when: "'REMOVED' in sre_old_job.stdout"
   when: not ansible_check_mode
 
-- name: (Re)load a host job whose plist changed or that is not loaded
-  ansible.builtin.shell:
-    cmd: |
-      set -eu
-      label="{{ sre_p.namespace.label_prefix }}{{ sre_jobs[item.item] }}"
-      job="gui/$(id -u)/$label"
-      if [ "{{ item.changed }}" = True ]; then
-        launchctl bootout "$job" >/dev/null 2>&1 || true
-        launchctl bootstrap "gui/$(id -u)" "{{ item.dest }}"; echo RELOADED
-      elif ! launchctl print "$job" >/dev/null 2>&1; then
-        launchctl bootstrap "gui/$(id -u)" "{{ item.dest }}"; echo LOADED
-      fi
-  loop: "{{ sre_plists.results }}"
-  loop_control: {label: "{{ item.item }}"}
-  register: sre_loads
-  changed_when: sre_loads.stdout | length > 0
-  when: not ansible_check_mode
+- name: The Podman socket as the pod's containers see it (the machine's own path)
+  ansible.builtin.command:
+    argv: [podman, info, --format, "{{ '{{.Host.RemoteSocket.Path}}' }}"]
+  register: sre_podman_socket_raw
+  changed_when: false
+  check_mode: false
+
+- name: The observer's container inputs
+  ansible.builtin.set_fact:
+    sre_podman_socket: "{{ sre_podman_socket_raw.stdout | trim | regex_replace('^unix://', '') }}"
 
 # ── the pod: its own network and volume ──
 - name: The product's SRE network (isolated bridge network)
@@ -64,8 +45,21 @@
   ansible.builtin.include_tasks: openshell.yml
   when: sre_p.integrations.openshell.mode == 'bundled'
 
+- name: An existing gateway's Kubernetes API for the observer (integrations.openshell.kube_url; token and CA files)
+  ansible.builtin.set_fact:
+    sre_obs_kube:
+      url: "{{ sre_p.integrations.openshell.kube_url }}"
+      token: "{{ lookup('ansible.builtin.file', sre_secrets_dir ~ '/openshell_kube_token') | trim }}"
+      ca: "{{ lookup('ansible.builtin.file', sre_secrets_dir ~ '/openshell_kube_ca.crt') }}"
+  no_log: true
+  when: sre_p.integrations.openshell.mode == 'external' and sre_p.integrations.openshell.kube_url is defined
+
 - name: HolmesGPT in the product's OpenShell sandbox (mandatory)
   ansible.builtin.include_tasks: openshell_sandbox.yml
+
+- name: The pinned OpenShell facts the pod spec reads (also with an external gateway)
+  ansible.builtin.set_fact:
+    sre_osh: "{{ sre_osh | default(lookup('ansible.builtin.file', sre_core_dir ~ '/openshell.json') | from_json) }}"
 
 - name: Pod secrets (in memory only)
   ansible.builtin.set_fact:

@@ -109,7 +109,7 @@ def test_external_monitoring_keeps_the_packs_urls_and_the_sandbox_may_reach_them
 def test_bundled_prometheus_scrapes_the_observer_and_the_bridge_and_loads_every_rule_file():
     prom = yaml.safe_load(render.render(*_pack())["prometheus/prometheus.yml"])
     jobs = {j["job_name"]: j["static_configs"][0]["targets"][0] for j in prom["scrape_configs"]}
-    assert jobs["sre-observer"] == "host.containers.internal:19702" and jobs["sre-bridge"] == "127.0.0.1:9110"
+    assert jobs["sre-observer"] == "127.0.0.1:19702" and jobs["sre-bridge"] == "127.0.0.1:9110"
     assert "prometheus/rules/sre.json" in render.render(*_pack())                     # the product's own rules
 
 

@@ -279,3 +279,18 @@ def test_the_alert_selector_is_alertmanager_matchers():
     for bad in [["namespace=openshell"], ['namespace="a" '], "component=\"x\"", ['a="x\\"y"']]:
         d["routing"]["alert_selector"] = bad
         assert any("routing.alert_selector" in x for x in pack.validate(d)), bad
+
+
+def test_the_gateways_api_for_the_observer_is_set_up_by_the_core_or_named_for_an_existing_gateway():
+    d = _v2()
+    d["integrations"]["openshell"]["api_port"] = 19706
+    assert pack.validate(d) == []                                         # bundled: the core publishes it
+    d["integrations"]["openshell"]["kube_url"] = "https://192.168.127.254:6443"
+    assert any("kube_url: only for mode external" in x for x in pack.validate(d))
+    d = _v2()
+    d["integrations"]["openshell"] = {"mode": "external", "gateway_port": 18870, "cli": "openshell/os",
+                                      "ca_file": "openshell/tls/ca.crt", "kube_url": "https://192.168.127.254:16443"}
+    assert pack.validate(d) == []
+    d["integrations"]["openshell"]["api_port"] = 1
+    assert any("api_port: only for mode bundled" in x for x in pack.validate(d))
+

@@ -7,6 +7,10 @@ LABEL org.opencontainers.image.source="https://github.com/Deftfolk/sre-core" \
       org.opencontainers.image.description="Product-agnostic SRE agent core on HolmesGPT" \
       org.opencontainers.image.licenses="MIT"
 
+# podman-remote: the client only, for the observer in the agent's Podman pod (container facts over the socket it is
+# given read-only; the image runs no Podman engine)
+RUN apk add --no-cache podman-remote=6.2.1-r0
+
 COPY --chmod=0755 bin/ /opt/sre-core/bin/
 COPY sre_core/ /opt/sre-core/sre_core/
 COPY templates/ /opt/sre-core/templates/

@@ -120,6 +120,59 @@
   no_log: true
   when: not ansible_check_mode
 
+# ── the observer's read-only view of the gateway (sandboxes, deployments, pods), through k3s's API ──
+- name: A read-only identity for the agent pod's observer
+  ansible.builtin.command:
+    argv: [podman, exec, -i, "{{ sre_osh_pod }}-k3s", kubectl, apply, -f, "-"]
+    stdin: |
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata: {name: sre-observer, namespace: kube-system}
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata: {name: sre-observer-read}
+      rules:
+        - {apiGroups: [agents.x-k8s.io], resources: [sandboxes], verbs: [get, list]}
+        - {apiGroups: [apps], resources: [deployments], verbs: [get, list]}
+        - {apiGroups: [""], resources: [pods, pods/log, events], verbs: [get, list]}
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata: {name: sre-observer-read}
+      roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: sre-observer-read}
+      subjects: [{kind: ServiceAccount, name: sre-observer, namespace: kube-system}]
+      ---
+      apiVersion: v1
+      kind: Secret
+      metadata: {name: sre-observer-token, namespace: kube-system, annotations: {kubernetes.io/service-account.name: sre-observer}}
+      type: kubernetes.io/service-account-token
+  register: sre_obs_rbac
+  changed_when: "' created' in sre_obs_rbac.stdout or ' configured' in sre_obs_rbac.stdout"
+  when: not ansible_check_mode
+
+- name: The observer's token and the API's CA (in memory only)
+  ansible.builtin.command:
+    argv: [podman, exec, "{{ sre_osh_pod }}-k3s", kubectl, -n, kube-system, get, secret, sre-observer-token, -o, json]
+  register: sre_obs_token
+  until: sre_obs_token.rc == 0 and ((sre_obs_token.stdout | from_json).data | default({})).token is defined
+  retries: 12
+  delay: 5
+  changed_when: false
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Where the observer reads the gateway's API (the host alias, k3s's API on host loopback)
+  vars:
+    data: "{{ (sre_obs_token.stdout | from_json).data }}"
+  ansible.builtin.set_fact:
+    sre_obs_kube:
+      url: "https://{{ sre_p.integrations.openshell.host_gateway_ip | default(sre_osh.host_gateway_ip) }}:{{ sre_p.integrations.openshell.api_port | default(sre_p.integrations.openshell.gateway_port + 1) }}"
+      token: "{{ data.token | b64decode }}"
+      ca: "{{ data['ca.crt'] | b64decode }}"
+  no_log: true
+  when: not ansible_check_mode
+
 # ── the pinned CLI (sha256-checked) behind this product's own wrapper ──
 - name: This host's CLI build
   ansible.builtin.command:

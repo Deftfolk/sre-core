@@ -132,3 +132,33 @@ def test_a_products_gauges_are_exported_with_its_prefix(monkeypatch):
     monkeypatch.setattr(metrics.openshell_ro, "metrics_lines", lambda: [], raising=False)
     text = metrics.render(())
     assert "deftfolk_stop_switch_on 1" in text and "broken" not in text
+
+
+def test_in_a_container_there_is_no_launchd_and_nothing_about_host_jobs_is_reported(monkeypatch):
+    # the observer in the agent's Podman pod (3.3): no launchctl, no pmset; not applicable, never "down"
+    monkeypatch.setattr(metrics.shutil, "which", lambda name: None)
+    monkeypatch.setattr(metrics, "launchd_jobs", lambda: (_ for _ in ()).throw(AssertionError("launchctl was run")))
+    monkeypatch.setattr(metrics, "memory_by_name", lambda names: {})
+    monkeypatch.setattr(metrics, "power_source", lambda text=None: None)
+    text = metrics.render(("com.deftfolk.ops-observer",))
+    assert "observer_launchctl_up" not in text and "host_job_loaded" not in text and "host_job_running" not in text
+    assert "deftfolk_observer_podman_up 1" in text
+    # its own heartbeat stays (HostJobStale catches a stuck observer), and it succeeds on podman alone
+    beat = [l for l in text.splitlines() if l.startswith("deftfolk_host_job_last_success_timestamp_seconds")]
+    assert beat and not beat[0].endswith(" 0")
+
+
+def test_the_kubernetes_view_can_read_another_api_than_its_own_cluster(monkeypatch, tmp_path):
+    # the observer in a Podman pod reads the bundled OpenShell gateway's k3s (SRE_KUBE_API, token and CA files)
+    import importlib
+    from sre_core.observer import kube
+    (tmp_path / "token").write_text("t0k3n\n")
+    monkeypatch.setenv("SRE_KUBE_API", "https://192.0.2.1:19871/")
+    monkeypatch.setenv("SRE_KUBE_TOKEN_FILE", str(tmp_path / "token"))
+    monkeypatch.setenv("SRE_KUBE_CA_FILE", str(tmp_path / "ca.crt"))
+    kube = importlib.reload(kube)
+    try:
+        assert kube._api() == "https://192.0.2.1:19871" and kube._TOKEN == tmp_path / "token"
+    finally:
+        monkeypatch.delenv("SRE_KUBE_API"); monkeypatch.delenv("SRE_KUBE_TOKEN_FILE"); monkeypatch.delenv("SRE_KUBE_CA_FILE")
+        importlib.reload(kube)

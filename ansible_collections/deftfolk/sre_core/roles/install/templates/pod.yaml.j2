@@ -1,6 +1,9 @@
 {# The SRE agent's pod (sre-core). Rendered by deftfolk.sre_core.install; secret values live only in the Secret
-   documents (secrets.yaml.j2), piped to `podman kube play`, never written. No container mounts the Podman socket:
-   container facts come from the host observer over HTTP.
+   documents (secrets.yaml.j2), piped to `podman kube play`, never written. Every part is a container (no host jobs):
+   - observer: read-only container facts through the Podman socket (mounted read-only; podman-remote, GET verbs
+     only in its code) and the OpenShell gateway's sandboxes through its Kubernetes API; published on host
+     loopback, where HolmesGPT's sandbox reaches it through the gateway's host alias. Only this container has the
+     socket; the bridge and HolmesGPT never do.
    - HolmesGPT is not in this pod: it runs in the product's OpenShell sandbox (mandatory; tasks/openshell_sandbox.yml);
    - bridge: alerts -> investigations -> chat, and the chat side of HolmesGPT's write approvals; never the model key;
    - prometheus, alertmanager: the bundled monitoring when the pack asks for it. #}
@@ -17,7 +20,7 @@ spec:
 {% if sre_via_gateway %}
   hostAliases:                                # the gateway's service hostname -> the host, where the gateway listens
     - ip: "{{ sre_p.integrations.openshell.host_gateway_ip | default(sre_osh.host_gateway_ip) }}"
-      hostnames: [sre--holmesgpt--api.openshell.localhost]
+      hostnames: ["{{ sre_holmes_host.split(':')[0] }}"]   # <workspace>--<sandbox>--api.openshell.localhost
 {% endif %}
   initContainers:
     - name: layout
@@ -86,6 +89,45 @@ spec:
 {% if sre_via_gateway %}
         - {name: openshell-ca, mountPath: /etc/sre-openshell, readOnly: true}
 {% endif %}
+    - name: observer
+      image: {{ sre_image }}
+      command: ["python", "-u", "-m", "sre_core.observer", "--pack", "/etc/sre-agent/sre-pack/pack.json",
+                "--token-file", "/etc/sre-observer/token", "--bind", "0.0.0.0"]
+      env:
+        - {name: SRE_PODMAN, value: podman-remote}
+        - {name: CONTAINER_HOST, value: "unix:///run/sre-podman.sock"}
+        - {name: HOME, value: /tmp}
+        - {name: PROMETHEUS_QUERY_URL, value: "{{ 'http://127.0.0.1:9090' if sre_p.integrations.prometheus.mode == 'bundled' else sre_p.integrations.prometheus.url }}"}
+        - {name: ALERTMANAGER_URL, value: "{{ 'http://127.0.0.1:9093' if sre_p.integrations.alertmanager.mode == 'bundled' else sre_p.integrations.alertmanager.url }}"}
+{% if sre_obs_kube is defined %}
+        - {name: SRE_KUBE_API, value: "{{ sre_obs_kube.url }}"}
+        - {name: SRE_KUBE_TOKEN_FILE, value: /etc/sre-observer-kube/token}
+        - {name: SRE_KUBE_CA_FILE, value: /etc/sre-observer-kube/ca.crt}
+{% endif %}
+      ports:
+        - {containerPort: {{ sre_p.integrations.observer.port }}, hostPort: {{ sre_p.integrations.observer.port }}, hostIP: 127.0.0.1}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 0                         # a rootful machine's socket is root:root 0660: the group, not the user
+                                              # (podman kube play ignores a container-level supplementalGroups)
+        seLinuxOptions: {type: spc_t}         # SELinux lets this container connect to the host's Podman socket
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      resources: {limits: {memory: 256Mi, cpu: "500m"}}
+      livenessProbe:
+        exec: {command: [python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:{{ sre_p.integrations.observer.port }}/healthz', timeout=5)"]}
+        initialDelaySeconds: 20
+        periodSeconds: 60
+      volumeMounts:
+        - {name: config, mountPath: /etc/sre-agent, readOnly: true}
+        - {name: observer-token, mountPath: /etc/sre-observer, readOnly: true}
+        - {name: podman-socket, mountPath: /run/sre-podman.sock, readOnly: true}
+        - {name: observer-tmp, mountPath: /tmp}
+{% if sre_obs_kube is defined %}
+        - {name: observer-kube, mountPath: /etc/sre-observer-kube, readOnly: true}
+{% endif %}
 {% if sre_p.integrations.prometheus.mode == 'bundled' %}
     - name: prometheus
       image: {{ sre_images.prometheus }}
@@ -129,6 +171,16 @@ spec:
       hostPath: {path: {{ sre_config_dir }}, type: Directory}
     - name: bridge-tmp
       emptyDir: {medium: Memory}
+    - name: observer-tmp
+      emptyDir: {medium: Memory}
+    - name: observer-token
+      secret: {secretName: {{ sre_p.install.secret_prefix }}-observer, items: [{key: token, path: token}]}
+    - name: podman-socket
+      hostPath: {path: {{ sre_podman_socket | default('/run/podman/podman.sock') }}, type: Socket}
+{% if sre_obs_kube is defined %}
+    - name: observer-kube
+      secret: {secretName: {{ sre_p.install.secret_prefix }}-observer-kube}
+{% endif %}
 {% if sre_via_gateway %}
     - name: openshell-ca
       secret: {secretName: {{ sre_p.install.secret_prefix }}-openshell-ca, items: [{key: ca-bundle.pem, path: ca-bundle.pem}]}

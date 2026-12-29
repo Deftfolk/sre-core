@@ -8,10 +8,10 @@ two products on one host are two units side by side that share nothing but the h
  ┌──────────────────────────────────────────────────────────────────────────────┐
  │  pod <product>-sre            network <product>-sre    volume <product>-sre-data │
  │   ├─ bridge         alerts → HolmesGPT → chat; answers write pauses from chat     │
+ │   ├─ observer       read-only Podman and OpenShell view, 127.0.0.1:<port>, token  │
  │   ├─ prometheus     agent's monitoring                (only when bundled)        │
  │   └─ alertmanager                                     (only when bundled)        │
  │                                                                                  │
- │  host service  observer   127.0.0.1:<port>, bearer token, read-only podman view  │
  │  OpenShell     HolmesGPT  its sandbox (upstream, tool approval on), placeholders  │
  └──────────────────────────────────────────────────────────────────────────────┘
         │ chat (the product's own Mattermost)      │ model endpoint (shared)
@@ -20,7 +20,7 @@ two products on one host are two units side by side that share nothing but the h
 | Unit | How it runs | Holds |
 |---|---|---|
 | pod `<product>-sre` | `podman kube play`, restart Always, its own network | bridge: chat bot token, HolmesGPT API key. Never the model key. |
-| observer | host service (launchd), KeepAlive | its bearer token; reads only the product's pods (pack `observer.pods`) |
+| observer | a container in the pod (since 3.3; no host jobs) | its bearer token; the Podman socket, mounted read-only and used only for read verbs, to see the product's pods (pack `observer.pods`); a read-only ServiceAccount token for the OpenShell gateway's Kubernetes API (sandboxes, deployments, pods) |
 | HolmesGPT | an OpenShell sandbox in the gateway's `sre` workspace | placeholders only; the model key and data-source credentials stay with the gateway's providers; its approval signing key |
 
 ## Rules
@@ -29,8 +29,15 @@ two products on one host are two units side by side that share nothing but the h
   product verifies the attestation before pinning the digest. Third-party images (Prometheus, Alertmanager) are
   pinned by multi-arch digest in `images.json`.
 - **Ports on 127.0.0.1 only.** Nothing listens on another interface.
-- **Every container** runs non-root with a read-only root filesystem, all capabilities dropped, memory and CPU
-  limits and a liveness probe.
+- **Every part is a container**: no launchd or other host jobs (since 3.3; an upgrade removes those of earlier
+  releases). **Every container** runs non-root with a read-only root filesystem, all capabilities dropped, memory
+  and CPU limits and a liveness probe.
+- **Only the observer has the Podman socket.** On a rootful Podman machine the socket is `root:root 0660`, so the
+  observer runs as a non-root user with the root group and SELinux type `spc_t` to connect. Whoever holds the
+  socket can use the whole Podman API: the observer's code runs only read verbs (`ps`, `inspect`, `logs`, `stats`),
+  the same trust the host observer had before 3.3. The bridge and HolmesGPT never get the socket.
+- **Investigation only on Podman.** Upstream HolmesGPT has no Podman remediation tool; on a Podman host the agent
+  investigates and recommends, and a human runs the fix.
 - **Secrets** are 0600 files in the product's secrets directory, outside any repository. The pod receives them as
   Secret documents piped to `podman kube play`; they are never written into the config directory.
 - **Config** is rendered from the pack (no secrets) and mounted read-only.
@@ -45,7 +52,7 @@ two products on one host are two units side by side that share nothing but the h
 | Step | Playbook | Guarantee |
 |---|---|---|
 | install / upgrade | `install` | the eval gate passes first; the pod is recreated only when its spec checksum changes; a re-run reports `changed=0` |
-| stop | `down` | pod and host services stopped; volume, secrets and config kept |
+| stop | `down` | pod and HolmesGPT's sandbox stopped; volume, secrets and config kept |
 | verify | `test` | pod running, observer and bridge answer, HolmesGPT answers through the gateway |
 | roll back | `install` with the previous image digest | the same path as an upgrade |
 

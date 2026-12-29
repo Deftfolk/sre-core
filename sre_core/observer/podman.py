@@ -18,8 +18,9 @@ import re
 import subprocess
 import sys
 
-PODMAN = "podman"
 import os  # noqa: E402
+# in the agent's pod the observer uses the client-only `podman-remote` against the socket it is given (CONTAINER_HOST)
+PODMAN = os.environ.get("SRE_PODMAN", "podman")
 
 from . import config  # noqa: E402
 
@@ -74,7 +75,7 @@ def redact(text: str) -> str:
 
 
 def _podman_env() -> dict[str, str]:
-    """The observer runs as the operator (launchd), so podman finds its machine connection."""
+    """The process environment: in the agent's pod CONTAINER_HOST names the socket podman-remote talks to."""
     return dict(os.environ)
 
 

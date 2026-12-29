@@ -24,11 +24,15 @@ from . import podman
 
 UsageError = podman.UsageError
 
-_TOKEN = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
-_CA = Path("/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
+_TOKEN = Path(os.environ.get("SRE_KUBE_TOKEN_FILE") or "/var/run/secrets/kubernetes.io/serviceaccount/token")
+_CA = Path(os.environ.get("SRE_KUBE_CA_FILE") or "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt")
 
 
 def _api() -> str:
+    """The API server: SRE_KUBE_API (an observer in a Podman pod reading the bundled OpenShell gateway's k3s), else
+    the in-cluster service."""
+    if os.environ.get("SRE_KUBE_API"):
+        return os.environ["SRE_KUBE_API"].rstrip("/")
     host = os.environ.get("KUBERNETES_SERVICE_HOST", "")
     port = os.environ.get("KUBERNETES_SERVICE_PORT", "443")
     if not host:

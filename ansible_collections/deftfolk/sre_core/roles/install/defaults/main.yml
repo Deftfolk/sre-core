@@ -4,7 +4,6 @@ sre_secrets_dir: ""               # 0600 files, outside any repo: model.env (OPE
                                   # product; the rest generated here or by chat setup
 sre_image: ""                     # ghcr.io/deftfolk/sre-core@sha256:... (the bridge and HolmesGPT run from it)
 sre_core_dir: ""                  # the core's tree on the host (extracted from sre_image): the host jobs run from it
-sre_python: /usr/bin/python3      # the host's Python for the observer
 skip_eval: false                  # emergency only; recorded in the history
 sre_image_core_dir: /opt/sre-core # where the core sits inside sre_image
 sre_extra_env: {}                 # the product's own environment for its observer plugin (no secrets)

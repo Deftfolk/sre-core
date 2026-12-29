@@ -1,7 +1,7 @@
 {# The product's own OpenShell platform (integrations.openshell.mode bundled; docs/BUILD-VS-ADOPT.md decision 10).
    One k3s node in one pod: Podman `kube play` cannot host OpenShell's driver, which needs a live Kubernetes API.
    k3s auto-deploys what the install renders into its manifests directory: the pinned Agent Sandbox controller and the
-   signed OpenShell HelmChart. The gateway is published on host loopback only. No host path of the agent is mounted:
+   signed OpenShell HelmChart. The gateway and the Kubernetes API are published on host loopback only. No host path of the agent is mounted:
    the sandbox receives its config by upload.
    Privileged (k3s runs containerd inside it); it holds no product secret but the providers the gateway stores,
    and never the Podman socket. Its own network and data volume; one per product, never shared. #}
@@ -21,11 +21,14 @@ spec:
       image: {{ sre_osh.k3s_image }}
       # eviction only when the disk is really full: one node shares the host's disk with everything else
       args: ["server", "--disable=traefik", "--disable=servicelb", "--disable=metrics-server",
-             "--tls-san=127.0.0.1", "--write-kubeconfig-mode=600",
+             "--tls-san=127.0.0.1", "--tls-san={{ sre_p.integrations.openshell.host_gateway_ip | default(sre_osh.host_gateway_ip) }}",
+             "--write-kubeconfig-mode=600",
              "--kubelet-arg=eviction-hard=imagefs.available<3%,nodefs.available<3%,memory.available<200Mi",
              "--kubelet-arg=eviction-minimum-reclaim=imagefs.available=1Gi,nodefs.available=1Gi"]
       ports:
         - {containerPort: {{ sre_osh.gateway_node_port }}, hostPort: {{ sre_p.integrations.openshell.gateway_port }}, hostIP: 127.0.0.1}
+        # the Kubernetes API, for the agent pod's observer (a read-only ServiceAccount; sandboxes, deployments, pods)
+        - {containerPort: 6443, hostPort: {{ sre_p.integrations.openshell.api_port | default(sre_p.integrations.openshell.gateway_port + 1) }}, hostIP: 127.0.0.1}
       securityContext: {privileged: true}
       resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "4", memory: 6Gi}}
       livenessProbe:

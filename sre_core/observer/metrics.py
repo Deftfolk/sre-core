@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -204,16 +205,20 @@ def render(expected_jobs: tuple[str, ...] | None = None) -> str:
             up = any(r["running"] for r in rows if r["pod"] == pod)
             lines.append(_line("__P__pod_running", {"pod": pod}, 1 if up else 0))
 
-    if config.NAMESPACES:
-        jobs, launchctl_ok = {}, 0          # a cluster has no launchd jobs; the workload API is the heartbeat
+    # launchd host jobs exist only on a macOS host: in a cluster, or in a container (the observer in the agent's
+    # Podman pod), there is no launchctl and nothing about host jobs is reported (not applicable, not down)
+    launchd_here = not config.NAMESPACES and shutil.which(LAUNCHCTL) is not None
+    if not launchd_here:
+        jobs, launchctl_ok = {}, 0
     else:
         try:
             jobs = launchd_jobs()
             launchctl_ok = 1
         except Exception:  # noqa: BLE001
             jobs, launchctl_ok = {}, 0
-    head("__P__observer_launchctl_up", "gauge", "1 if launchctl list worked on this scrape.")
-    lines.append(_line("__P__observer_launchctl_up", {}, launchctl_ok))
+    if launchd_here:
+        head("__P__observer_launchctl_up", "gauge", "1 if launchctl list worked on this scrape.")
+        lines.append(_line("__P__observer_launchctl_up", {}, launchctl_ok))
     if launchctl_ok:
         labels = sorted(set(jobs) | set(expected_jobs))
         head("__P__host_job_loaded", "gauge", "1 if the launchd job is loaded.")
@@ -236,7 +241,7 @@ def render(expected_jobs: tuple[str, ...] | None = None) -> str:
         if power[1] >= 0:
             head("__P__host_battery_percent", "gauge", "Battery charge in percent.")
             lines.append(_line("__P__host_battery_percent", {}, power[1]))
-    lines.extend(self_heartbeat(bool(podman_ok and (launchctl_ok or config.NAMESPACES))))
+    lines.extend(self_heartbeat(bool(podman_ok and (launchctl_ok or not launchd_here))))
     lines.extend(textfile_lines())
     sandbox_lines = platform_ro.metric_lines() if config.PLATFORM else openshell_ro.metrics()
     if sandbox_lines:
