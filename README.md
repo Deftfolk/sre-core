@@ -345,6 +345,12 @@ A product whose observer plugin reads state on the host passes that directory to
 `sre_observer_mounts` (a list of host directories, mounted read-only into the observer container at the same path)
 and the plugin's environment as `sre_extra_env`, which the observer container also receives.
 
+A bundled gateway publishes its Kubernetes API for the observer on `integrations.openshell.api_port` (default: the
+gateway port + 1). Validation refuses a Podman pack whose host ports collide. Before it replaces the gateway pod, the
+install checks the gateway's ports: if this product's agent pod from an earlier release holds one (a 2.x agent pod
+published Temporal on the gateway port + 1), it removes that pod, which the install replaces anyway (its data volume
+stays); if anything else holds one, it stops without touching the running gateway.
+
 sre-core ships as a signed container image and an Ansible collection (`deftfolk.sre_core`). A product verifies
 the image, pins it by digest and runs the collection's playbooks with its pack:
 

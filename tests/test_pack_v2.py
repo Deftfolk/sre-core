@@ -294,3 +294,21 @@ def test_the_gateways_api_for_the_observer_is_set_up_by_the_core_or_named_for_an
     d["integrations"]["openshell"]["api_port"] = 1
     assert any("api_port: only for mode bundled" in x for x in pack.validate(d))
 
+
+
+def test_a_podman_packs_host_ports_are_distinct_including_the_gateway_api_default():
+    # live (2026-12-29): the bundled gateway's k3s API (gateway_port + 1) collided with a port the pack used
+    d = _v2()
+    assert pack.validate(d) == []
+    gw = d["integrations"]["openshell"]["gateway_port"]
+    d["integrations"]["observer"]["port"] = gw + 1
+    assert any("is also integrations.observer.port" in x or "port " + str(gw + 1) in x for x in pack.validate(d))
+    d["integrations"]["openshell"]["api_port"] = 19999
+    assert pack.validate(d) == []                                  # an explicit api_port moves it out of the way
+
+
+def test_the_gateway_pod_is_replaced_only_after_its_ports_are_checked():
+    from pathlib import Path
+    tasks = (Path(__file__).resolve().parents[1] / "ansible_collections/deftfolk/sre_core/roles/install/tasks/openshell.yml").read_text()
+    guard, replace = tasks.index("The gateway's host ports are free"), tasks.index("(Re)create the OpenShell pod")
+    assert guard < replace and "podman pod rm -f" in tasks[guard:replace]

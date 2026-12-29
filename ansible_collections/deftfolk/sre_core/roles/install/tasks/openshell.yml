@@ -88,6 +88,28 @@
     sre_osh_state: "{{ parts[1] }}"
     sre_osh_recreate: "{{ ((parts[0] | from_json) or {}).get('sre-core/spec-sha256', '') != sre_osh_spec_sha }}"
 
+- name: The gateway's host ports are free, or held by this pod or by this product's agent pod of an earlier release
+  vars:
+    api_port: "{{ sre_p.integrations.openshell.api_port | default(sre_p.integrations.openshell.gateway_port + 1) }}"
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      # live (2026-12-29): a 2.x agent pod published Temporal on the gateway port + 1, so replacing the gateway pod
+      # failed to bind and left the gateway down. Find out first, before anything is replaced.
+      for port in {{ sre_p.integrations.openshell.gateway_port }} {{ api_port }}; do
+        holder="$(podman ps --format '{{ '{{.PodName}}' }} {{ '{{.Ports}}' }}' | grep -E "127\.0\.0\.1:$port->" | awk '{print $1}' | sort -u | grep -v '^{{ sre_osh_pod }}$' || true)"
+        [ -z "$holder" ] && continue
+        if [ "$holder" = "{{ sre_p.install.pod }}" ]; then
+          # this product's own agent pod from an earlier release: the install replaces it anyway; its volume stays
+          podman pod rm -f "{{ sre_p.install.pod }}" >/dev/null; echo "REMOVED {{ sre_p.install.pod }} (held $port)"
+        else
+          echo "port $port is held by pod '$holder'; free it or set integrations.openshell.api_port" >&2; exit 1
+        fi
+      done
+  register: sre_osh_ports
+  changed_when: "'REMOVED' in sre_osh_ports.stdout"
+  when: sre_osh_recreate | bool and not ansible_check_mode
+
 - name: (Re)create the OpenShell pod (its spec changed)
   ansible.builtin.command:
     argv: [podman, kube, play, --replace, --network, "{{ sre_osh_pod }}", "-"]

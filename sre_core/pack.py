@@ -640,6 +640,30 @@ def secret_env(pack: Any) -> dict[str, str]:
     return {str(k): str(v) for k, v in ((pack.get("holmes") or {}).get("secret_env") or {}).items()}
 
 
+def _ports_distinct(p: list[str], d: dict) -> None:
+    """A Podman install publishes these on host loopback: each must be its own (the bundled gateway's k3s API defaults
+    to the gateway port + 1)."""
+    it = d.get("integrations") or {}
+    used: dict[int, str] = {}
+
+    def take(port: Any, what: str) -> None:
+        if isinstance(port, int) and not isinstance(port, bool):
+            if port in used:
+                p.append(f"{what}: port {port} is also {used[port]}")
+            used.setdefault(port, what)
+    for k in ("prometheus", "alertmanager"):
+        sec = it.get(k) or {}
+        if sec.get("mode") == "bundled" and isinstance(sec.get("url"), str):
+            take(urlparse(sec["url"]).port, f"integrations.{k}.url")
+    take((it.get("observer") or {}).get("port"), "integrations.observer.port")
+    for k in ("metrics_port", "slash_port"):
+        take((it.get("bridge") or {}).get(k), f"integrations.bridge.{k}")
+    osh = it.get("openshell") or {}
+    take(osh.get("gateway_port"), "integrations.openshell.gateway_port")
+    if osh.get("mode") == "bundled" and isinstance(osh.get("gateway_port"), int):
+        take(osh.get("api_port", osh["gateway_port"] + 1), "integrations.openshell.api_port (default: gateway_port + 1)")
+
+
 def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
     """The sections a runnable product needs (sre-pack/v2): install, integrations, holmes, routing and observer
     extras, budgets, chat, people, eval, sandbox, paths."""
@@ -893,6 +917,8 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
 
     if not p:
         _placed(p, d)
+    if not p and (d.get("install") or {}).get("target", "podman") == "podman":
+        _ports_distinct(p, d)
 
     pa = _keys(p, "paths", d.get("paths"), {"skills", "rules"}, frozenset({"prompts"}))
     for k in ("skills", "rules", "prompts"):
