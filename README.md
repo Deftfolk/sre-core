@@ -534,6 +534,7 @@ HMAC-signed and bound to the checksum, the model and the image.
 
 ## Documentation
 
+- [`docs/ADOPTING.md`](docs/ADOPTING.md): a product starting fresh on sre-core (pack, secrets, eval, install; Podman or OpenShift)
 - [`CONTRACT.md`](CONTRACT.md): roles, autonomy levels and guards
 - [`AGENTS.md`](AGENTS.md): the invariants and how a change is proven
 - [`docs/MIGRATION-3.0.md`](docs/MIGRATION-3.0.md): moving to 3.0 (upstream remediation, approved from chat)
