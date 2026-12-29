@@ -23,8 +23,17 @@
   check_mode: false
 
 - name: The observer's container inputs
+  vars:
+    ob: "{{ sre_p.observer | default({}) }}"
+    root: "{{ sre_p.namespace.state_root | expanduser }}"
   ansible.builtin.set_fact:
     sre_podman_socket: "{{ sre_podman_socket_raw.stdout | trim | regex_replace('^unix://', '') }}"
+    # the host's state root (the container's HOME is not the host's) and only the directories the pack names under it
+    sre_obs_state_root: "{{ root }}"
+    sre_obs_state_dirs: >-
+      {{ ([root ~ '/' ~ (ob.textfile_dir | default('observer/textfile'))]
+          + ([(root ~ '/' ~ ob.deploy_history) | dirname] if ob.deploy_history | default("") else [])
+          + ([(root ~ '/' ~ ob.test_report) | dirname] if ob.test_report | default("") else [])) | unique }}
 
 # ── the pod: its own network and volume ──
 - name: The product's SRE network (isolated bridge network)

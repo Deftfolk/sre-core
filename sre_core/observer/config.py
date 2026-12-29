@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+import os
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +45,8 @@ def configure(pack: Any, *, token_file: Path | None = None, expected_jobs: tuple
     }
     LABEL_PREFIX = ns["label_prefix"]
     METRIC_PREFIX = ns.get("metric_prefix", "sre")
-    STATE_ROOT = state_root or Path(ns["state_root"]).expanduser()
+    # in a container HOME is not the host's: the install passes the host-expanded state root (SRE_STATE_ROOT)
+    STATE_ROOT = state_root or Path(os.environ.get("SRE_STATE_ROOT") or Path(ns["state_root"]).expanduser())
     TEXTFILE_DIR = STATE_ROOT / ob.get("textfile_dir", "observer/textfile")
     EXPECTED_JOBS = tuple(expected_jobs)
     from .. import pack as packs

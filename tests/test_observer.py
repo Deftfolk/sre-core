@@ -177,3 +177,22 @@ def test_monitoring_reads_send_the_bearer_token_else_the_basic_auth_file_else_no
     tok.write_text("sa-token")
     monkeypatch.setattr(signals, "_TOKEN", tok)
     assert signals._authorization() == "Bearer sa-token"        # Kubernetes: the service account
+
+
+def test_the_state_root_comes_from_the_install_in_a_container(tmp_path, monkeypatch):
+    from sre_core import pack as packs
+    from sre_core.observer import config
+    from pathlib import Path
+    monkeypatch.setenv("SRE_STATE_ROOT", str(tmp_path))
+    fixture = Path(__file__).parent / "fixtures" / "deftfolk-v2" / "pack.json"
+    config.configure(packs.load(fixture, files=False), token_file=tmp_path / "t")
+    assert config.STATE_ROOT == tmp_path and str(config.TEXTFILE_DIR).startswith(str(tmp_path))
+
+
+def test_a_frozen_history_record_cannot_name_a_path_outside_its_temp_dir(tmp_path):
+    hf = tmp_path / "history.json"
+    hf.write_text(json.dumps({"investigations": [{"at": "2026-12-01T10:00:00+00:00", "kind": "../../x"}]}))
+    code, body = server._frozen_history(hf, ["v1", "investigations"], {})
+    assert code == 400 and "bad investigation record 0" in body
+    hf.write_text(json.dumps({"investigations": [{"at": "2026-12-01T10:00:00+00:00", "kind": "incident"}]}))
+    assert server._frozen_history(hf, ["v1", "investigations"], {})[0] == 200

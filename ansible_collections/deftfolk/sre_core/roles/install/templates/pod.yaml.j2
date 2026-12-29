@@ -115,6 +115,9 @@ spec:
 {% if sre_p.integrations.alertmanager.auth | default(false) %}
         - {name: ALERTMANAGER_BASIC_AUTH_FILE, value: /etc/sre-alertmanager/basic}
 {% endif %}
+{% if sre_obs_state_root is defined %}
+        - {name: SRE_STATE_ROOT, value: {{ sre_obs_state_root | to_json }}}   # the host's state root (HOME differs here)
+{% endif %}
 {% for k, v in (sre_extra_env | default({})).items() %}
         - {name: {{ k }}, value: {{ v | string | to_json }}}   # the product's environment for its plugin (no secrets)
 {% endfor %}
@@ -144,6 +147,9 @@ spec:
 {% endif %}
 {% for d in sre_observer_mounts | default([]) %}
         - {name: "observer-host-{{ loop.index }}", mountPath: {{ d | to_json }}, readOnly: true}   # product state its plugin reads
+{% endfor %}
+{% for d in sre_obs_state_dirs | default([]) %}
+        - {name: "observer-state-{{ loop.index }}", mountPath: {{ d | to_json }}, readOnly: true}   # textfile, deploy history, test report
 {% endfor %}
 {% if sre_p.integrations.alertmanager.auth | default(false) %}
         - {name: alertmanager-basic, mountPath: /etc/sre-alertmanager, readOnly: true}
@@ -205,6 +211,10 @@ spec:
     - name: alertmanager-basic
       secret: {secretName: {{ sre_p.install.secret_prefix }}-alertmanager-basic, items: [{key: basic, path: basic}]}
 {% endif %}
+{% for d in sre_obs_state_dirs | default([]) %}
+    - name: "observer-state-{{ loop.index }}"
+      hostPath: {path: {{ d | to_json }}, type: DirectoryOrCreate}
+{% endfor %}
 {% for d in sre_observer_mounts | default([]) %}
     - name: "observer-host-{{ loop.index }}"
       hostPath: {path: {{ d | to_json }}, type: Directory}

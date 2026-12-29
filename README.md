@@ -363,7 +363,10 @@ a bundled gateway created by this release, and posting to chat.
 
 A product whose observer plugin reads state on the host passes that directory to the install as
 `sre_observer_mounts` (a list of host directories, mounted read-only into the observer container at the same path)
-and the plugin's environment as `sre_extra_env`, which the observer container also receives.
+and the plugin's environment as `sre_extra_env`, which the observer container also receives. The observer container
+also receives the host's state root (`SRE_STATE_ROOT`) and, read-only at their host paths, only the directories the
+pack names under it: `observer.textfile_dir` and the directories of `observer.deploy_history` and
+`observer.test_report`. The state root itself is never mounted (it holds `secrets/`).
 
 A bundled gateway publishes its Kubernetes API for the observer on `integrations.openshell.api_port` (default: the
 gateway port + 1). Validation refuses a Podman pack whose host ports collide. Before it replaces the gateway pod, the
@@ -587,10 +590,13 @@ What the eval exercises:
 
 ## Status
 
-**Last release: 3.3.0.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
+**Last release: 3.4.0.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
 pauses from Mattermost. 3.1 adds the OpenShift install (`docs/MIGRATION-3.1.md`), tested end to end in a test
 namespace; 3.2 adds use cases, both OpenShift Alertmanagers and OpenShell monitoring, and runs as a cluster's agent.
-What was and was not exercised live is listed under the OpenShift install above. [Deftfolk](https://github.com/Deftfolk) runs 1.1.2 in production until it migrates.
+3.3 runs every Podman part in a container; 3.4 adds a real eval (a pinned, backfilled Prometheus and the pack's
+egress redirected to fixtures) and incident-history tools served by the bridge. What was and was not exercised live
+is listed under the installs above. [Deftfolk](https://github.com/Deftfolk) runs 3.3.1 on Podman; products adopt a
+release as described in [`docs/ADOPTING.md`](docs/ADOPTING.md).
 
 Not yet: separate requester and approver identities with a two-person rule
 ([#58](https://github.com/Deftfolk/sre-core/issues/58)), and an adopter kit for new products

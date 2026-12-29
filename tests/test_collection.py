@@ -326,3 +326,14 @@ def test_the_bridge_container_holds_the_observer_token_for_the_incident_memory_r
     bridge = next(c for c in pod["spec"]["containers"] if c["name"] == "bridge")
     assert {"name": "observer-token", "mountPath": "/etc/sre-observer", "readOnly": True} in bridge["volumeMounts"]
     assert {"name": "SRE_HISTORY_TOKEN_FILE", "value": "/etc/sre-observer/token"} in bridge["env"]
+
+
+def test_the_observer_container_reads_the_hosts_state_root_and_only_the_directories_the_pack_names():
+    # alt-infra (2026-12-29): in the container ~ is /tmp, so textfile metrics, deploy history and test report read nothing
+    pod = yaml.safe_load(_render("pod.yaml.j2", "sandbox", sre_obs_state_root="/h/.product",
+                                 sre_obs_state_dirs=["/h/.product/observer/textfile", "/h/.product/deploy"]))
+    obs = {c["name"]: c for c in pod["spec"]["containers"]}["observer"]
+    assert {"name": "SRE_STATE_ROOT", "value": "/h/.product"} in obs["env"]
+    mounts = {m["mountPath"]: m for m in obs["volumeMounts"]}
+    assert mounts["/h/.product/observer/textfile"]["readOnly"] and mounts["/h/.product/deploy"]["readOnly"]
+    assert "/h/.product" not in mounts                                   # never the whole state root (secrets/)

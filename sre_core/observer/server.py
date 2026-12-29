@@ -53,6 +53,11 @@ def authorized(header: str | None, token: str) -> bool:
     return hmac.compare_digest(header[len("Bearer "):].strip().encode(), token.encode())
 
 
+_DATE = __import__("re").compile(r"^\d{4}-\d{2}-\d{2}$")
+_HHMMSS = __import__("re").compile(r"^\d{2}:\d{2}:\d{2}$")
+_KIND = __import__("re").compile(r"^[a-z]{1,20}$")
+
+
 def _frozen_history(hf: Path, parts: list[str], query: dict[str, str]) -> tuple[int, str]:
     """The case's frozen incident memory, answered by the bridge's own code (bridge.lib.history) as in production."""
     import tempfile
@@ -64,9 +69,13 @@ def _frozen_history(hf: Path, parts: list[str], query: dict[str, str]) -> tuple[
         (data / "history" / "state.json").write_text(json.dumps({"alerts": frozen.get("state") or {}}))
         for i, rec in enumerate(frozen.get("investigations") or []):
             at = str(rec.get("at") or "1970-01-01T00:00:00+00:00")
+            kind = str(rec.get("kind") or "incident")
+            # names come from the case file: a date, a time and a word only, so nothing lands outside the temp dir
+            if not (_DATE.match(at[:10]) and _HHMMSS.match(at[11:19]) and _KIND.match(kind)):
+                return 400, f"frozen history: bad investigation record {i} (at {at[:25]!r}, kind {kind[:20]!r})\n"
             day = data / "investigations" / at[:10]
             day.mkdir(parents=True, exist_ok=True)
-            (day / f"{at[11:19].replace(':', '')}-{i:03d}-{rec.get('kind', 'incident')}.json").write_text(json.dumps(rec))
+            (day / f"{at[11:19].replace(':', '')}-{i:03d}-{kind}.json").write_text(json.dumps(rec))
         return history.answer("/" + "/".join(parts), query, data)
 
 
