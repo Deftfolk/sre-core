@@ -7,3 +7,4 @@ sre_core_dir: ""                  # the core's tree on the host (extracted from 
 skip_eval: false                  # emergency only; recorded in the history
 sre_image_core_dir: /opt/sre-core # where the core sits inside sre_image
 sre_extra_env: {}                 # the product's own environment for its observer plugin (no secrets)
+sre_observer_mounts: []           # host directories the product's observer plugin reads, mounted read-only at the same path

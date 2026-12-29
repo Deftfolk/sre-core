@@ -36,7 +36,7 @@ def test_the_filter_plugin_returns_the_cores_pack_and_render():
     assert f["sre_eval_ok"](str(V2), "")["ok"] is False
 
 
-def _render(name, placement="sandbox", toolset_env=None, ca=None):
+def _render(name, placement="sandbox", toolset_env=None, ca=None, **extra):
     p = _filters()["sre_pack"](str(V2))
     p["holmes"]["placement"] = placement
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(COLL / "roles" / "install" / "templates")),
@@ -54,7 +54,8 @@ def _render(name, placement="sandbox", toolset_env=None, ca=None):
         sre_sec={"holmes_api_key": "h", "holmes_approval_key": "A", "observer_token": "o"},
         sre_toolset_env=toolset_env or {},
         sre_osh_ca_bundle=ca or "", sre_osh=json.loads((ROOT / "openshell.json").read_text()),
-        sre_ids={"approver_ids": ["a" * 26]}, sre_model_env={"OPENAI_API_BASE": "http://m", "OPENAI_API_KEY": "mk"})
+        sre_ids={"approver_ids": ["a" * 26]}, sre_model_env={"OPENAI_API_BASE": "http://m", "OPENAI_API_KEY": "mk"},
+        **extra)
 
 
 def _containers(placement, toolset_env=None):
@@ -276,3 +277,16 @@ def test_the_pod_aliases_the_holmes_host_of_its_own_workspace_and_sets_no_webhoo
     assert "sre_holmes_host.split(':')[0]" in template and "hostnames: [sre--holmesgpt--api" not in template
     secrets = _render("secrets.yaml.j2", "sandbox")
     assert 'MATTERMOST_WEBHOOK_URL: ""' in secrets or "MATTERMOST_WEBHOOK_URL: ''" in secrets
+
+
+def test_a_products_plugin_gets_its_environment_and_read_only_host_directories_in_the_observer():
+    # 3.3: the observer is a container, so a product's plugin reading host state needs it mounted (read-only)
+    pod = yaml.safe_load(_render("pod.yaml.j2", "sandbox", sre_extra_env={"PRODUCT_DIR": "/h/product"},
+                                 sre_observer_mounts=["/h/product"]))
+    cs = {c["name"]: c for c in pod["spec"]["containers"]}
+    assert {"name": "PRODUCT_DIR", "value": "/h/product"} in cs["observer"]["env"]
+    (m,) = [m for m in cs["observer"]["volumeMounts"] if m["mountPath"] == "/h/product"]
+    assert m["readOnly"] is True
+    (v,) = [v for v in pod["spec"]["volumes"] if v["name"] == m["name"]]
+    assert v["hostPath"] == {"path": "/h/product", "type": "Directory"}
+    assert not any(mm["mountPath"] == "/h/product" for n, c in cs.items() if n != "observer" for mm in c.get("volumeMounts", []))

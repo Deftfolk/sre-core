@@ -104,6 +104,9 @@ spec:
         - {name: SRE_KUBE_TOKEN_FILE, value: /etc/sre-observer-kube/token}
         - {name: SRE_KUBE_CA_FILE, value: /etc/sre-observer-kube/ca.crt}
 {% endif %}
+{% for k, v in (sre_extra_env | default({})).items() %}
+        - {name: {{ k }}, value: {{ v | string | to_json }}}   # the product's environment for its plugin (no secrets)
+{% endfor %}
       ports:
         - {containerPort: {{ sre_p.integrations.observer.port }}, hostPort: {{ sre_p.integrations.observer.port }}, hostIP: 127.0.0.1}
       securityContext:
@@ -128,6 +131,9 @@ spec:
 {% if sre_obs_kube is defined %}
         - {name: observer-kube, mountPath: /etc/sre-observer-kube, readOnly: true}
 {% endif %}
+{% for d in sre_observer_mounts | default([]) %}
+        - {name: "observer-host-{{ loop.index }}", mountPath: {{ d | to_json }}, readOnly: true}   # product state its plugin reads
+{% endfor %}
 {% if sre_p.integrations.prometheus.mode == 'bundled' %}
     - name: prometheus
       image: {{ sre_images.prometheus }}
@@ -181,6 +187,10 @@ spec:
     - name: observer-kube
       secret: {secretName: {{ sre_p.install.secret_prefix }}-observer-kube}
 {% endif %}
+{% for d in sre_observer_mounts | default([]) %}
+    - name: "observer-host-{{ loop.index }}"
+      hostPath: {path: {{ d | to_json }}, type: Directory}
+{% endfor %}
 {% if sre_via_gateway %}
     - name: openshell-ca
       secret: {secretName: {{ sre_p.install.secret_prefix }}-openshell-ca, items: [{key: ca-bundle.pem, path: ca-bundle.pem}]}

@@ -341,6 +341,10 @@ OpenShell sandbox, investigated with the observer's tools and Prometheus and fou
 (exit 0, no restarts, a clean SIGTERM at the moment it was stopped). Everything was removed afterwards. Not exercised:
 a bundled gateway created by this release, and posting to chat.
 
+A product whose observer plugin reads state on the host passes that directory to the install as
+`sre_observer_mounts` (a list of host directories, mounted read-only into the observer container at the same path)
+and the plugin's environment as `sre_extra_env`, which the observer container also receives.
+
 sre-core ships as a signed container image and an Ansible collection (`deftfolk.sre_core`). A product verifies
 the image, pins it by digest and runs the collection's playbooks with its pack:
 
