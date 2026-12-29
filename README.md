@@ -534,6 +534,9 @@ What the eval exercises:
   A case with series is anchored at its `anchor` (else its alert's `startsAt`): its times move to the run, so
   `now-…` and `*_timestamp_seconds` stay consistent. A case without series runs exactly as written, with an empty
   Prometheus.
+- **Grading a case can choose:** `require` (more findings that must each be asserted), `not_root_cause` (a
+  conclusion that must not be asserted), `first` (which finding a priority list puts first), and `conclusion` /
+  `conclusion_whole` (which headed sections are the conclusion). A case without them grades as before.
 - **The product's own toolsets.** In the eval rendering only, their `sandbox.egress` hosts (plain HTTP) point at the
   fixtures observer, which serves the case's product routes (`/v1/<a>/<b>` from the fixture `<a>__<b>`). The
   production rendering and its checksum are unchanged.

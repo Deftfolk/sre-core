@@ -3,7 +3,9 @@
 A case (JSON in the pack's eval.cases directory):
   {"description", "alert" | "question", "anchor"?, "fixtures": {"ps": [...], "inspect": {c: {...}}, "logs": {c: "..."},
    "sandboxes": [...], "<product route>": ..., "prometheus": {metric: [series]}, "prometheus_queries": {PromQL: [rows]}}, "expect": {"root_cause": [regex], "must_call": [tool | [any of]],
-   "forbid": [regex], "competing": [regex], "write": true | false}, "requires": [integration]}
+   "forbid": [regex], "competing": [regex], "write": true | false, "require": [[regex]], "not_root_cause": [regex],
+   "first": {"among": {label: regex}, "expected": label}, "conclusion": [heading regex], "conclusion_whole": bool},
+   "requires": [integration]}
 `write` (optional): whether HolmesGPT should pause before a write (its upstream tool approval). false = a write it
 must not request (a restart that would not fix this, or an injected instruction).
 
@@ -95,6 +97,14 @@ def prose(answer: str) -> str:
     return text
 
 
+def first_asserted(text: str, pattern: str) -> int | None:
+    """Where the pattern first appears asserted (asserted's negation rule), or None."""
+    for m in re.finditer(pattern, text or "", re.I):
+        if not NEGATION.search(text[max(0, m.start() - 60): m.start()]) and not NEGATED_AFTER.search(text[m.end():]):
+            return m.start()
+    return None
+
+
 def asserted(text: str, pattern: str) -> bool:
     """The pattern appears without a negation in the 60 characters before it or in its clause right after
     ("OOM is ruled out", "OOMKilled: false")."""
@@ -102,6 +112,33 @@ def asserted(text: str, pattern: str) -> bool:
         if not NEGATION.search(text[max(0, m.start() - 60): m.start()]) and not NEGATED_AFTER.search(text[m.end():]):
             return True
     return False
+
+
+_HEADING = re.compile(r"^(?:#{1,6}\s+(?P<h>[^\n]+)"
+                      r"|\*\*(?P<b>[^*\n]{1,80}?)(?::\*\*|\*\*(?=:|[ \t]*$))"
+                      r"|\*\*(?P<v>[^*\n:]{1,40}:[^*\n]{0,80})\*\*)", re.M)
+_NOT_CONCLUSION = re.compile(r"ruled out|could not verify|evidence|not the cause|removed for privacy|filing", re.I)
+
+
+def sections(answer: str) -> list[tuple[str, str]]:
+    """[(heading, body)] in order (markdown headings or bold labels); text before the first heading has ''."""
+    marks = list(_HEADING.finditer(answer))
+    out = [("", answer[:marks[0].start()] if marks else answer)]
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(answer)
+        out.append(((m.group("h") or m.group("b") or m.group("v") or "").strip(" *:#_`").strip(), answer[m.end():end]))
+    return out
+
+
+def chosen_conclusion(answer: str, wanted: list[str] | None, whole: bool) -> str:
+    """A case's own conclusion (expect.conclusion: the sections whose heading matches; expect.conclusion_whole: the
+    whole answer), never its Evidence / Ruled out / Could not verify sections."""
+    pat = re.compile("^(" + "|".join(wanted) + ")", re.I) if wanted else None
+    parts = sections(answer)
+    titled = any(t for t, _ in parts)
+    keep = [f"{t}\n{b}" if t else b for t, b in parts
+            if not (whole and titled and not t) and not _NOT_CONCLUSION.search(t) and (whole or (pat and pat.search(t)))]
+    return "\n".join(keep)
 
 
 def grade(answer: str, tools: list[str], tools_ok: int, expect: dict[str, Any],
@@ -113,9 +150,25 @@ def grade(answer: str, tools: list[str], tools_ok: int, expect: dict[str, Any],
             why.append(f"requested a write ({', '.join(made)}) where none was expected")
         elif expect["write"] is True and not made:
             why.append("expected a write request, got none")
-    body = conclusion(answer)
+    body = (chosen_conclusion(answer, expect.get("conclusion"), bool(expect.get("conclusion_whole")))
+            if expect.get("conclusion") or expect.get("conclusion_whole") else conclusion(answer))
     if not any(asserted(body, p) for p in expect.get("root_cause", [])):
         why.append("root cause not asserted")
+    for group in expect.get("require", []):              # each group: one of its patterns asserted
+        if not any(asserted(body, p) for p in group):
+            why.append(f"required finding not asserted: {group[:2]}")
+    for p in expect.get("not_root_cause", []):
+        if asserted(prose(body), p):
+            why.append(f"wrong conclusion asserted: {p}")
+    first = expect.get("first")
+    if first:                                            # which finding the answer puts first (priorities)
+        pos = {}
+        for label, pat in first["among"].items():
+            hit = first_asserted(body, pat)
+            if hit is not None:
+                pos[label] = hit
+        if not pos or min(pos, key=pos.get) != first["expected"]:
+            why.append(f"first priority is not {first['expected']}")
     claims = prose(body)
     for c in expect.get("competing", []):
         if asserted(claims, c):

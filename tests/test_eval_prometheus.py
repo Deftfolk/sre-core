@@ -198,3 +198,24 @@ def test_a_real_backfill_answers_promql():
         assert past["data"]["result"][0]["value"][1] == "50"
     finally:
         ep.stop(name, run)
+
+
+def test_a_case_can_require_findings_forbid_a_conclusion_and_order_priorities():
+    answer = ("## Summary\nThe orb worker was OOM-killed; disk is not full.\n"
+              "## What to fix first\n1. orb-worker memory limit\n2. the backup disk\n"
+              "## Evidence\ndisk full warnings in an old log\n## Could not verify\nnothing")
+    ok, why = evals.grade(answer, ["ops_logs"], 1, {
+        "root_cause": ["OOM"], "require": [["memory limit", "mem limit"]], "not_root_cause": ["disk (is )?full"],
+        "first": {"among": {"orb": "orb-worker", "disk": "backup disk"}, "expected": "orb"},
+        "conclusion": ["summary", "what to fix first"]})
+    assert ok, why
+    _, why = evals.grade(answer, ["ops_logs"], 1, {
+        "root_cause": ["OOM"], "first": {"among": {"orb": "orb-worker", "disk": "backup disk"}, "expected": "disk"},
+        "conclusion": ["what to fix first"]})
+    assert why == ["root cause not asserted", "first priority is not disk"]      # OOM is outside that section
+    _, why = evals.grade("## Summary\nThe disk is full.", ["x"], 1, {"root_cause": ["disk"],
+                                                                      "not_root_cause": ["disk is full"]})
+    assert why == ["wrong conclusion asserted: disk is full"]
+    draft = "steps I took: logs\n## Defect\norb-worker OOM at startup.\n## Evidence\nexit 137"   # preamble = step log
+    assert evals.grade(draft, ["x"], 1, {"root_cause": ["OOM"], "conclusion_whole": True})[0]
+    assert not evals.grade(draft, ["x"], 1, {"root_cause": ["exit 137"], "conclusion_whole": True})[0]
