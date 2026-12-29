@@ -246,6 +246,8 @@ def case_prometheus(case: dict[str, Any], groups: list[dict[str, Any]], name: st
     firing = str(((case.get("alert") or {}).get("labels") or {}).get("alertname") or "")
     extra = {ep.RULES_FILE: json.dumps(ep.rule_groups(groups, firing)),
              ep.QUERIES_FILE: json.dumps(fx.get("prometheus_queries") or {})}
+    if fx.get("history"):
+        extra[ep.HISTORY_FILE] = json.dumps(fx["history"])
     if not fx.get("prometheus"):
         yield extra
         return

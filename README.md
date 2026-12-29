@@ -166,6 +166,26 @@ flowchart TB
 | **observer** | its bearer token; a Kubernetes token when the pack names namespaces | GET only: Podman, launchd and OpenShell sandbox views, platform readiness, Prometheus and Alertmanager reads, product plugin views and metrics. |
 | **Alertmanager** | the firing alerts | The incident queue the bridge polls. |
 
+### Incident memory
+
+HolmesGPT answers "seen before? how often? how long to resolve? what did the last investigation find?" from the
+bridge's own records, through the core toolset `<tool_prefix>/incidents`:
+
+| Tool | Bridge route | Answer |
+|---|---|---|
+| `<tool_prefix>_incident_history_list {days}` | `GET /v1/incidents?days=N` (1-90) | incidents opened in the window plus any still firing, with component, issue, duration, investigation outcome; totals, median time to resolve, counts by alert |
+| `<tool_prefix>_incident_history_for_alert {alertname}` | `GET /v1/incidents/<alertname>` | occurrences, last seen, firing now, median and max time to resolve, the last 5 investigations in one line each |
+| `<tool_prefix>_investigation_records_recent {count}` | `GET /v1/investigations?count=N` (1-20) | the latest records: kind, key, time, model, outcome, tools, the first 600 characters of the answer |
+
+The bridge serves them from its metrics port (Podman: the host loopback port HolmesGPT's sandbox reaches through
+the gateway's host alias; OpenShift: the bridge Service; `integrations.bridge.url` overrides). It reads only
+`history/state.json` (the incident fields mirrored for this, never its root state) and `investigations/` (never
+`conversations/`), answers plain text bounded to 12,000 characters, and validates the alert name. Every request needs
+the observer's bearer token, mounted read-only into the bridge; without a token there is no data. In the sandbox the
+supervisor adds that token on these three GET routes only. In the eval the routes come from the case's fixtures
+(`incidents`, `incidents__<AlertName>`, `investigations`), or, more faithfully, from `fixtures.history`: the bridge's
+state and records as it writes them (relative `now-…` times allowed), answered by the bridge's own code.
+
 ## How an incident flows
 
 ```mermaid

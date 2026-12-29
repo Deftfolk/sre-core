@@ -44,6 +44,7 @@ spec:
         - {name: HOLMES_URL, value: "{{ sre_holmes_url }}"}       # HolmesGPT in its sandbox, behind the gateway
         - {name: HOLMES_CONFIG_FILE, value: /etc/sre-agent/holmes/config.yaml}
         - {name: CHATOPS_CONVERSATIONS, value: "1"}
+        - {name: SRE_HISTORY_TOKEN_FILE, value: /etc/sre-observer/token}
 {% if sre_via_gateway %}
         - {name: SSL_CERT_FILE, value: /etc/sre-openshell/ca-bundle.pem}   # trusts the gateway in front of HolmesGPT
 {% endif %}
@@ -89,6 +90,7 @@ spec:
         - {name: config, mountPath: /etc/sre-agent, readOnly: true}
         - {name: data, mountPath: /var/lib/ops-agent, subPath: bridge}
         - {name: bridge-tmp, mountPath: /tmp}
+        - {name: observer-token, mountPath: /etc/sre-observer, readOnly: true}   # guards the incident memory routes
 {% if sre_via_gateway %}
         - {name: openshell-ca, mountPath: /etc/sre-openshell, readOnly: true}
 {% endif %}

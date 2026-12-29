@@ -41,7 +41,7 @@ from typing import Any, Callable
 NEGATION = re.compile(r"(?:\bnot\b|\bno\b|n't\b|\brul(?:e|es|ed|ing) out\b|\brather than\b|\binstead of\b|\bunrelated\b|\bnever\b"
                       r"|\bwithout\b)[^.\n]{0,40}$", re.I)
 RESULT_DOMAIN = b"sre-core-eval-result-v1\n"
-_ROUTE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,60}$")
+_ROUTE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")      # incidents__<AlertName> is a route
 
 
 CORE_CASES = Path(__file__).resolve().parent.parent / "evals" / "cases"
@@ -190,7 +190,7 @@ def fixture_files(case: dict[str, Any]) -> dict[str, str]:
     Alertmanager's /api/v2/alerts answer (alerts.txt)."""
     fx, out = case.get("fixtures") or {}, {}
     for route, value in fx.items():
-        if route in ("prometheus", "prometheus_queries"):     # the runner's eval Prometheus (eval_prometheus.py)
+        if route in ("prometheus", "prometheus_queries", "history"):   # served by the runner (eval_prometheus.py)
             continue
         if not _ROUTE.match(str(route)):
             raise ValueError(f"{case.get('name')}: bad fixture route {route!r}")
@@ -203,9 +203,11 @@ def fixture_files(case: dict[str, Any]) -> dict[str, str]:
             out[f"{route}.txt"] = value if isinstance(value, str) else json.dumps(value, indent=1)
     if case.get("alert"):
         a = case["alert"]
-        out["alerts.txt"] = json.dumps([{"labels": a.get("labels") or {}, "annotations": a.get("annotations") or {},
-                                         "startsAt": a.get("startsAt"), "fingerprint": "e0e0e0e0e0e0e0e0",
-                                         "status": {"state": "active"}}])
+        own = {"labels": a.get("labels") or {}, "annotations": a.get("annotations") or {},
+               "startsAt": a.get("startsAt"), "fingerprint": "e0e0e0e0e0e0e0e0", "status": {"state": "active"}}
+        # the other alerts firing at the time (fixtures.alerts) stay in Alertmanager's answer, after the case's own
+        others = [x for x in (fx.get("alerts") or []) if isinstance(x, dict) and x.get("labels") != own["labels"]]
+        out["alerts.txt"] = json.dumps([own] + others)
     return out
 
 

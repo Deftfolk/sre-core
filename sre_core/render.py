@@ -86,6 +86,10 @@ def values(pack: Any, eval_url: str | None = None) -> dict[str, str]:
         "ALERTMANAGER_URL": (f"http://{host}:{_port(am)}" if sandboxed and it["alertmanager"]["mode"] == "bundled"
                              else am.rstrip("/")),
         "OBSERVER_URL": str(it["observer"].get("url") or f"http://{host}:{it['observer']['port']}").rstrip("/"),
+        # the bridge serves the incident memory: Podman, its metrics port on the host; OpenShift, its Service
+        "BRIDGE_URL": str(it["bridge"].get("url") or (
+            f"http://{openshift_names(pack)['bridge']}.{openshift_names(pack)['namespace']}.svc.cluster.local:9110"
+            if pack_mod.install_target(pack) == "openshift" else f"http://{host}:{it['bridge']['metrics_port']}")).rstrip("/"),
         "OBSERVER_HEADER": f"{secrets}/observer/header",
         "ALERTMANAGER_AUTH": f"-H @{secrets}/alertmanager/header " if it["alertmanager"].get("auth") else "",
         "PROMETHEUS_PORT": str(_port(it["prometheus"]["url"])),
@@ -120,8 +124,9 @@ def values(pack: Any, eval_url: str | None = None) -> dict[str, str]:
         # the fixtures observer also plays Prometheus: a case's frozen series in a temporary Prometheus
         # (sre_core.eval_prometheus), pinned answers, the rules with the case's alert firing
         v.update(OBSERVER_URL=eval_url.rstrip("/"), ALERTMANAGER_URL=eval_url.rstrip("/"), ALERTMANAGER_AUTH="",
+                 BRIDGE_URL=eval_url.rstrip("/"),
                  PROMETHEUS_URL=eval_url.rstrip("/"), PROMETHEUS_ENABLED="true")
-    for k in ("MODEL", "PROMETHEUS_URL", "ALERTMANAGER_URL", "OBSERVER_URL", "OBSERVER_HEADER"):
+    for k in ("MODEL", "PROMETHEUS_URL", "ALERTMANAGER_URL", "OBSERVER_URL", "OBSERVER_HEADER", "BRIDGE_URL"):
         if not SAFE_VALUE.match(v[k]):
             raise RenderError(f"{k} cannot be placed safely in YAML")
     return v
@@ -134,6 +139,10 @@ def ops_profile(pack: Any) -> str:
     obs = urlparse(values(pack)["OBSERVER_URL"])
     eps = [{"name": "observer", "host": obs.hostname, "port": obs.port or (443 if obs.scheme == "https" else 80),
             "rules": [("GET", "/v1/**"), ("GET", "/healthz")], "graphql": None}]
+    br = urlparse(values(pack)["BRIDGE_URL"])         # the incident memory: the same token, GET only
+    eps.append({"name": "bridge", "host": br.hostname, "port": br.port or (443 if br.scheme == "https" else 80),
+                "rules": [("GET", "/v1/incidents"), ("GET", "/v1/incidents/**"), ("GET", "/v1/investigations")],
+                "graphql": None})
     creds = ["  - {name: observer, env_vars: [OBSERVER_TOKEN], required: true, auth_style: bearer, "
              "header_name: authorization}"]
     if it["alertmanager"].get("auth"):
@@ -550,6 +559,7 @@ def openshift_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
         {"name": "ALERTMANAGER_BEARER_TOKEN_FILE", "value": "/var/run/secrets/kubernetes.io/serviceaccount/token"},
         {"name": "CHATOPS_CONVERSATIONS", "value": str(int(pack_mod.setting(pack, "conversations")))},
         {"name": "CHATOPS_SLASH_PORT", "value": str(slash)},
+        {"name": "SRE_HISTORY_TOKEN_FILE", "value": "/etc/sre-observer/token"},
         {"name": "SSL_CERT_FILE", "value": "/etc/sre-ca/ca-bundle.pem"},
         {"name": "HOME", "value": "/tmp"},
     ]
@@ -579,9 +589,13 @@ def openshift_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
         "volumeMounts": [{"name": "config", "mountPath": "/etc/sre-agent", "readOnly": True},
                          {"name": "data", "mountPath": "/var/lib/ops-agent"},
                          {"name": "ca-bundle", "mountPath": "/etc/sre-ca", "readOnly": True},
+                         {"name": "observer-token", "mountPath": "/etc/sre-observer", "readOnly": True},
                          {"name": "tmp", "mountPath": "/tmp"}]}],
                                              "volumes": [config_volume,
                                                          {"name": "data", "persistentVolumeClaim": {"claimName": n["data"]}},
+                                                         {"name": "observer-token", "secret": {
+                                                             "secretName": n["observer_token"],
+                                                             "items": [{"key": "token", "path": "token"}]}},
                                                          {"name": "ca-bundle", "emptyDir": {}},
                                                          {"name": "openshell-ca", "secret": {"secretName": n["openshell_ca"]}},
                                                          {"name": "service-ca", "configMap": {"name": n["service_ca"]}},

@@ -2,6 +2,11 @@
 
 A case may carry, under `fixtures`:
 
+  "history": {"state": {"<fingerprint>": {"alertname", "status", "issue", "opened_at", "resolved_at", ...}},
+              "investigations": [{"kind", "key", "at", "model", "ok", "prompt", "answer", "tool_calls"}]}
+      the bridge's incident memory as it writes it (history/state.json and investigations/); the fixtures observer
+      answers /v1/incidents* and /v1/investigations with the bridge's own code over it (bridge.lib.history);
+
   "prometheus": {"<metric>": [{"labels": {...}, "value": 1, "history": [["now-6h", 0], ["now-1h", 1]]}]}
       series as a scrape would have recorded them: a constant `value`, or a step function over `history`
       (`now-3d2h`, ISO times, or epoch seconds; a None value is a gap);
@@ -33,7 +38,8 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Callable
 
-SERIES_KEYS = ("prometheus", "prometheus_queries")      # fixtures keys that are not observer routes
+SERIES_KEYS = ("prometheus", "prometheus_queries", "history")   # fixtures keys that are not observer routes
+HISTORY_FILE = "history.json"                          # the bridge's frozen incident memory (eval)
 CONTAINER_FILE = "prometheus.container"                 # in the fixtures dir: the active case's Prometheus
 QUERIES_FILE = "prometheus_queries.json"
 RULES_FILE = "prometheus_rules.json"
@@ -52,8 +58,9 @@ _LABEL = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 
 def has_series(case: dict[str, Any]) -> bool:
+    """A case that carries time-bearing state (series, pinned queries or the bridge's incident memory): its clock moves."""
     fx = case.get("fixtures") or {}
-    return bool(fx.get("prometheus") or fx.get("prometheus_queries"))
+    return bool(fx.get("prometheus") or fx.get("prometheus_queries") or fx.get("history"))
 
 
 # ── time ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -124,8 +131,9 @@ def anchored(case: dict[str, Any], now: dt.datetime) -> dict[str, Any]:
         if out.get("alert"):
             out["alert"] = shift_times(out["alert"], delta)
     fx = out.get("fixtures") or {}
-    if fx.get("prometheus"):
-        fx["prometheus"] = resolve_times(fx["prometheus"], now)
+    for key in ("prometheus", "history"):          # `now-…` in series and in the bridge's records: this run's clock
+        if fx.get(key):
+            fx[key] = resolve_times(fx[key], now)
     return out
 
 

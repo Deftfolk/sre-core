@@ -425,3 +425,16 @@ def test_alert_windows_come_from_settings_by_severity():
     for r in rules:
         want = {"critical": "1m", "warning": "7m"}[r["labels"]["severity"]]
         assert r["for"] in (want, "30m"), r
+
+
+def test_the_bridge_serves_incident_memory_on_its_service_with_the_observer_token(tmp_path):
+    docs, p, _ = _manifests(tmp_path)
+    bridge = next(d for d in docs["30-workloads.yaml"] if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("-bridge"))
+    spec = bridge["spec"]["template"]["spec"]
+    c = spec["containers"][0]
+    assert {"name": "observer-token", "mountPath": "/etc/sre-observer", "readOnly": True} in c["volumeMounts"]
+    assert {"name": "SRE_HISTORY_TOKEN_FILE", "value": "/etc/sre-observer/token"} in c["env"]
+    vol = next(v for v in spec["volumes"] if v["name"] == "observer-token")
+    assert vol["secret"]["secretName"].endswith("-observer-token")
+    names = render.openshift_names(p)
+    assert render.values(p)["BRIDGE_URL"] == f"http://{names['bridge']}.{names['namespace']}.svc.cluster.local:9110"

@@ -212,8 +212,11 @@ def test_provider_profiles_allow_only_the_model_calls_and_observer_reads():
         ("GET", "/v1/models"), ("POST", "/v1/chat/completions"), ("POST", "/v1/responses")}
     assert _profile("llm", "http://10.0.0.5/v1")["endpoints"][0]["port"] == 80
     ops = _profile("ops")
-    (ep,) = ops["endpoints"]
-    assert ep["port"] == 19702 and all(r["allow"]["method"] == "GET" for r in ep["rules"])
+    obs, bridge = ops["endpoints"]                     # the observer and the bridge's incident memory, both read-only
+    assert obs["port"] == 19702 and all(r["allow"]["method"] == "GET" for r in obs["rules"])
+    assert bridge["port"] == 19703 and {r["allow"]["path"] for r in bridge["rules"]} == {
+        "/v1/incidents", "/v1/incidents/**", "/v1/investigations"}
+    assert all(r["allow"]["method"] == "GET" for r in bridge["rules"])
     assert ops["binaries"] == [{"path": "/usr/bin/curl"}]
 
 
@@ -316,3 +319,10 @@ def test_an_alertmanager_behind_basic_auth_reaches_the_bridge_and_the_observer_a
     assert basic["stringData"]["basic"] == "am:pw"
     plain = [d for d in yaml.safe_load_all(_render("secrets.yaml.j2", "sandbox")) if d]
     assert not any(d["metadata"]["name"].endswith("-alertmanager-basic") for d in plain)    # only with auth on
+
+
+def test_the_bridge_container_holds_the_observer_token_for_the_incident_memory_routes():
+    pod = yaml.safe_load(_render("pod.yaml.j2", "sandbox"))
+    bridge = next(c for c in pod["spec"]["containers"] if c["name"] == "bridge")
+    assert {"name": "observer-token", "mountPath": "/etc/sre-observer", "readOnly": True} in bridge["volumeMounts"]
+    assert {"name": "SRE_HISTORY_TOKEN_FILE", "value": "/etc/sre-observer/token"} in bridge["env"]
