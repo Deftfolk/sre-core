@@ -80,3 +80,17 @@ def test_the_core_imports_only_the_standard_library():
                 optional = (top == "yaml" and f.name in ("lint.py", "upstream.py")) or (top == "jwt" and f.name == "github.py")
                 assert top in stdlib or top == "sre_core" or optional, \
                     f"{f.relative_to(ROOT)} imports {n}"
+
+
+def test_metrics_in_skills_are_not_mistaken_for_tools(tmp_path):
+    # alt-infra (2026-12-29): upstream self-metrics and a product's own metric families were reported as missing tools
+    d = _copy(tmp_path)
+    rules = json.loads((d / "rules" / "sre.json").read_text())
+    rules["groups"][0]["rules"].append({"alert": "DrillFailing", "expr": "deftfolk_restore_drill_ok == 0",
+                                        "labels": {"severity": "warning"}, "annotations": {"skill": "searxng-down"}})
+    (d / "rules" / "sre.json").write_text(json.dumps(rules))
+    md = d / "skills" / "searxng-down" / "SKILL.md"
+    md.write_text(md.read_text() + "\nCheck `alertmanager_receivers`, `prometheus_ready` and `deftfolk_restore_drill_ok`;"
+                                   " then call `deftfolk_nonexistent_tool`.\n")
+    problems = lint.check(d / "pack.json")
+    assert problems == ["skill searxng-down: names tool `deftfolk_nonexistent_tool`, which no toolset defines"], problems

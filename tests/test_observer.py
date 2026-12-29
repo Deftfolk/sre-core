@@ -162,3 +162,18 @@ def test_the_kubernetes_view_can_read_another_api_than_its_own_cluster(monkeypat
     finally:
         monkeypatch.delenv("SRE_KUBE_API"); monkeypatch.delenv("SRE_KUBE_TOKEN_FILE"); monkeypatch.delenv("SRE_KUBE_CA_FILE")
         importlib.reload(kube)
+
+
+def test_monitoring_reads_send_the_bearer_token_else_the_basic_auth_file_else_nothing(tmp_path, monkeypatch):
+    from sre_core.observer import signals
+    monkeypatch.setattr(signals, "_TOKEN", tmp_path / "absent-token")
+    monkeypatch.delenv("ALERTMANAGER_BASIC_AUTH_FILE", raising=False)
+    assert signals._authorization() == ""                       # Podman, no auth: no header
+    f = tmp_path / "basic"
+    f.write_text("am:pw\n")
+    monkeypatch.setenv("ALERTMANAGER_BASIC_AUTH_FILE", str(f))
+    assert signals._authorization() == "Basic YW06cHc="
+    tok = tmp_path / "token"
+    tok.write_text("sa-token")
+    monkeypatch.setattr(signals, "_TOKEN", tok)
+    assert signals._authorization() == "Bearer sa-token"        # Kubernetes: the service account

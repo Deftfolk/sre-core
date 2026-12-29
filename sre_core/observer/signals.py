@@ -7,6 +7,7 @@ credential, and it does not watch Alertmanager: the bridge does that. A query is
 from __future__ import annotations
 
 import json
+import base64
 import os
 import ssl
 import urllib.error
@@ -26,14 +27,28 @@ def _cafile() -> str:
     return os.environ.get("SRE_SERVICE_CA", "/etc/sre-service-ca/service-ca.crt")
 
 
-def _get(url: str) -> dict:
+def _authorization() -> str:
+    """The credential for one monitoring read: the service-account token on Kubernetes, else the basic-auth file
+    (ALERTMANAGER_BASIC_AUTH_FILE, "user:password") of an Alertmanager behind basic auth on Podman, else none."""
     token = _TOKEN.read_text().strip() if _TOKEN.is_file() else ""
-    if not token:
-        raise UsageError("no service-account token")
+    if token:
+        return f"Bearer {token}"
+    basic = os.environ.get("ALERTMANAGER_BASIC_AUTH_FILE", "")
+    if basic and Path(basic).is_file():
+        cred = Path(basic).read_text().strip()
+        if ":" not in cred:
+            raise UsageError("ALERTMANAGER_BASIC_AUTH_FILE must hold user:password")
+        return "Basic " + base64.b64encode(cred.encode()).decode()
+    return ""
+
+
+def _get(url: str) -> dict:
+    auth = _authorization()
     ca = _cafile()
     ctx = ssl.create_default_context(cafile=ca) if Path(ca).is_file() else ssl.create_default_context()
     req = urllib.request.Request(url, method="GET")
-    req.add_header("Authorization", f"Bearer {token}")
+    if auth:
+        req.add_header("Authorization", auth)
     req.add_header("Accept", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=20, context=ctx) as resp:

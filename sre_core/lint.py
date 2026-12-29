@@ -30,7 +30,7 @@ _FRONT = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 # Metric families the core itself exports (<metric_prefix>_<family>...): names, not tools.
 METRIC_FAMILIES = ("container_", "pod_", "host_job_", "observer_", "sandbox_", "bridge_", "action_", "paging_")
 # Metric families other components export (the OpenShell gateway, kube-state-metrics, the kubelet): names, not tools.
-UPSTREAM_METRICS = ("openshell_server_", "kube_", "kubelet_")
+UPSTREAM_METRICS = ("openshell_server_", "kube_", "kubelet_", "alertmanager_", "prometheus_")   # upstream self-metrics
 
 
 def skills(pack_dir: Path, pack: Any) -> dict[str, Path]:
@@ -106,11 +106,13 @@ def check(pack_file: Path) -> list[str]:
                     p.append(f"{rel}: a write flag or a quoted parameter: {cmd[:60]}")
     metric = pack["namespace"].get("metric_prefix", "sre") + "_"
     metric_families = tuple(metric + f for f in METRIC_FAMILIES)
+    # a name the alert rules use in an expression is a metric, not a tool (a product's own metric families)
+    rule_metrics = {m for r in rules(pack_dir, pack) for m in re.findall(r"[A-Za-z_:][A-Za-z0-9_:]*", str(r.get("expr") or ""))}
     prefixes = {x.split("_")[0] for x in tools}
     for name, text in texts.items():
         if text:
             for t in sorted(set(re.findall(r"`([a-z][a-z0-9_]{2,})(?:\s[^`]*)?`", text))):
-                if "_" in t and t not in tools and not t.startswith(metric_families + UPSTREAM_METRICS) \
+                if "_" in t and t not in tools and t not in rule_metrics and not t.startswith(metric_families + UPSTREAM_METRICS) \
                         and not t.endswith(("_total", "_seconds", "_bytes")) and t.split("_")[0] in prefixes:
                     p.append(f"skill {name}: names tool `{t}`, which no toolset defines")
     return p

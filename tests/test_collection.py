@@ -36,15 +36,19 @@ def test_the_filter_plugin_returns_the_cores_pack_and_render():
     assert f["sre_eval_ok"](str(V2), "")["ok"] is False
 
 
-def _render(name, placement="sandbox", toolset_env=None, ca=None, **extra):
+def _render(name, placement="sandbox", toolset_env=None, ca=None, edit=None, **extra):
     p = _filters()["sre_pack"](str(V2))
     p["holmes"]["placement"] = placement
+    if edit:
+        edit(p)
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(COLL / "roles" / "install" / "templates")),
                              undefined=jinja2.StrictUndefined)
     env.filters["to_json"] = json.dumps
+    import base64 as _b64
+    env.filters["b64decode"] = lambda v: _b64.b64decode(v).decode()
     from urllib.parse import urlsplit
     env.filters["urlsplit"] = lambda url, part: getattr(urlsplit(url), part)
-    return env.get_template(name).render(
+    values = dict(
         sre_p=p, sre_image="ghcr.io/deftfolk/sre-core@sha256:" + "a" * 64, sre_image_core_dir="/opt/sre-core",
         sre_config_dir="/h/.deftfolk/sre/config", sre_state="/h/.deftfolk/sre", sre_secrets_dir="/h/secrets",
         sre_core_dir="/h/sre-core", sre_python="/usr/bin/python3",
@@ -54,8 +58,9 @@ def _render(name, placement="sandbox", toolset_env=None, ca=None, **extra):
         sre_sec={"holmes_api_key": "h", "holmes_approval_key": "A", "observer_token": "o"},
         sre_toolset_env=toolset_env or {},
         sre_osh_ca_bundle=ca or "", sre_osh=json.loads((ROOT / "openshell.json").read_text()),
-        sre_ids={"approver_ids": ["a" * 26]}, sre_model_env={"OPENAI_API_BASE": "http://m", "OPENAI_API_KEY": "mk"},
-        **extra)
+        sre_ids={"approver_ids": ["a" * 26]}, sre_model_env={"OPENAI_API_BASE": "http://m", "OPENAI_API_KEY": "mk"})
+    values.update(extra)
+    return env.get_template(name).render(**values)
 
 
 def _containers(placement, toolset_env=None):
@@ -290,3 +295,24 @@ def test_a_products_plugin_gets_its_environment_and_read_only_host_directories_i
     (v,) = [v for v in pod["spec"]["volumes"] if v["name"] == m["name"]]
     assert v["hostPath"] == {"path": "/h/product", "type": "Directory"}
     assert not any(mm["mountPath"] == "/h/product" for n, c in cs.items() if n != "observer" for mm in c.get("volumeMounts", []))
+
+
+def test_an_alertmanager_behind_basic_auth_reaches_the_bridge_and_the_observer_as_a_file():
+    # alt-infra (2026-12-29): with auth on, only HolmesGPT's sandbox got the credential; the bridge's polls got 401
+    import base64
+    def auth(p):
+        p["integrations"]["alertmanager"]["auth"] = True
+    sec = {"holmes_api_key": "h", "holmes_approval_key": "A", "observer_token": "o",
+           "alertmanager_basic_b64": base64.b64encode(b"am:pw").decode()}
+    pod = yaml.safe_load(_render("pod.yaml.j2", "sandbox", edit=auth, sre_sec=sec))
+    cs = {c["name"]: c for c in pod["spec"]["containers"]}
+    for name in ("bridge", "observer"):
+        assert {"name": "ALERTMANAGER_BASIC_AUTH_FILE", "value": "/etc/sre-alertmanager/basic"} in cs[name]["env"], name
+        assert {"name": "alertmanager-basic", "mountPath": "/etc/sre-alertmanager", "readOnly": True} in cs[name]["volumeMounts"]
+    assert not any(m["name"] == "alertmanager-basic" for n, c in cs.items() if n not in ("bridge", "observer")
+                   for m in c.get("volumeMounts", []))
+    secrets = [d for d in yaml.safe_load_all(_render("secrets.yaml.j2", "sandbox", edit=auth, sre_sec=sec)) if d]
+    (basic,) = [d for d in secrets if d["metadata"]["name"].endswith("-alertmanager-basic")]
+    assert basic["stringData"]["basic"] == "am:pw"
+    plain = [d for d in yaml.safe_load_all(_render("secrets.yaml.j2", "sandbox")) if d]
+    assert not any(d["metadata"]["name"].endswith("-alertmanager-basic") for d in plain)    # only with auth on

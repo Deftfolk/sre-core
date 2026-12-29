@@ -351,6 +351,10 @@ install checks the gateway's ports: if this product's agent pod from an earlier 
 published Temporal on the gateway port + 1), it removes that pod, which the install replaces anyway (its data volume
 stays); if anything else holds one, it stops without touching the running gateway.
 
+An Alertmanager behind basic auth (`integrations.alertmanager.auth: true`, with `alertmanager_basic_b64` in the
+secrets directory) is read by HolmesGPT through its sandbox credential and by the bridge and the observer through a
+`user:password` file mounted read-only into those two containers (`ALERTMANAGER_BASIC_AUTH_FILE`).
+
 sre-core ships as a signed container image and an Ansible collection (`deftfolk.sre_core`). A product verifies
 the image, pins it by digest and runs the collection's playbooks with its pack:
 

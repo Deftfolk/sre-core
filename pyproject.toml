@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sre-core"
-version = "3.3.2"
+version = "3.3.3"
 description = "Product-agnostic SRE agent core on upstream HolmesGPT: product packs, chat integration, write approvals from chat"
 readme = "README.md"
 license = {text = "MIT"}

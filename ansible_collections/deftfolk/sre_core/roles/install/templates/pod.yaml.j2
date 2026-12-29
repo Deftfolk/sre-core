@@ -50,6 +50,9 @@ spec:
 {% if sre_p.integrations.alertmanager.mode == 'bundled' %}
         - {name: ALERTMANAGER_URL, value: "http://127.0.0.1:9093"}
 {% endif %}
+{% if sre_p.integrations.alertmanager.auth | default(false) %}
+        - {name: ALERTMANAGER_BASIC_AUTH_FILE, value: /etc/sre-alertmanager/basic}   # an Alertmanager behind basic auth
+{% endif %}
         - name: HOLMES_API_KEY
           valueFrom: {secretKeyRef: {name: {{ sre_p.install.secret_prefix }}-bridge-env, key: HOLMES_API_KEY}}
         - name: MATTERMOST_BOT_TOKEN
@@ -89,6 +92,9 @@ spec:
 {% if sre_via_gateway %}
         - {name: openshell-ca, mountPath: /etc/sre-openshell, readOnly: true}
 {% endif %}
+{% if sre_p.integrations.alertmanager.auth | default(false) %}
+        - {name: alertmanager-basic, mountPath: /etc/sre-alertmanager, readOnly: true}
+{% endif %}
     - name: observer
       image: {{ sre_image }}
       command: ["python", "-u", "-m", "sre_core.observer", "--pack", "/etc/sre-agent/sre-pack/pack.json",
@@ -103,6 +109,9 @@ spec:
         - {name: SRE_KUBE_API, value: "{{ sre_obs_kube.url }}"}
         - {name: SRE_KUBE_TOKEN_FILE, value: /etc/sre-observer-kube/token}
         - {name: SRE_KUBE_CA_FILE, value: /etc/sre-observer-kube/ca.crt}
+{% endif %}
+{% if sre_p.integrations.alertmanager.auth | default(false) %}
+        - {name: ALERTMANAGER_BASIC_AUTH_FILE, value: /etc/sre-alertmanager/basic}
 {% endif %}
 {% for k, v in (sre_extra_env | default({})).items() %}
         - {name: {{ k }}, value: {{ v | string | to_json }}}   # the product's environment for its plugin (no secrets)
@@ -134,6 +143,9 @@ spec:
 {% for d in sre_observer_mounts | default([]) %}
         - {name: "observer-host-{{ loop.index }}", mountPath: {{ d | to_json }}, readOnly: true}   # product state its plugin reads
 {% endfor %}
+{% if sre_p.integrations.alertmanager.auth | default(false) %}
+        - {name: alertmanager-basic, mountPath: /etc/sre-alertmanager, readOnly: true}
+{% endif %}
 {% if sre_p.integrations.prometheus.mode == 'bundled' %}
     - name: prometheus
       image: {{ sre_images.prometheus }}
@@ -186,6 +198,10 @@ spec:
 {% if sre_obs_kube is defined %}
     - name: observer-kube
       secret: {secretName: {{ sre_p.install.secret_prefix }}-observer-kube}
+{% endif %}
+{% if sre_p.integrations.alertmanager.auth | default(false) %}
+    - name: alertmanager-basic
+      secret: {secretName: {{ sre_p.install.secret_prefix }}-alertmanager-basic, items: [{key: basic, path: basic}]}
 {% endif %}
 {% for d in sre_observer_mounts | default([]) %}
     - name: "observer-host-{{ loop.index }}"
