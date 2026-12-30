@@ -88,8 +88,10 @@ ansible-playbook ansible_collections/deftfolk/sre_core/playbooks/install.yml -e 
 ansible-playbook ansible_collections/deftfolk/sre_core/playbooks/test.yml -e '{...the same...}'
 ```
 
-On OpenShift use `install_openshift.yml` and `test_openshift.yml`. A re-run with the same inputs reports
-`changed=0`; `down.yml` / `down_openshift.yml` stop the agent and keep its data. A product plugin that reads host
+On OpenShift use `install_openshift.yml` and `test_openshift.yml`. `--check` plans a change without making it. On
+a host never installed, the plan validates the pack, reads the eval gate and renders the config, then ends with
+"first install" (the later steps read secrets and config that only a real run creates). A re-run with the same
+inputs reports `changed=0`; `down.yml` / `down_openshift.yml` stop the agent and keep its data. A product plugin that reads host
 state on Podman passes `sre_observer_mounts` (read-only directories) and `sre_extra_env`.
 
 ## Things that bit earlier adopters

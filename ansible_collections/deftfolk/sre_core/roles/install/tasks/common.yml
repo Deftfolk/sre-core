@@ -160,6 +160,29 @@
     sre_files: "{{ sre_pack_file | deftfolk.sre_core.sre_render }}"
   environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
 
+# ── a first install's plan ends here: everything after reads secrets and config only a real run creates ──
+- name: Is this a first install (no generated secrets or rendered config yet)?
+  ansible.builtin.stat:
+    path: "{{ sre_config_dir }}"
+  register: sre_rendered_before
+  when: ansible_check_mode
+
+- name: First install, plan only
+  vars:
+    missing: "{{ ['holmes_api_key', 'holmes_approval_key', 'observer_token'] | reject('in', sre_sec) | list }}"
+  when: ansible_check_mode and (missing | length > 0 or not (sre_rendered_before.stat.isdir | default(false)))
+  block:
+    - name: What a first install's plan can show
+      ansible.builtin.debug:
+        msg: >-
+          first install: the pack is valid, the eval gate {{ 'is open' if sre_gate.ok else 'refuses (' ~ sre_gate.why ~ ')' }},
+          and the core rendered {{ sre_files | length }} config files. The real run generates
+          {{ missing | join(', ') if missing else 'no secrets' }}, writes the config and creates the gateway's providers,
+          the HolmesGPT sandbox and the agent; the plan stops here because those steps read what only the real run creates.
+
+    - name: End the plan
+      ansible.builtin.meta: end_host
+
 - name: Config directories
   ansible.builtin.file:
     path: "{{ sre_config_dir }}/{{ item }}"

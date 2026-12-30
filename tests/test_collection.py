@@ -373,3 +373,23 @@ def test_the_bridges_liveness_is_its_main_loops_heartbeat():
     pod = yaml.safe_load(_render("pod.yaml.j2"))
     probe = {c["name"]: c for c in pod["spec"]["containers"]}["bridge"]["livenessProbe"]
     assert "httpGet" not in probe and "/var/lib/ops-agent/heartbeat" in " ".join(probe["exec"]["command"])
+
+
+@pytest.mark.skipif(not shutil.which("ansible-playbook"), reason="ansible not installed")
+def test_a_first_install_plans_in_check_mode_and_writes_nothing(tmp_path):
+    # an adopter found (2026-12-29): --check on a host never installed failed reading secrets and config it had not made
+    import os
+    shutil.copytree(V2.parent, tmp_path / "pack")
+    d = json.loads((tmp_path / "pack" / "pack.json").read_text())
+    d["namespace"]["state_root"] = "~/.sre-check"
+    (tmp_path / "pack" / "pack.json").write_text(json.dumps(d))
+    (tmp_path / "secrets").mkdir(mode=0o700)
+    extra = {"sre_pack_file": str(tmp_path / "pack" / "pack.json"), "sre_secrets_dir": str(tmp_path / "secrets"),
+             "sre_core_dir": str(ROOT), "sre_image": "ghcr.io/deftfolk/sre-core@sha256:" + "a" * 64}
+    out = subprocess.run([shutil.which("ansible-playbook"), "--check", str(COLL / "playbooks" / "install.yml"), "-e", json.dumps(extra)],
+                         env={**os.environ, "HOME": str(tmp_path), "ANSIBLE_LOCAL_TEMP": str(tmp_path / ".atmp"),
+                              "ANSIBLE_COLLECTIONS_PATH": str(ROOT), "ANSIBLE_LOCALHOST_WARNING": "False"},
+                         capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stdout[-3000:] + out.stderr[-2000:]
+    assert "first install: the pack is valid" in out.stdout and "failed=0" in out.stdout
+    assert not (tmp_path / ".sre-check").exists() and list((tmp_path / "secrets").iterdir()) == []
