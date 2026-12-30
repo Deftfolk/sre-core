@@ -22,16 +22,18 @@
   changed_when: "'STOPPED' in sre_stop.stdout"
   when: not ansible_check_mode
 
-- name: Stop the HolmesGPT sandbox in the gateway's sre workspace (kept, with its config)
+- name: Stop the HolmesGPT sandbox in its gateway workspace (kept, with its config)
   vars:
     osh: "{{ sre_p.integrations.openshell | default({}) }}"
+    ws: "{{ osh.workspace | default('sre') }}"
+    name: "{{ (sre_p.holmes.sandbox | default({})).name | default('holmesgpt') }}"
     root: "{{ sre_p.namespace.state_root | expanduser }}"
     cli: "{{ root ~ '/sre/openshell/os' if osh.mode | default('') == 'bundled' else root ~ '/' ~ (osh.cli | default('')) }}"
   ansible.builtin.shell:
     cmd: |
       [ -x "{{ cli }}" ] || exit 0
-      if OPENSHELL_WORKSPACE=sre "{{ cli }}" sandbox get holmesgpt 2>/dev/null | grep -Eq 'Phase:\s+(Ready|Starting|Provisioning)'; then
-        OPENSHELL_WORKSPACE=sre "{{ cli }}" sandbox stop holmesgpt >/dev/null && echo STOPPED
+      if OPENSHELL_WORKSPACE={{ ws | quote }} "{{ cli }}" sandbox get {{ name | quote }} 2>/dev/null | grep -Eq 'Phase:\s+(Ready|Starting|Provisioning)'; then
+        OPENSHELL_WORKSPACE={{ ws | quote }} "{{ cli }}" sandbox stop {{ name | quote }} >/dev/null && echo STOPPED
       fi
   register: sre_sandbox_stop
   changed_when: "'STOPPED' in sre_sandbox_stop.stdout"

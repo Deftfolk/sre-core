@@ -393,3 +393,17 @@ def test_a_first_install_plans_in_check_mode_and_writes_nothing(tmp_path):
     assert out.returncode == 0, out.stdout[-3000:] + out.stderr[-2000:]
     assert "first install: the pack is valid" in out.stdout and "failed=0" in out.stdout
     assert not (tmp_path / ".sre-check").exists() and list((tmp_path / "secrets").iterdir()) == []
+
+
+def test_no_role_hardcodes_the_sandbox_name_or_the_workspace():
+    # an adopter found (2026-12-29): test.yml probed sre--holmesgpt-- while the pack named sandbox "holmes", so a good
+    # install rolled back; down.yml stopped "holmesgpt" in workspace "sre" whatever the pack said
+    import re
+    bad = re.compile(r"\bsre--holmesgpt--|OPENSHELL_WORKSPACE=sre\b|sandbox (?:get|stop|delete|create) holmesgpt\b"
+                     r"|--name holmesgpt\b")
+    hits = [f"{p.relative_to(COLL)}:{i}" for p in sorted((COLL / "roles").rglob("*")) if p.suffix in (".yml", ".j2", ".sh")
+            for i, line in enumerate(p.read_text().splitlines(), 1) if bad.search(line)]
+    assert hits == []
+    for role in ("test", "down"):
+        text = (COLL / "roles" / role / "tasks" / "podman.yml").read_text()
+        assert "osh.workspace | default('sre')" in text and "(sre_p.holmes.sandbox | default({})).name" in text

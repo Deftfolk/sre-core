@@ -25,7 +25,9 @@
     osh: "{{ sre_p.integrations.openshell }}"
     root: "{{ sre_p.namespace.state_root | expanduser }}"
     ca: "{{ root ~ '/sre/openshell/tls/ca.crt' if osh.mode == 'bundled' else root ~ '/' ~ osh.ca_file }}"
-    host: "sre--holmesgpt--api.openshell.localhost:{{ osh.gateway_port }}"
+    ws: "{{ osh.workspace | default('sre') }}"
+    name: "{{ (sre_p.holmes.sandbox | default({})).name | default('holmesgpt') }}"
+    host: "{{ ws }}--{{ name }}--api.openshell.localhost:{{ osh.gateway_port }}"   # as the install names it
   ansible.builtin.command:
     argv: [curl, -sf, --max-time, "10", --cacert, "{{ ca }}", --resolve, "{{ host }}:127.0.0.1", "https://{{ host }}/healthz"]
   changed_when: false
