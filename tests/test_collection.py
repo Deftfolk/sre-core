@@ -119,7 +119,8 @@ def test_holmesgpt_runs_with_upstream_tool_approval_and_a_stable_signing_key():
 
 @pytest.mark.skipif(not shutil.which("ansible-playbook"), reason="ansible not installed")
 def test_the_playbooks_pass_ansible_syntax_check():
-    for pb in ("install", "down", "test", "install_openshift", "down_openshift", "test_openshift"):
+    for pb in ("install", "down", "test", "install_openshift", "down_openshift", "test_openshift",
+               "install_kubernetes", "down_kubernetes", "test_kubernetes"):
         import os
         out = subprocess.run([shutil.which("ansible-playbook"), "--syntax-check", str(COLL / "playbooks" / f"{pb}.yml")],
                              env={**os.environ, "ANSIBLE_COLLECTIONS_PATH": str(ROOT), "ANSIBLE_LOCALHOST_WARNING": "False"},

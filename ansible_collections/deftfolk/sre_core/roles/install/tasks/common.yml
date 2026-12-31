@@ -1,5 +1,5 @@
 # deftfolk.sre_core.install, shared by both targets: inputs, the pack, generated secrets, the eval gate and the rendered
-# config. main.yml then runs podman.yml (a Podman host) or openshift.yml (install.target openshift).
+# config. main.yml then runs podman.yml (a Podman host) or cluster.yml (install.target openshift or kubernetes).
 # deftfolk.sre_core.install: day 0 install and day 1/2 converge of a product's SRE agent, from its pack.
 # Idempotent: a re-run with the same inputs reports changed=0.
 #

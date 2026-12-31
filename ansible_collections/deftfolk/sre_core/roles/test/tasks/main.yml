@@ -9,6 +9,6 @@
   ansible.builtin.include_tasks: podman.yml
   when: (sre_p.install.target | default('podman')) == 'podman'
 
-- name: An OpenShift namespace
-  ansible.builtin.include_tasks: openshift.yml
-  when: (sre_p.install.target | default('podman')) == 'openshift'
+- name: A cluster namespace (openshift, or kubernetes in Podman Desktop)
+  ansible.builtin.include_tasks: cluster.yml
+  when: (sre_p.install.target | default('podman')) in ['openshift', 'kubernetes']

@@ -12,11 +12,11 @@
 #              start script; the rendered config and skills uploaded to /sandbox/sre-agent (no host mounts: the same on
 #              any gateway); recreated only when its spec or that config changes; its API exposed through the gateway
 #              with bearer passthrough (HolmesGPT's own key check stays in force)
-- name: The gateway (bundled, the product's own, or the cluster's on openshift)
+- name: The gateway (bundled, the product's own, or the cluster's on openshift or kubernetes)
   vars:
     osh: "{{ sre_p.integrations.openshell }}"
     root: "{{ sre_p.namespace.state_root | expanduser }}"
-    on_cluster: "{{ (sre_p.install.target | default('podman')) == 'openshift' }}"
+    on_cluster: "{{ (sre_p.install.target | default('podman')) in ['openshift', 'kubernetes'] }}"
     ws: "{{ osh.workspace | default('sre') }}"
     name: "{{ (sre_p.holmes.sandbox | default({})).name | default('holmesgpt') }}"
   ansible.builtin.set_fact:
@@ -309,7 +309,7 @@
   changed_when: true
   when: not ansible_check_mode and (sre_osh_sandbox_run.changed or (sre_osh_marker.rc | default(0)) != 0)
 
-- name: HolmesGPT answers inside its sandbox (openshift; the bridge reaches it through the gateway Service)
+- name: HolmesGPT answers inside its sandbox (on a cluster; the bridge reaches it through the gateway Service)
   ansible.builtin.command:
     argv: ["{{ sre_osh_os }}", sandbox, exec, "{{ sre_holmes_name }}", --, curl, -sf, --max-time, "5", "http://127.0.0.1:5050/healthz"]
   environment: "{{ sre_osh_ws }}"

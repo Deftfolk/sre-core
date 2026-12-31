@@ -88,8 +88,8 @@ def values(pack: Any, eval_url: str | None = None) -> dict[str, str]:
         "OBSERVER_URL": str(it["observer"].get("url") or f"http://{host}:{it['observer']['port']}").rstrip("/"),
         # the bridge serves the incident memory: Podman, its metrics port on the host; OpenShift, its Service
         "BRIDGE_URL": str(it["bridge"].get("url") or (
-            f"http://{openshift_names(pack)['bridge']}.{openshift_names(pack)['namespace']}.svc.cluster.local:9110"
-            if pack_mod.install_target(pack) == "openshift" else f"http://{host}:{it['bridge']['metrics_port']}")).rstrip("/"),
+            f"http://{cluster_names(pack)['bridge']}.{cluster_names(pack)['namespace']}.svc.cluster.local:9110"
+            if pack_mod.on_cluster(pack) else f"http://{host}:{it['bridge']['metrics_port']}")).rstrip("/"),
         "OBSERVER_HEADER": f"{secrets}/observer/header",
         "ALERTMANAGER_AUTH": f"-H @{secrets}/alertmanager/header " if it["alertmanager"].get("auth") else "",
         "PROMETHEUS_PORT": str(_port(it["prometheus"]["url"])),
@@ -256,7 +256,7 @@ def holmes_config(pack: Any, v: dict[str, str], eval_url: str | None = None) -> 
     for name in pack_mod.DENIED_TOOLSETS:
         toolsets[name] = {"enabled": False}
     extra = {k: x for k, x in cfg.items() if k not in ("toolsets", "max_steps")}
-    rem = pack_mod.remediation(pack) if pack_mod.install_target(pack) == "openshift" else None
+    rem = pack_mod.remediation(pack) if pack_mod.on_cluster(pack) else None
     if rem and not eval_url:                        # upstream's remediation server, wired unless the pack sets it
         servers = dict(extra.get("mcp_servers") or {})
         servers.setdefault("kubernetes_remediation", {
@@ -409,7 +409,7 @@ def eval_ok(pack: Any, pack_dir: Path, last: dict | None) -> tuple[bool, str]:
     return True, f"eval passed {rate:.0%}"
 
 
-# ── install.target openshift: the bridge and the observer as cluster workloads ──────────────────────────────────
+# ── install.target openshift or kubernetes: the bridge and the observer as cluster workloads ──────────────────────────────────
 
 IMAGE_CORE_DIR = "/opt/sre-core"                 # where the core sits inside the sre-core image
 PART_OF = {"app.kubernetes.io/part-of": "sre-core"}
@@ -446,7 +446,7 @@ def _resources(pack: Any, part: str, cpu: str, memory: str) -> dict[str, Any]:
     return {"requests": req, "limits": {"memory": req["memory"]}}
 
 
-def openshift_names(pack: Any) -> dict[str, str]:
+def cluster_names(pack: Any) -> dict[str, str]:
     """Every object name the OpenShift install uses (namespaced ones by prefix; cluster-scoped ones also by namespace)."""
     ins = pack["install"]
     ns, pfx = ins["namespace"], ins["secret_prefix"]
@@ -462,24 +462,27 @@ def openshift_names(pack: Any) -> dict[str, str]:
 def holmes_host(pack: Any) -> str:
     """HolmesGPT's API as the gateway exposes it: <workspace>--<sandbox>--api.openshell.localhost:<port>."""
     osh = pack["integrations"]["openshell"]
-    port = osh["service"]["port"] if pack_mod.install_target(pack) == "openshift" else osh.get("gateway_port")
+    port = osh["service"]["port"] if pack_mod.on_cluster(pack) else osh.get("gateway_port")
     name = (pack["holmes"].get("sandbox") or {}).get("name", "holmesgpt")
     return f"{pack_mod.openshell_workspace(pack)}--{name}--api.openshell.localhost:{port}"
 
 
-def openshift_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
+def cluster_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
                         core_dir: str = IMAGE_CORE_DIR) -> dict[str, str]:
     """{file name: YAML} of the bridge, the observer and their RBAC, ConfigMaps, Services and data volume for
-    install.target openshift. Secrets are referenced by name only: the install creates them from the secrets
-    directory. `image` is the sre-core image by digest; `gateway_ip` the OpenShell gateway Service's ClusterIP (the
-    bridge reaches HolmesGPT through it)."""
-    if pack_mod.install_target(pack) != "openshift":
-        raise RenderError("openshift manifests need install.target openshift")
+    install.target openshift or kubernetes. Secrets are referenced by name only: the install creates them from the
+    secrets directory. `image` is the sre-core image by digest; `gateway_ip` the OpenShell gateway Service's ClusterIP
+    (the bridge reaches HolmesGPT through it). Only OpenShift has the service CA operator (the injected service-ca
+    bundle the observer and bridge trust for in-cluster https) and `cluster-monitoring-view`; on kubernetes both are
+    left out and the stack's Prometheus and Alertmanager are reached at their pack URLs with the system CAs."""
+    if not pack_mod.on_cluster(pack):
+        raise RenderError("cluster manifests need install.target openshift or kubernetes")
+    ocp = pack_mod.install_target(pack) == "openshift"
     if not re.fullmatch(r"[A-Za-z0-9./:_-]+@sha256:[0-9a-f]{64}", image or ""):
         raise RenderError("image: the sre-core image pinned by digest")
     if not re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", gateway_ip or ""):
         raise RenderError("gateway_ip: the gateway Service's ClusterIP")
-    n, it, ins = openshift_names(pack), pack["integrations"], pack["install"]
+    n, it, ins = cluster_names(pack), pack["integrations"], pack["install"]
     ns = n["namespace"]
     meta = lambda name, **kw: {"name": name, "namespace": ns, "labels": dict(PART_OF), **kw}  # noqa: E731
     docs: dict[str, list[dict[str, Any]]] = {}
@@ -503,7 +506,8 @@ def openshift_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
                    {"apiGroups": ["agents.x-k8s.io"], "resources": ["sandboxes"], "verbs": ["get", "list"]},
                    {"apiGroups": ["metrics.k8s.io"], "resources": ["pods"], "verbs": ["get", "list"]}]},
         rb("ClusterRoleBinding", n["observer_read"], "ClusterRole", n["observer_read"], n["observer"]),
-        rb("ClusterRoleBinding", f"{n['observer_read']}-monitoring", "ClusterRole", "cluster-monitoring-view", n["observer"]),
+        *([rb("ClusterRoleBinding", f"{n['observer_read']}-monitoring", "ClusterRole", "cluster-monitoring-view",
+              n["observer"])] if ocp else []),
         rb("ClusterRoleBinding", f"{n['alertmanager_read']}-observer", "ClusterRole", n["alertmanager_read"], n["observer"]),
         rb("ClusterRoleBinding", f"{n['alertmanager_read']}-bridge", "ClusterRole", n["alertmanager_read"], n["bridge"]),
         {"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/service-account-token",
@@ -514,8 +518,9 @@ def openshift_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
     docs["20-config.yaml"] = [
         {"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta(n["pack"]),
          "data": {_k8s_key(k): v for k, v in sorted(runtime.items())}},
-        {"apiVersion": "v1", "kind": "ConfigMap",
-         "metadata": meta(n["service_ca"], annotations={"service.beta.openshift.io/inject-cabundle": "true"}), "data": {}},
+        *([{"apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": meta(n["service_ca"], annotations={"service.beta.openshift.io/inject-cabundle": "true"}),
+            "data": {}}] if ocp else []),
     ]
     config_items = [{"key": _k8s_key(k), "path": k if k.startswith("holmes/") else f"sre-pack/{k}"} for k in sorted(runtime)]
     config_volume = {"name": "config", "projected": {"sources": [
@@ -533,7 +538,7 @@ def openshift_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
                     "--token-file", "/etc/sre-observer/token", "--bind", "0.0.0.0"],
         "env": [{"name": "PROMETHEUS_QUERY_URL", "value": it["prometheus"]["url"]},
                 {"name": "ALERTMANAGER_URL", "value": it["alertmanager"]["url"]},
-                {"name": "SRE_SERVICE_CA", "value": "/etc/sre-service-ca/service-ca.crt"},
+                *([{"name": "SRE_SERVICE_CA", "value": "/etc/sre-service-ca/service-ca.crt"}] if ocp else []),
                 {"name": "HOME", "value": "/tmp"}],
         "ports": [{"name": "http", "containerPort": obs_port}],
         "securityContext": _security(), "resources": _resources(pack, "observer", "50m", "128Mi"),
@@ -541,11 +546,12 @@ def openshift_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
         "livenessProbe": {"httpGet": {"path": "/healthz", "port": obs_port}, "periodSeconds": 60, "failureThreshold": 3},
         "volumeMounts": [{"name": "config", "mountPath": "/etc/sre-agent", "readOnly": True},
                          {"name": "token", "mountPath": "/etc/sre-observer", "readOnly": True},
-                         {"name": "service-ca", "mountPath": "/etc/sre-service-ca", "readOnly": True},
+                         *([{"name": "service-ca", "mountPath": "/etc/sre-service-ca", "readOnly": True}] if ocp else []),
                          {"name": "tmp", "mountPath": "/tmp"}]}],
                                                "volumes": [config_volume,
                                                            {"name": "token", "secret": {"secretName": n["observer_token"]}},
-                                                           {"name": "service-ca", "configMap": {"name": n["service_ca"]}},
+                                                           *([{"name": "service-ca", "configMap": {"name": n["service_ca"]}}]
+                                                             if ocp else []),
                                                            {"name": "tmp", "emptyDir": {}}]}}}}
     slash = int(it["bridge"]["slash_port"])
     bridge_env = [
@@ -564,8 +570,8 @@ def openshift_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
         {"name": "HOME", "value": "/tmp"},
     ]
     # one newline after each file: a PEM file without one runs into the next certificate and breaks the bundle
-    bundle = ("for f in /etc/ssl/certs/ca-certificates.crt /etc/sre-openshell/ca.crt /etc/sre-service-ca/service-ca.crt; "
-              "do cat \"$f\"; echo; done > /etc/sre-ca/ca-bundle.pem")
+    cas = "/etc/ssl/certs/ca-certificates.crt /etc/sre-openshell/ca.crt" + (" /etc/sre-service-ca/service-ca.crt" if ocp else "")
+    bundle = f"for f in {cas}; do cat \"$f\"; echo; done > /etc/sre-ca/ca-bundle.pem"
     bridge = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta(n["bridge"]),
               "spec": {"replicas": 1, "strategy": {"type": "Recreate"},       # one writer of the data volume
                        "selector": {"matchLabels": {"app": n["bridge"]}},
@@ -578,7 +584,7 @@ def openshift_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
         "resources": {"requests": {"cpu": "10m", "memory": "16Mi"}, "limits": {"memory": "64Mi"}},
         "volumeMounts": [{"name": "ca-bundle", "mountPath": "/etc/sre-ca"},
                          {"name": "openshell-ca", "mountPath": "/etc/sre-openshell", "readOnly": True},
-                         {"name": "service-ca", "mountPath": "/etc/sre-service-ca", "readOnly": True}]}],
+                         *([{"name": "service-ca", "mountPath": "/etc/sre-service-ca", "readOnly": True}] if ocp else [])]}],
                                              "containers": [{
         "name": "bridge", "image": image, "command": ["python", "-u", f"{core_dir}/bin/sre-bridge", "--loop"],
         "env": bridge_env, "envFrom": [{"secretRef": {"name": n["bridge_env"]}}],
@@ -599,7 +605,8 @@ def openshift_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
                                                              "items": [{"key": "token", "path": "token"}]}},
                                                          {"name": "ca-bundle", "emptyDir": {}},
                                                          {"name": "openshell-ca", "secret": {"secretName": n["openshell_ca"]}},
-                                                         {"name": "service-ca", "configMap": {"name": n["service_ca"]}},
+                                                         *([{"name": "service-ca", "configMap": {"name": n["service_ca"]}}]
+                                                           if ocp else []),
                                                          {"name": "tmp", "emptyDir": {}}]}}}}
     if pack_mod.github_enabled(pack):     # the incident App's files, where the bridge reads them (GITHUB_SECRET_DIR)
         bridge_env.append({"name": "GITHUB_SECRET_DIR", "value": "/run/secrets/github"})
@@ -630,7 +637,7 @@ def openshell_monitoring(pack: Any) -> dict[str, Any]:
     osh = pack["integrations"]["openshell"]
     if not osh.get("monitor"):
         return {}
-    n, plat = openshift_names(pack), pack["observer"]["platform"]
+    n, plat = cluster_names(pack), pack["observer"]["platform"]
     prefix = pack["namespace"].get("metric_prefix", "sre")
     gw_ns = osh["service"]["namespace"]
     labels = {"component": "openshell"}

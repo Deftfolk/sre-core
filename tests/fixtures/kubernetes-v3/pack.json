@@ -1,0 +1,241 @@
+{
+  "_doc": "sre-core's kubernetes test pack: a generic product on the k3s cluster in Podman Desktop, with OpenShell's gateway in the cluster (mTLS). Hosts illustrative.",
+  "schema": "sre-pack/v2",
+  "id": "shop-sre",
+  "namespace": {
+    "label_prefix": "com.example.shop.",
+    "state_root": "~/.shop-sre",
+    "metric_prefix": "shop"
+  },
+  "github": {
+    "incident_repo": "example/shop",
+    "incident_app": "shop-sre"
+  },
+  "mattermost": {
+    "team": "shop",
+    "channels": {
+      "critical": "incidents",
+      "decisions": "decisions",
+      "engineering": "engineering",
+      "conversations": [
+        "ask"
+      ]
+    }
+  },
+  "routing": {
+    "severities": [
+      "critical",
+      "warning"
+    ],
+    "delegated_teams": [],
+    "never_investigate": [
+      "Watchdog"
+    ],
+    "default_owner": "shop",
+    "default_team": "sre",
+    "skill_by_alert": [
+      [
+        "^Web",
+        "web-down"
+      ]
+    ]
+  },
+  "schedule": {
+    "timezone": "UTC",
+    "health_slots": {
+      "daily": [
+        9,
+        0
+      ]
+    }
+  },
+  "paging": {
+    "ack_prop": "shop_page"
+  },
+  "observer": {
+    "pods": [
+      "web"
+    ],
+    "namespaces": [
+      "shop"
+    ],
+    "platform": {
+      "namespaces": [
+        "openshell"
+      ],
+      "sandboxes": [
+        "holmesgpt"
+      ],
+      "deployments": [
+        {
+          "namespace": "openshell",
+          "name": "openshell",
+          "role": "gateway"
+        },
+        {
+          "namespace": "agent-sandbox-system",
+          "name": "agent-sandbox-controller",
+          "role": "controller"
+        }
+      ]
+    }
+  },
+  "integrations": {
+    "prometheus": {
+      "mode": "external",
+      "url": "http://prometheus.shop.svc.cluster.local:9090"
+    },
+    "alertmanager": {
+      "mode": "external",
+      "url": "http://alertmanager.shop.svc.cluster.local:9093"
+    },
+    "observer": {
+      "port": 8080,
+      "url": "http://shop-sre-observer.shop-sre.svc.cluster.local:8080"
+    },
+    "bridge": {
+      "metrics_port": 9110,
+      "slash_port": 8085
+    },
+    "chat": {
+      "kind": "mattermost",
+      "url": "http://mattermost.chat.svc.cluster.local:8065"
+    },
+    "github": {
+      "enabled": false
+    },
+    "openshell": {
+      "mode": "external",
+      "endpoint": "https://127.0.0.1:17670",
+      "gateway": "cluster",
+      "workspace": "sre",
+      "service": {
+        "namespace": "openshell",
+        "name": "openshell",
+        "port": 8080
+      },
+      "ca_file": "openshell-ca.crt",
+      "mtls": {}
+    },
+    "remediation": {
+      "enabled": true,
+      "namespaces": [
+        "shop"
+      ]
+    }
+  },
+  "install": {
+    "target": "kubernetes",
+    "namespace": "shop-sre",
+    "secret_prefix": "shop-sre",
+    "create_namespace": true,
+    "context": "shop-k3s"
+  },
+  "holmes": {
+    "placement": "sandbox",
+    "model": "default",
+    "toolsets": [],
+    "model_list": "model_list.yaml",
+    "secret_env": {
+      "SRE_SECRET_HOLMES_READER": "holmes-reader-token"
+    },
+    "trust": [
+      "cluster-ca.crt"
+    ],
+    "kubeconfig": {
+      "server": "https://kubernetes.default.svc.cluster.local:443",
+      "token_env": "SRE_SECRET_HOLMES_READER"
+    },
+    "config": {
+      "toolsets": {
+        "prometheus/metrics": {
+          "enabled": true,
+          "config": {
+            "prometheus_url": "http://prometheus.shop.svc.cluster.local:9090"
+          }
+        },
+        "kubernetes/core": {
+          "enabled": true
+        },
+        "kubernetes/logs": {
+          "enabled": true
+        },
+        "kubernetes/live-metrics": {
+          "enabled": true
+        },
+        "kubernetes/kube-prometheus-stack": {
+          "enabled": true
+        }
+      }
+    },
+    "sandbox": {
+      "cpu": "500m",
+      "memory": "1Gi"
+    }
+  },
+  "budgets": {
+    "daily_cap": 50,
+    "chat_daily_cap": 200
+  },
+  "chat": {
+    "bots": {
+      "sre": "sre"
+    },
+    "slash_trigger": "sre"
+  },
+  "people": {
+    "owners": [
+      "owner"
+    ],
+    "operators": [],
+    "viewers": [],
+    "approvers": [
+      "owner"
+    ]
+  },
+  "eval": {
+    "min_pass_rate": 0.8,
+    "runs": 3,
+    "cases": "evals/cases"
+  },
+  "sandbox": {
+    "egress": [
+      {
+        "host": "kubernetes.default.svc.cluster.local",
+        "port": 443,
+        "tls": "passthrough",
+        "binaries": [
+          "/usr/local/bin/kubectl"
+        ],
+        "allowed_ips": [
+          "10.43.0.0/16"
+        ]
+      },
+      {
+        "host": "prometheus.shop.svc.cluster.local",
+        "port": 9090,
+        "allowed_ips": [
+          "10.43.0.0/16"
+        ]
+      },
+      {
+        "host": "alertmanager.shop.svc.cluster.local",
+        "port": 9093,
+        "binaries": [
+          "/usr/bin/curl"
+        ],
+        "allowed_ips": [
+          "10.43.0.0/16"
+        ]
+      }
+    ]
+  },
+  "settings": {
+    "loop_seconds": 60,
+    "holmes_timeout_seconds": 600
+  },
+  "paths": {
+    "skills": "skills",
+    "rules": "rules"
+  }
+}

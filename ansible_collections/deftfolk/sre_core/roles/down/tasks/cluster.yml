@@ -1,9 +1,10 @@
-# deftfolk.sre_core.down on install.target openshift: scale the bridge, the observer and upstream's remediation server
+# deftfolk.sre_core.down on install.target openshift or kubernetes: scale the bridge, the observer and upstream's remediation server
 # to zero and stop the HolmesGPT sandbox. Keeps the namespace, the data volume, the secrets and the RBAC, so install
 # brings it back unchanged. Nothing here deletes an object.
-- name: OpenShift names
+- name: Cluster names and CLI
   ansible.builtin.set_fact:
-    sre_n: "{{ sre_pack_file | deftfolk.sre_core.sre_openshift_names }}"
+    sre_kube: "{{ ['oc'] if sre_p.install.target == 'openshift' else (['kubectl'] + (['--context', sre_p.install.context] if sre_p.install.context is defined else [])) }}"
+    sre_n: "{{ sre_pack_file | deftfolk.sre_core.sre_cluster_names }}"
     sre_rem: "{{ sre_pack_file | deftfolk.sre_core.sre_remediation }}"
   environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
 
@@ -11,8 +12,9 @@
   ansible.builtin.shell:
     cmd: |
       set -eu
-      n=$(oc get deployment -n "{{ item.ns }}" "{{ item.name }}" -o jsonpath='{.spec.replicas}' 2>/dev/null || echo 0)
-      if [ "${n:-0}" != 0 ]; then oc scale deployment -n "{{ item.ns }}" "{{ item.name }}" --replicas=0 >/dev/null; echo SCALED; fi
+      K="{{ sre_kube | map('quote') | join(' ') }}"
+      n=$($K get deployment -n "{{ item.ns }}" "{{ item.name }}" -o jsonpath='{.spec.replicas}' 2>/dev/null || echo 0)
+      if [ "${n:-0}" != 0 ]; then $K scale deployment -n "{{ item.ns }}" "{{ item.name }}" --replicas=0 >/dev/null; echo SCALED; fi
   loop: >-
     {{ [{'ns': sre_n.namespace, 'name': sre_n.bridge}, {'ns': sre_n.namespace, 'name': sre_n.observer}]
        + ([{'ns': sre_rem.namespace, 'name': sre_rem.release ~ '-k8s-remediation-mcp-server'}] if sre_rem else []) }}
