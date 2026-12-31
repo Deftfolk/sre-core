@@ -1,5 +1,6 @@
-# deftfolk.sre_core.install for install.target openshift. Runs where `oc` is logged in to the cluster (and `helm` is
-# installed, to render upstream's chart). Idempotent: `oc apply` of the same documents reports `unchanged`.
+# deftfolk.sre_core.install for install.target openshift or kubernetes (the k3s cluster in Podman Desktop). Runs where
+# `oc` (openshift) or `kubectl` (kubernetes, with install.context when set) reaches the cluster, and `helm` is installed
+# to render upstream's chart. Idempotent: applying the same documents reports `unchanged`.
 #
 #   upstream   upstream HolmesGPT's chart (images.json holmes_chart, sha256-checked) rendered with `helm template`:
 #              its Holmes ClusterRole for HolmesGPT's read-only account (sre_core.upstream.reader) and, with
@@ -10,10 +11,18 @@
 #              holmes-reader-token, cluster-ca.crt and service-ca.crt (the names a pack's holmes.secret_env and
 #              holmes.trust refer to)
 #   holmes     HolmesGPT in the cluster's OpenShell gateway (tasks/openshell_sandbox.yml), through the pinned CLI
-#              logged in with the gateway's OIDC client credentials
+#              logged in with the gateway's OIDC client credentials, or (kubernetes) its mTLS client certificate
+#
+# Only OpenShift has the service CA operator, the ingress CA and cluster-monitoring-view: on kubernetes the install
+# leaves them out (sre_core.render.cluster_manifests) and writes no service-ca.crt.
+- name: The cluster CLI (oc on openshift; kubectl with install.context on kubernetes)
+  ansible.builtin.set_fact:
+    sre_kube: "{{ ['oc'] if sre_p.install.target == 'openshift' else (['kubectl'] + (['--context', sre_p.install.context] if sre_p.install.context is defined else [])) }}"
+    sre_ocp: "{{ sre_p.install.target == 'openshift' }}"
+
 - name: The cluster tools are there and logged in
   ansible.builtin.command:
-    argv: [oc, whoami]
+    argv: "{{ sre_kube + (['whoami'] if sre_ocp else ['auth', 'whoami']) }}"
   register: sre_oc_whoami
   changed_when: false
   check_mode: false
@@ -24,9 +33,9 @@
   changed_when: false
   check_mode: false
 
-- name: OpenShift names and facts
+- name: Cluster names and facts
   ansible.builtin.set_fact:
-    sre_n: "{{ sre_pack_file | deftfolk.sre_core.sre_openshift_names }}"
+    sre_n: "{{ sre_pack_file | deftfolk.sre_core.sre_cluster_names }}"
     sre_rem: "{{ sre_pack_file | deftfolk.sre_core.sre_remediation }}"
     sre_osh: "{{ lookup('ansible.builtin.file', sre_core_dir ~ '/openshell.json') | from_json }}"
     sre_gw: "{{ sre_p.integrations.openshell }}"
@@ -38,11 +47,12 @@
       set -eu
       f="{{ sre_secrets_dir }}/{{ sre_gw.ca_file }}"
       [ -s "$f" ] && exit 0
-      gw="$(oc get secret -n "{{ sre_gw.service.namespace }}" "{{ sre_gw.ca_secret | default('openshell-server-tls') }}" -o jsonpath='{.data.ca\.crt}' | base64 -d)"
-      ingress="$(oc get configmap -n openshift-config-managed default-ingress-cert -o jsonpath='{.data.ca-bundle\.crt}')"
+      gw="$({{ sre_kube | map('quote') | join(' ') }} get secret -n "{{ sre_gw.service.namespace }}" "{{ sre_gw.ca_secret | default('openshell-server-tls') }}" -o jsonpath='{.data.ca\.crt}' | base64 -d)"
+      {% if sre_ocp %}ingress="$(oc get configmap -n openshift-config-managed default-ingress-cert -o jsonpath='{.data.ca-bundle\.crt}')"
+      {% else %}ingress=""{% endif %}
       [ -n "$gw" ] || { echo "the gateway's TLS Secret has no ca.crt" >&2; exit 1; }
       umask 077
-      printf '%s\n%s\n' "$gw" "$ingress" > "$f"            # the gateway's CA, and the ingress CA for its OIDC login
+      printf '%s\n%s\n' "$gw" "$ingress" > "$f"            # the gateway's CA, and (openshift) the ingress CA for its OIDC login
       echo BUILT
   register: sre_gw_ca
   changed_when: "'BUILT' in sre_gw_ca.stdout"
@@ -52,8 +62,11 @@
   ansible.builtin.shell:
     cmd: |
       set -eu
-      oc get namespace "{{ sre_n.namespace }}" >/dev/null 2>&1 && exit 0
-      {% if sre_p.install.create_namespace | default(false) %}oc create namespace "{{ sre_n.namespace }}" >/dev/null; echo CREATED
+      K="{{ sre_kube | map('quote') | join(' ') }}"
+      $K get namespace "{{ sre_n.namespace }}" >/dev/null 2>&1 && exit 0
+      {% if sre_p.install.create_namespace | default(false) %}$K create namespace "{{ sre_n.namespace }}" >/dev/null
+      {% if not sre_ocp %}$K label namespace "{{ sre_n.namespace }}" pod-security.kubernetes.io/enforce=restricted >/dev/null
+      {% endif %}echo CREATED
       {% else %}echo "namespace {{ sre_n.namespace }} does not exist (set install.create_namespace)" >&2; exit 1{% endif %}
   register: sre_ns
   changed_when: "'CREATED' in sre_ns.stdout"
@@ -71,7 +84,7 @@
 - name: Upstream's Holmes ClusterRole (rendered by upstream's chart)
   ansible.builtin.command:
     argv: [helm, template, "{{ sre_n.holmes_reader }}", "{{ sre_chart.dest }}", --namespace, "{{ sre_n.namespace }}",
-           --set, openshift=true, --show-only, templates/holmesgpt-service-account.yaml]
+           --set, "openshift={{ sre_ocp | lower }}", --show-only, templates/holmesgpt-service-account.yaml]
   register: sre_up_reader
   changed_when: false
   check_mode: false
@@ -91,14 +104,14 @@
 
 - name: The gateway Service's address (the bridge reaches HolmesGPT through it)
   ansible.builtin.command:
-    argv: [oc, get, service, -n, "{{ sre_gw.service.namespace }}", "{{ sre_gw.service.name }}", -o, "jsonpath={.spec.clusterIP}"]
+    argv: "{{ sre_kube + ['get', 'service', '-n', sre_gw.service.namespace, sre_gw.service.name, '-o', 'jsonpath={.spec.clusterIP}'] }}"
   register: sre_gw_ip
   changed_when: false
   check_mode: false
 
 - name: The bridge, the observer and HolmesGPT's read-only account (rendered by the core)
   ansible.builtin.set_fact:
-    sre_manifests: "{{ sre_pack_file | deftfolk.sre_core.sre_openshift_manifests(sre_image, sre_gw_ip.stdout, sre_image_core_dir) }}"
+    sre_manifests: "{{ sre_pack_file | deftfolk.sre_core.sre_cluster_manifests(sre_image, sre_gw_ip.stdout, sre_image_core_dir) }}"
     sre_reader_yaml: "{{ sre_up_reader.stdout | deftfolk.sre_core.sre_upstream_reader(sre_pack_file) }}"
     sre_rem_yaml: "{{ (sre_up_rem.stdout | deftfolk.sre_core.sre_upstream_remediation(sre_pack_file)) if sre_rem else '' }}"
   environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
@@ -134,7 +147,7 @@
 
 - name: Apply the secrets
   ansible.builtin.command:
-    argv: [oc, apply, -f, "-"]
+    argv: "{{ sre_kube + ['apply', '-f', '-'] }}"
     stdin: "{{ {'apiVersion': 'v1', 'kind': 'List', 'items': sre_k8s_secrets} | to_json }}"
   register: sre_apply_secrets
   changed_when: "' configured' in sre_apply_secrets.stdout or ' created' in sre_apply_secrets.stdout"
@@ -144,7 +157,7 @@
 # ── manifests ──
 - name: Apply the bridge, observer and RBAC (in file order), then upstream's Holmes ClusterRole and remediation server
   ansible.builtin.command:
-    argv: [oc, apply, -f, "-"]
+    argv: "{{ sre_kube + ['apply', '-f', '-'] }}"
     stdin: "{{ item.value }}"
   loop: >-
     {{ (sre_manifests | dict2items | sort(attribute='key'))
@@ -157,14 +170,14 @@
 
 - name: A changed ConfigMap or Secret restarts the workloads that read it
   ansible.builtin.command:
-    argv: [oc, rollout, restart, -n, "{{ sre_n.namespace }}", "deployment/{{ sre_n.bridge }}", "deployment/{{ sre_n.observer }}"]
+    argv: "{{ sre_kube + ['rollout', 'restart', '-n', sre_n.namespace, 'deployment/' ~ sre_n.bridge, 'deployment/' ~ sre_n.observer] }}"
   when: >-
     not ansible_check_mode and (sre_apply_secrets.changed
     or (sre_apply.results | selectattr('item.key', 'equalto', '20-config.yaml') | map(attribute='changed') | first))
 
 - name: The workloads are rolled out
   ansible.builtin.command:
-    argv: [oc, rollout, status, -n, "{{ item.ns }}", "deployment/{{ item.name }}", --timeout=300s]
+    argv: "{{ sre_kube + ['rollout', 'status', '-n', item.ns, 'deployment/' ~ item.name, '--timeout=300s'] }}"
   loop: >-
     {{ [{'ns': sre_n.namespace, 'name': sre_n.observer}, {'ns': sre_n.namespace, 'name': sre_n.bridge}]
        + ([{'ns': sre_rem.namespace, 'name': sre_rem.release ~ '-k8s-remediation-mcp-server'}] if sre_rem else []) }}
@@ -173,34 +186,35 @@
   when: not ansible_check_mode
 
 # ── HolmesGPT's read-only identity: token and CAs into the secrets directory ──
-- name: HolmesGPT's read-only token and the cluster CAs (written only when they changed)
+- name: HolmesGPT's read-only token and the cluster CAs, service CA on openshift (written only when they changed)
   ansible.builtin.shell:
     cmd: |
       set -eu
       umask 077
-      d="{{ sre_secrets_dir }}"; changed=
+      d="{{ sre_secrets_dir }}"; changed=; K="{{ sre_kube | map('quote') | join(' ') }}"
       for i in $(seq 1 30); do
-        tok="$(oc get secret -n "{{ sre_n.namespace }}" "{{ sre_n.holmes_reader_token }}" -o jsonpath='{.data.token}' 2>/dev/null || true)"
+        tok="$($K get secret -n "{{ sre_n.namespace }}" "{{ sre_n.holmes_reader_token }}" -o jsonpath='{.data.token}' 2>/dev/null || true)"
         [ -n "$tok" ] && break; sleep 2
       done
       [ -n "$tok" ] || { echo "the token Secret {{ sre_n.holmes_reader_token }} was not filled" >&2; exit 1; }
       put() { new="$(mktemp)"; printf '%s' "$2" > "$new"; if ! cmp -s "$new" "$d/$1"; then mv "$new" "$d/$1"; changed=1; else rm -f "$new"; fi; }
       put holmes-reader-token "$(printf '%s' "$tok" | base64 -d)"
-      put cluster-ca.crt "$(oc get secret -n "{{ sre_n.namespace }}" "{{ sre_n.holmes_reader_token }}" -o jsonpath='{.data.ca\.crt}' | base64 -d)"
-      put service-ca.crt "$(oc get configmap -n "{{ sre_n.namespace }}" openshift-service-ca.crt -o jsonpath='{.data.service-ca\.crt}')"
+      put cluster-ca.crt "$($K get secret -n "{{ sre_n.namespace }}" "{{ sre_n.holmes_reader_token }}" -o jsonpath='{.data.ca\.crt}' | base64 -d)"
+      {% if sre_ocp %}put service-ca.crt "$(oc get configmap -n "{{ sre_n.namespace }}" openshift-service-ca.crt -o jsonpath='{.data.service-ca\.crt}')"{% endif %}
       [ -z "$changed" ] || echo CHANGED
   register: sre_reader_files
   changed_when: "'CHANGED' in sre_reader_files.stdout"
   no_log: true
   when: not ansible_check_mode
 
-# ── the pinned OpenShell CLI, logged in to the cluster's gateway with its OIDC client credentials ──
+# ── the pinned OpenShell CLI, logged in to the cluster's gateway (OIDC client credentials, or mTLS on kubernetes) ──
 - name: OpenShell CLI directories
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
     mode: "{{ '0755' if item == sre_state ~ '/openshell' else '0700' }}"   # the same mode openshell_sandbox.yml sets
-  loop: ["{{ sre_state }}/openshell", "{{ sre_state }}/openshell/bin", "{{ sre_state }}/openshell/dl", "{{ sre_state }}/openshell/config"]
+  loop: ["{{ sre_state }}/openshell", "{{ sre_state }}/openshell/bin", "{{ sre_state }}/openshell/dl", "{{ sre_state }}/openshell/config",
+         "{{ sre_state }}/openshell/state", "{{ sre_state }}/openshell/tls"]
 
 - name: This host's CLI build
   ansible.builtin.command:
@@ -242,6 +256,57 @@
     src: openshell/os-oidc.sh.j2
     dest: "{{ sre_state }}/openshell/os"
     mode: "0700"
+  when: sre_gw.oidc is defined
+
+- name: The gateway's mTLS client certificate on kubernetes (the Secret OpenShell's chart writes; in memory only)
+  ansible.builtin.command:
+    argv: "{{ sre_kube + ['get', 'secret', '-n', sre_gw.service.namespace, (sre_gw.mtls.secret | default('openshell-client-tls')), '-o', 'json'] }}"
+  register: sre_gw_client_tls
+  changed_when: false
+  check_mode: false
+  no_log: true
+  when: sre_gw.mtls is defined
+
+- name: The CLI's mTLS directory for the cluster's gateway (it must exist before the gateway is added)
+  ansible.builtin.file:
+    path: "{{ sre_state }}/openshell/config/openshell/gateways/{{ sre_gw.gateway }}/mtls"
+    state: directory
+    mode: "0700"
+  when: sre_gw.mtls is defined
+
+- name: Install the gateway's mTLS client certificate (0600) where the CLI reads it
+  ansible.builtin.copy:
+    dest: "{{ item.0 }}/{{ item.1 }}"
+    content: "{{ (sre_gw_client_tls.stdout | from_json).data[item.1] | b64decode }}"
+    mode: "0600"
+  loop: "{{ [sre_state ~ '/openshell/tls', sre_state ~ '/openshell/config/openshell/gateways/' ~ sre_gw.gateway ~ '/mtls'] | product(['ca.crt', 'tls.crt', 'tls.key']) | list }}"
+  loop_control: {label: "{{ item.1 }}"}
+  no_log: true
+  when: sre_gw.mtls is defined and not ansible_check_mode
+
+- name: The CLI wrapper for the cluster's gateway (mTLS; its own config, telemetry off)
+  ansible.builtin.copy:
+    dest: "{{ sre_state }}/openshell/os"
+    mode: "0700"
+    content: |
+      #!/bin/sh
+      # Managed by sre-core (deftfolk.sre_core.install, install.target kubernetes): the pinned OpenShell CLI against the
+      # cluster's gateway {{ sre_gw.gateway }} with its mTLS client certificate, with its own config.
+      exec env XDG_CONFIG_HOME="{{ sre_state }}/openshell/config" XDG_STATE_HOME="{{ sre_state }}/openshell/state" \
+        OPENSHELL_TELEMETRY_ENABLED=false OPENSHELL_GATEWAY="{{ sre_gw.gateway }}" RUST_LOG="${RUST_LOG:-error}" \
+        OPENSHELL_LOCAL_TLS_DIR="{{ sre_state }}/openshell/tls" "{{ sre_state }}/openshell/bin/openshell" "$@"
+  when: sre_gw.mtls is defined
+
+- name: Is the cluster's gateway registered with the CLI (mTLS)?
+  ansible.builtin.stat:
+    path: "{{ sre_state }}/openshell/config/openshell/gateways/{{ sre_gw.gateway }}/metadata.json"
+  register: sre_gw_registered
+  when: sre_gw.mtls is defined
+
+- name: Register the cluster's gateway (mTLS)
+  ansible.builtin.command:
+    argv: ["{{ sre_state }}/openshell/os", gateway, add, "{{ sre_gw.endpoint }}", --local, --name, "{{ sre_gw.gateway }}"]
+  when: sre_gw.mtls is defined and not ansible_check_mode and not sre_gw_registered.stat.exists
 
 - name: The gateway answers the CLI
   ansible.builtin.command:

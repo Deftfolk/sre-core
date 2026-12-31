@@ -3,7 +3,7 @@
 #
 #   common.yml     inputs, the pack (validated by the core), generated secrets, the eval gate, the rendered config
 #   podman.yml     a Podman host: the observer's launchd job, the bundled or product's OpenShell gateway, the agent pod
-#   openshift.yml  install.target openshift: the bridge and observer in a namespace, Holmes's read-only account,
+#   cluster.yml    install.target openshift or kubernetes: the bridge and observer in a namespace, Holmes's read-only account,
 #                  upstream's remediation server (integrations.remediation), HolmesGPT on the cluster's gateway
 - name: Shared steps
   ansible.builtin.include_tasks: common.yml
@@ -12,6 +12,6 @@
   ansible.builtin.include_tasks: podman.yml
   when: (sre_p.install.target | default('podman')) == 'podman'
 
-- name: An OpenShift namespace
-  ansible.builtin.include_tasks: openshift.yml
-  when: (sre_p.install.target | default('podman')) == 'openshift'
+- name: A cluster namespace (openshift, or kubernetes in Podman Desktop)
+  ansible.builtin.include_tasks: cluster.yml
+  when: (sre_p.install.target | default('podman')) in ['openshift', 'kubernetes']

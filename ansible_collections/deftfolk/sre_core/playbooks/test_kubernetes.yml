@@ -1,0 +1,16 @@
+# deftfolk.sre_core.test for install.target kubernetes, the k3s cluster in Podman Desktop (the role chooses the
+# target from the pack; this playbook also refuses a pack that is not a kubernetes one).
+# Inputs: sre_pack_file, sre_secrets_dir, sre_core_dir[, sre_image].
+- name: SRE agent on Kubernetes (test)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  pre_tasks:
+    - name: The pack targets kubernetes
+      ansible.builtin.assert:
+        that: "(sre_pack_file | deftfolk.sre_core.sre_pack).install.target | default('podman') == 'kubernetes'"
+        fail_msg: "{{ sre_pack_file }}: install.target is not kubernetes (use test.yml)"
+        quiet: true
+      environment: {SRE_CORE_DIR: "{{ sre_core_dir }}"}
+  roles:
+    - deftfolk.sre_core.test

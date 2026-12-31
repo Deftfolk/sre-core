@@ -341,13 +341,16 @@ for a stopped sandbox, a sandbox that is up but failing, and the gateway versus 
 
 ```mermaid
 flowchart TB
-    shared["Same on both: bridge, observer, Holmes in OpenShell, Mattermost"]
+    shared["Same on all: bridge, observer, Holmes in OpenShell, Mattermost"]
     podman["install.target podman"]
     openshift["install.target openshift"]
+    k8s["install.target kubernetes (k3s in Podman Desktop)"]
     podmanOut["Holmes investigates. A person runs the fix"]
     ocpOut["Remediation MCP if enabled. Two Alertmanagers. Gateway already on the cluster"]
+    k8sOut["The OpenShift shape without OpenShift's APIs. Gateway in the cluster, mTLS"]
     shared --> podman --> podmanOut
     shared --> openshift --> ocpOut
+    shared --> k8s --> k8sOut
 ```
 
 ### A Podman host
@@ -553,6 +556,39 @@ What that cluster needed:
 - **A separate `integrations.openshell.workspace`** for a test install next to a live one: the providers (`sre-llm`,
   `sre-ops`, ...) are per workspace.
 
+### Kubernetes in Podman Desktop (`install.target: kubernetes`)
+
+Off OpenShift, sre-core runs on the Mac in Podman Desktop. The Kubernetes-native way there is a k3s cluster in
+Podman Desktop. The product owns the cluster: its node spec, ports and volumes. OpenShell's gateway is a chart inside
+it. sre-core installs into a namespace of that cluster and never creates the node. This is the OpenShift install
+without OpenShift's own APIs:
+
+- **The same workloads, RBAC, kill switch and remediation ceiling** as on OpenShift, rendered by the same code
+  (`sre_core.render.cluster_manifests`). With `install.create_namespace`, the namespace is created with
+  `pod-security.kubernetes.io/enforce=restricted`. The pods already satisfy that profile.
+- **No service CA operator, no ingress CA and no `cluster-monitoring-view`.** The bridge trusts the system CAs and the
+  gateway's CA. Prometheus and Alertmanager are whatever the pack's URLs name, usually plain `http://<svc>.<ns>.svc`
+  Services in the cluster. The secrets directory gets `holmes-reader-token` and `cluster-ca.crt`, but no
+  `service-ca.crt`. Upstream's chart is rendered with `openshift=false`.
+- **`kubectl`**, with `install.context` as `--context` when it is set (Podman Desktop often has several clusters).
+- **The gateway login** is `integrations.openshell.mtls`: the client certificate OpenShell's chart writes into the
+  gateway namespace (`openshell-client-tls`, or `mtls.secret`). `oidc` also works, exactly as on OpenShift. Set one
+  of the two. `endpoint` is the gateway as the Mac reaches it, usually a published loopback port.
+- **`integrations.openshell.monitor`** needs the prometheus-operator CRDs (ServiceMonitor, PrometheusRule). Leave it
+  off with a plain Prometheus.
+
+```bash
+ansible-playbook ansible_collections/deftfolk/sre_core/playbooks/install_kubernetes.yml -e '{
+  "sre_pack_file": "/path/to/sre-pack/pack.json", "sre_secrets_dir": "/path/to/secrets",
+  "sre_core_dir": "/path/to/sre-core", "sre_image": "ghcr.io/deftfolk/sre-core@sha256:<digest>"}'
+ansible-playbook ansible_collections/deftfolk/sre_core/playbooks/test_kubernetes.yml -e '{...the same...}'
+```
+
+If the stack's namespace has default-deny NetworkPolicies, it must admit the bridge (to Alertmanager and Mattermost),
+the observer (to Prometheus and Alertmanager) and HolmesGPT's sandbox (to the hosts in `sandbox.egress`).
+`tests/fixtures/kubernetes-v3` is a complete pack. **Not yet exercised live**: 3.6 is covered by the unit tests and
+the Ansible syntax check only, until a product installs it on its k3s cluster.
+
 ## The eval gate
 
 Every change to what the model reads (prompts, skills, toolsets, the rendered config, eval cases or the model)
@@ -624,12 +660,12 @@ What the eval exercises:
 
 ## Status
 
-**Last release: 3.5.6.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
+**Last release: 3.6.0.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
 pauses from Mattermost. 3.1 adds the OpenShift install (`docs/MIGRATION-3.1.md`), tested end to end in a test
 namespace; 3.2 adds use cases, both OpenShift Alertmanagers and OpenShell monitoring, and runs as a cluster's agent.
 3.3 runs every Podman part in a container; 3.4 adds a real eval (a pinned, backfilled Prometheus and the pack's
 egress redirected to fixtures) and incident-history tools served by the bridge. 3.5 moves the bridge's chat and paging settings into the pack, mounts the GitHub App's files and makes the
-bridge's liveness its main loop's heartbeat. What was and was not exercised live
+bridge's liveness its main loop's heartbeat. 3.6 adds `install.target: kubernetes`, the k3s cluster in Podman Desktop. What was and was not exercised live
 is listed under the installs above. [Deftfolk](https://github.com/Deftfolk) runs 3.3.1 on Podman; products adopt a
 release as described in [`docs/ADOPTING.md`](docs/ADOPTING.md).
 

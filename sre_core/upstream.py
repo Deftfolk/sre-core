@@ -1,4 +1,4 @@
-"""Upstream HolmesGPT's own Kubernetes manifests, adapted for an OpenShift install (install.target openshift).
+"""Upstream HolmesGPT's own Kubernetes manifests, adapted for a cluster install (install.target openshift or kubernetes).
 
 The install renders them from upstream's Helm chart, pinned by version and sha256 (images.json holmes_chart), with
 `helm template`, then passes the documents through these functions. Nothing here writes rules of its own for what
@@ -44,9 +44,9 @@ def _no_secrets(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def reader(docs: list[dict[str, Any]], *, name: str, namespace: str, service_account: str,
-           alertmanager_role: str = "") -> list[dict[str, Any]]:
-    """Upstream's Holmes ClusterRole, renamed `name` and bound to `service_account` in `namespace`, plus
-    `cluster-monitoring-view` (Thanos) and, when named, the install's Alertmanager read role."""
+           alertmanager_role: str = "", monitoring_view: bool = True) -> list[dict[str, Any]]:
+    """Upstream's Holmes ClusterRole, renamed `name` and bound to `service_account` in `namespace`, plus (OpenShift,
+    `monitoring_view`) `cluster-monitoring-view` (Thanos) and, when named, the install's Alertmanager read role."""
     roles = [d for d in docs if d.get("kind") == "ClusterRole"]
     if not roles:
         raise ValueError("upstream's chart rendered no Holmes ClusterRole")
@@ -54,8 +54,9 @@ def reader(docs: list[dict[str, Any]], *, name: str, namespace: str, service_acc
     role["metadata"] = {"name": name, "labels": {"app.kubernetes.io/part-of": "sre-core"}}
     role["rules"] = _no_secrets(role.get("rules") or [])
     subject = [{"kind": "ServiceAccount", "name": service_account, "namespace": namespace}]
-    out = [role, _binding("ClusterRoleBinding", name, "ClusterRole", name, subject),
-           _binding("ClusterRoleBinding", f"{name}-monitoring", "ClusterRole", "cluster-monitoring-view", subject)]
+    out = [role, _binding("ClusterRoleBinding", name, "ClusterRole", name, subject)]
+    if monitoring_view:
+        out.append(_binding("ClusterRoleBinding", f"{name}-monitoring", "ClusterRole", "cluster-monitoring-view", subject))
     if alertmanager_role:
         out.append(_binding("ClusterRoleBinding", f"{name}-alertmanager", "ClusterRole", alertmanager_role, subject))
     return out

@@ -69,7 +69,7 @@ def test_an_invalid_openshift_pack_is_refused_and_says_why(change, problem):
 def test_remediation_is_refused_on_a_podman_product():
     d = json.loads((ROOT / "tests" / "fixtures" / "deftfolk-v2" / "pack.json").read_text())
     d["integrations"]["remediation"] = {"enabled": True}
-    assert any("only on openshift" in x for x in pack.validate(d))
+    assert any("only on a cluster" in x for x in pack.validate(d))
 
 
 def test_private_ca_hosts_are_raw_tunnels_for_their_binaries_and_the_metrics_policy_is_omitted(tmp_path):
@@ -123,7 +123,7 @@ def test_otel_export_gets_a_tcp_egress_entry(tmp_path):
 
 def _manifests(tmp_path, d=None):
     p, pd = _write(tmp_path, d or _d())
-    out = render.openshift_manifests(p, pd, IMAGE, "172.30.95.71")
+    out = render.cluster_manifests(p, pd, IMAGE, "172.30.95.71")
     return {k: list(yaml.safe_load_all(v)) for k, v in out.items()}, p, pd
 
 
@@ -142,7 +142,7 @@ def test_the_cluster_manifests_are_restricted_v2_and_hold_no_secret_value(tmp_pa
     secrets = [d for d in allv if d["kind"] == "Secret"]
     assert [s["type"] for s in secrets] == ["kubernetes.io/service-account-token"]
     assert all("data" not in s and "stringData" not in s for s in secrets)
-    assert render.openshift_manifests(p, pd, IMAGE, "172.30.95.71") == render.openshift_manifests(p, pd, IMAGE, "172.30.95.71")
+    assert render.cluster_manifests(p, pd, IMAGE, "172.30.95.71") == render.cluster_manifests(p, pd, IMAGE, "172.30.95.71")
 
 
 def test_the_bridge_reaches_holmes_through_the_gateway_service_and_reads_the_kill_switch(tmp_path):
@@ -164,10 +164,10 @@ def test_the_bridge_reaches_holmes_through_the_gateway_service_and_reads_the_kil
 def test_manifests_refuse_a_floating_image_or_a_podman_pack(tmp_path):
     p, pd = _write(tmp_path, _d())
     with pytest.raises(render.RenderError):
-        render.openshift_manifests(p, pd, "ghcr.io/example/sre-core:latest", "172.30.95.71")
+        render.cluster_manifests(p, pd, "ghcr.io/example/sre-core:latest", "172.30.95.71")
     v2 = ROOT / "tests" / "fixtures" / "deftfolk-v2"
     with pytest.raises(render.RenderError):
-        render.openshift_manifests(pack.load(v2 / "pack.json"), v2, IMAGE, "172.30.95.71")
+        render.cluster_manifests(pack.load(v2 / "pack.json"), v2, IMAGE, "172.30.95.71")
 
 
 def test_resources_and_storage_come_from_the_pack(tmp_path):
@@ -345,7 +345,7 @@ def test_the_bridge_bundle_keeps_a_newline_between_files_and_conversations_follo
     from sre_core import pack, render
     f = Path(__file__).parent / "fixtures" / "openshift-v3" / "pack.json"
     d = json.loads(f.read_text())
-    m = render.openshift_manifests(pack.load(f), f.parent, "registry.example/sre-core@sha256:" + "0" * 64, "10.0.0.1")
+    m = render.cluster_manifests(pack.load(f), f.parent, "registry.example/sre-core@sha256:" + "0" * 64, "10.0.0.1")
     text = json.dumps(m)
     assert "do cat" in text and "done > /etc/sre-ca/ca-bundle.pem" in text
     import yaml
@@ -360,10 +360,13 @@ def test_the_gateway_ca_file_is_built_from_the_cluster_only_when_missing(tmp_pat
     import os, subprocess, yaml, jinja2
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
-    tasks = yaml.safe_load((root / "ansible_collections/deftfolk/sre_core/roles/install/tasks/openshift.yml").read_text())
+    tasks = yaml.safe_load((root / "ansible_collections/deftfolk/sre_core/roles/install/tasks/cluster.yml").read_text())
     task = next(t for t in tasks if t.get("name", "").startswith("The gateway's CA file"))
-    cmd = jinja2.Template(task["ansible.builtin.shell"]["cmd"]).render(
-        sre_secrets_dir=str(tmp_path), sre_gw={"ca_file": "gw-ca.crt", "service": {"namespace": "openshell"}})
+    env_ = jinja2.Environment()
+    env_.filters["quote"] = str                                  # Ansible's shell-quote filter; these words need none
+    cmd = env_.from_string(task["ansible.builtin.shell"]["cmd"]).render(
+        sre_secrets_dir=str(tmp_path), sre_gw={"ca_file": "gw-ca.crt", "service": {"namespace": "openshell"}},
+        sre_kube=["oc"], sre_ocp=True)
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     (bin_ / "oc").write_text('#!/bin/sh\ncase "$*" in *secret*) printf "R1dDQQ==";; *) printf "INGRESS";; esac\n')
@@ -386,12 +389,12 @@ def test_openshell_monitoring_is_opt_in_and_each_rule_queries_only_its_own_names
     f = root / "tests" / "fixtures" / "openshift-v3" / "pack.json"
     d = json.loads(f.read_text())
     img = "r@sha256:" + "0" * 64
-    assert "40-openshell-monitoring.yaml" not in render.openshift_manifests(pack._freeze(d), f.parent, img, "10.0.0.1")
+    assert "40-openshell-monitoring.yaml" not in render.cluster_manifests(pack._freeze(d), f.parent, img, "10.0.0.1")
     d["integrations"]["openshell"]["monitor"] = True
     assert any("needs integrations.openshell.service.labels" in x for x in pack.validate(d))
     d["integrations"]["openshell"]["service"]["labels"] = {"app": "openshell"}
     assert pack.validate(d) == []
-    m = render.openshift_manifests(pack._freeze(d), f.parent, img, "10.0.0.1")
+    m = render.cluster_manifests(pack._freeze(d), f.parent, img, "10.0.0.1")
     docs = [x for x in yaml.safe_load_all(m["40-openshell-monitoring.yaml"]) if x]
     mons = {x["metadata"]["namespace"]: x for x in docs if x["kind"] == "ServiceMonitor"}
     assert mons["openshell"]["spec"]["selector"]["matchLabels"] == {"app": "openshell"}
@@ -418,7 +421,7 @@ def test_alert_windows_come_from_settings_by_severity():
     d["integrations"]["openshell"]["service"]["labels"] = {"app.kubernetes.io/name": "openshell"}
     d.setdefault("settings", {}).update(alert_for_minutes_critical=1, alert_for_minutes_warning=7, alert_for_minutes_sustained=30)
     p = pack._freeze(d)
-    rules = [r for text in render.openshift_manifests(p, f.parent, "r@sha256:" + "0" * 64, "10.0.0.1").values()
+    rules = [r for text in render.cluster_manifests(p, f.parent, "r@sha256:" + "0" * 64, "10.0.0.1").values()
              for doc in yaml.safe_load_all(text) if doc and doc.get("kind") == "PrometheusRule"
              for g in doc["spec"]["groups"] for r in g["rules"]]
     assert rules
@@ -436,7 +439,7 @@ def test_the_bridge_serves_incident_memory_on_its_service_with_the_observer_toke
     assert {"name": "SRE_HISTORY_TOKEN_FILE", "value": "/etc/sre-observer/token"} in c["env"]
     vol = next(v for v in spec["volumes"] if v["name"] == "observer-token")
     assert vol["secret"]["secretName"].endswith("-observer-token")
-    names = render.openshift_names(p)
+    names = render.cluster_names(p)
     assert render.values(p)["BRIDGE_URL"] == f"http://{names['bridge']}.{names['namespace']}.svc.cluster.local:9110"
 
 
@@ -449,7 +452,7 @@ def test_the_cluster_bridge_mounts_the_github_app_only_when_issues_are_on_and_pr
     c = spec["containers"][0]
     assert {"name": "GITHUB_SECRET_DIR", "value": "/run/secrets/github"} in c["env"]
     assert {"name": "github-app", "mountPath": "/run/secrets/github", "readOnly": True} in c["volumeMounts"]
-    assert {"name": "github-app", "secret": {"secretName": render.openshift_names(p)["github"]}} in spec["volumes"]
+    assert {"name": "github-app", "secret": {"secretName": render.cluster_names(p)["github"]}} in spec["volumes"]
     assert c["livenessProbe"]["exec"]["command"] == pack.heartbeat_probe(p)
     d["integrations"]["github"] = {"enabled": False}
     docs, _, _ = _manifests(tmp_path / "off", d)

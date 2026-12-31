@@ -41,7 +41,9 @@ _USER = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _SKILL = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 TOP_V2 = TOP | {"install", "holmes", "budgets", "chat", "people", "eval", "sandbox", "paths", "settings"}
 OPTIONAL_V2 = frozenset({"_doc", "sandbox", "settings"})
-TARGETS = ("podman", "openshift")
+TARGETS = ("podman", "openshift", "kubernetes")
+# The targets that install into a cluster namespace: OpenShift, and the Kubernetes (k3s) cluster in Podman Desktop
+CLUSTER_TARGETS = ("openshift", "kubernetes")
 _K8S_NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 _QUANTITY = re.compile(r"^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$")
 _CPU = re.compile(r"^[0-9]+(\.[0-9]+)?m?$")
@@ -401,7 +403,7 @@ def source_endpoints(data: Any) -> list[dict[str, Any]]:
                     "rules": [("GET", "/**")] + [("POST", x) for x in how.get("post", [])],
                     "graphql": how.get("graphql"), "creds": creds, "binaries": list(DEFAULT_EGRESS_BINARIES)})
     try:
-        rem = remediation(data) if install_target(data) == "openshift" else None
+        rem = remediation(data) if on_cluster(data) else None
     except (KeyError, TypeError):
         rem = None
     if rem:                                         # upstream's remediation server: the core wires it
@@ -550,14 +552,24 @@ def _resources(p: list[str], where: str, v: Any, parts: set[str]) -> None:
                 p.append(f"{where}.{part}.{k}: a Kubernetes quantity")
 
 
-def _openshell_cluster(p: list[str], v: Any) -> None:
-    """The cluster's own OpenShell gateway (install.target openshift): where the CLI reaches it, the OIDC client the
-    install logs in with (client credentials; the secret is a file in the secrets directory), and the gateway's
-    Service the bridge reaches HolmesGPT through."""
-    osh = _keys(p, "integrations.openshell", v, {"mode", "endpoint", "gateway", "service", "oidc", "ca_file"},
-                frozenset({"workspace", "insecure", "supervisor_labels", "cli_version", "ca_secret", "monitor"}))
+def _openshell_cluster(p: list[str], v: Any, target: str = "openshift") -> None:
+    """The cluster's own OpenShell gateway (install.target openshift or kubernetes): where the CLI reaches it, how the
+    install logs in, and the gateway's Service the bridge reaches HolmesGPT through. On openshift the install logs in
+    as an OIDC client (client credentials; the secret is a file in the secrets directory). On kubernetes it logs in
+    either way: oidc, or mtls with the client certificate OpenShell's chart writes into a Secret of the gateway's
+    namespace (openshell-client-tls unless mtls.secret names another)."""
+    required = {"mode", "endpoint", "gateway", "service", "ca_file"} | ({"oidc"} if target == "openshift" else set())
+    osh = _keys(p, "integrations.openshell", v, required,
+                frozenset({"workspace", "insecure", "supervisor_labels", "cli_version", "ca_secret", "monitor"}
+                          | ({"oidc", "mtls"} if target == "kubernetes" else set())))
     if not osh:
         return
+    if target == "kubernetes" and ("oidc" in osh) == ("mtls" in osh):
+        p.append("integrations.openshell: oidc or mtls on kubernetes (how the install logs in to the gateway), not both")
+    if "mtls" in osh:
+        mt = _keys(p, "integrations.openshell.mtls", osh["mtls"], set(), frozenset({"secret"}))
+        if mt and "secret" in mt and not (isinstance(mt["secret"], str) and _K8S_NAME.match(mt["secret"])):
+            p.append("integrations.openshell.mtls.secret: the gateway's client TLS Secret (ca.crt, tls.crt, tls.key)")
     if not (isinstance(osh.get("endpoint"), str) and _URL.match(osh["endpoint"])):
         p.append("integrations.openshell.endpoint: the gateway's https URL as the install host reaches it")
     if "cli_version" in osh and not (isinstance(osh["cli_version"], str) and re.fullmatch(r"\d+\.\d+\.\d+", osh["cli_version"])):
@@ -588,7 +600,7 @@ def _openshell_cluster(p: list[str], v: Any) -> None:
     if svc:
         _port(p, "integrations.openshell.service.port", svc.get("port"))
     oi = _keys(p, "integrations.openshell.oidc", osh.get("oidc"), {"issuer", "client_id", "secret_file"},
-               frozenset({"audience"}))
+               frozenset({"audience"})) if "oidc" in osh else {}
     if oi and not (isinstance(oi.get("issuer"), str) and _URL.match(oi["issuer"])):
         p.append("integrations.openshell.oidc.issuer: an https URL")
     for k in ("client_id", "audience"):
@@ -607,9 +619,9 @@ def _remediation(p: list[str], v: Any, target: str) -> None:
     rm = _keys(p, "integrations.remediation", v, {"enabled"}, frozenset({"namespace", "release", "namespaces"}))
     if rm and not isinstance(rm.get("enabled"), bool):
         p.append("integrations.remediation.enabled: true or false")
-    if rm and rm.get("enabled") and target != "openshift":
-        p.append("integrations.remediation: only on openshift (upstream remediation acts on Kubernetes; a Podman "
-                 "product investigates only)")
+    if rm and rm.get("enabled") and target not in CLUSTER_TARGETS:
+        p.append("integrations.remediation: only on a cluster, openshift or kubernetes (upstream remediation acts on "
+                 "Kubernetes; a Podman product investigates only)")
     for k in ("namespace", "release"):
         if rm and k in rm and not (isinstance(rm[k], str) and _K8S_NAME.match(rm[k])):
             p.append(f"integrations.remediation.{k}: a Kubernetes name")
@@ -623,6 +635,11 @@ def _remediation(p: list[str], v: Any, target: str) -> None:
 def install_target(pack: Any) -> str:
     ins = pack.get("install") if isinstance(pack, Mapping) else None
     return str(ins.get("target", "podman")) if isinstance(ins, Mapping) else "podman"
+
+
+def on_cluster(pack: Any) -> bool:
+    """install.target openshift or kubernetes: the bridge and the observer run as workloads in a cluster namespace."""
+    return install_target(pack) in CLUSTER_TARGETS
 
 
 def openshell_workspace(pack: Any) -> str:
@@ -740,10 +757,15 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
 
     target = (d.get("install") or {}).get("target", "podman") if isinstance(d.get("install"), dict) else "podman"
     if target not in TARGETS:
-        p.append("install.target: podman (a Podman host) or openshift (a cluster namespace)")
-    if target == "openshift":
+        p.append("install.target: podman (a Podman host), openshift (an OpenShift namespace) or kubernetes (a "
+                 "namespace of the Kubernetes cluster in Podman Desktop)")
+    if target in CLUSTER_TARGETS:
         ins = _keys(p, "install", d.get("install"), {"target", "namespace", "secret_prefix"},
-                    frozenset({"create_namespace", "storage_size", "storage_class", "resources"}))
+                    frozenset({"create_namespace", "storage_size", "storage_class", "resources"}
+                              | ({"context"} if target == "kubernetes" else set())))
+        if ins and "context" in ins and not (isinstance(ins["context"], str)
+                                             and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._@:/-]{0,252}", ins["context"])):
+            p.append("install.context: the kubeconfig context of the cluster (kubectl --context)")
         for k in ("namespace", "secret_prefix"):
             if ins and not (isinstance(ins.get(k), str) and _K8S_NAME.match(ins[k])):
                 p.append(f"install.{k}: a Kubernetes name (lowercase letters, digits, dashes)")
@@ -785,8 +807,8 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         _port(p, "integrations.observer.port", obs.get("port"))
         if "url" in obs and not (isinstance(obs["url"], str) and _URL.match(obs["url"])):
             p.append("integrations.observer.url: an http(s) URL as HolmesGPT's sandbox reaches the observer")
-        if target == "openshift" and "url" not in obs:
-            p.append("integrations.observer.url: required on openshift (the observer's Service, as the sandbox reaches it)")
+        if target in CLUSTER_TARGETS and "url" not in obs:
+            p.append(f"integrations.observer.url: required on {target} (the observer's Service, as the sandbox reaches it)")
     br = _keys(p, "integrations.bridge", it.get("bridge"), {"metrics_port", "slash_port"}, frozenset({"url"})) if it else {}
     for k in ("metrics_port", "slash_port"):
         if br:
@@ -804,8 +826,8 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         gh = _keys(p, "integrations.github", it["github"], {"enabled"})
         if gh and not isinstance(gh.get("enabled"), bool):
             p.append("integrations.github.enabled: true or false")
-    if it and "openshell" in it and target == "openshift":
-        _openshell_cluster(p, it["openshell"])
+    if it and "openshell" in it and target in CLUSTER_TARGETS:
+        _openshell_cluster(p, it["openshell"], target)
     elif it and "openshell" in it:
         osh = _keys(p, "integrations.openshell", it["openshell"], {"mode"},
                     frozenset({"gateway_port", "cli", "host_gateway_ip", "ca_file", "node_container", "workspace",
@@ -894,8 +916,8 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
     # its product's own sandbox on the gateway the core provisions. Migration: docs/MIGRATION-1.0.md.
     if hm and hm.get("placement") != "sandbox":
         p.append("holmes.placement: sandbox (OpenShell is mandatory since sre-core 1.0: see docs/MIGRATION-1.0.md)")
-    if hm and target == "openshift" and (it or {}).get("openshell", {}).get("mode") != "external":
-        p.append("integrations.openshell.mode: external on openshift (the cluster's own gateway)")
+    if hm and target in CLUSTER_TARGETS and (it or {}).get("openshell", {}).get("mode") != "external":
+        p.append(f"integrations.openshell.mode: external on {target} (the cluster's own gateway)")
     elif hm and (it or {}).get("openshell", {}).get("mode") not in ("bundled", "external"):
         p.append("integrations.openshell: {mode: bundled, gateway_port} (the core provisions the product's gateway) or "
                  "{mode: external, gateway_port, cli, ca_file} (the product's own gateway) since sre-core 1.0: see "
