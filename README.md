@@ -584,6 +584,24 @@ ansible-playbook ansible_collections/deftfolk/sre_core/playbooks/install_kuberne
 ansible-playbook ansible_collections/deftfolk/sre_core/playbooks/test_kubernetes.yml -e '{...the same...}'
 ```
 
+**Alert rules on a cluster** (`integrations.prometheus.rules`, openshift and kubernetes). On Podman the bundled
+Prometheus loads the core's rules and the pack's `rules/` and scrapes the bridge and the observer. A cluster's
+Prometheus belongs to the product, so the pack says how they reach it. Without this field nothing is loaded, and the
+agent's own alerts (`SreBridgeStalled`, `ObserverDown`, `SandboxNotReady`, …) and the pack's alerts never fire:
+
+- `{"via": "operator", "labels": {"release": "<kube-prometheus-stack release>"}}`: one PrometheusRule per rule file,
+  plus ServiceMonitors for the bridge and the observer. They go in the install namespace and carry the labels the
+  Prometheus selects by. On OpenShift, user-workload monitoring evaluates a PrometheusRule only over its own
+  namespace's series.
+- `{"via": "configmap", "namespace": "<prometheus namespace>", "name": "<configmap>"}`: one ConfigMap with the rule files
+  as they are, plus `scrape-configs`. A plain Prometheus mounts it (say at `/etc/prometheus/sre-core`) and adds
+  `rule_files: [/etc/prometheus/sre-core/*.json, /etc/prometheus/sre-core/*.yml]` and
+  `scrape_config_files: [/etc/prometheus/sre-core/scrape-configs]`, then reloads.
+
+**Observer plugins on a cluster** cannot read the host. The product keeps the state its plugin reads in ConfigMaps of
+the install namespace. `observer.config_maps: [{"name", "path"}]` mounts each one read-only (optional, and refreshed
+by the kubelet). `observer.env` passes non-secret settings the plugin reads, such as the directory to look in.
+
 If the stack's namespace has default-deny NetworkPolicies, it must admit the bridge (to Alertmanager and Mattermost),
 the observer (to Prometheus and Alertmanager) and HolmesGPT's sandbox (to the hosts in `sandbox.egress`).
 `tests/fixtures/kubernetes-v3` is a complete pack. **Not yet exercised live**: 3.6 is covered by the unit tests and
@@ -660,12 +678,12 @@ What the eval exercises:
 
 ## Status
 
-**Last release: 3.6.1.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
+**Last release: 3.6.2.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
 pauses from Mattermost. 3.1 adds the OpenShift install (`docs/MIGRATION-3.1.md`), tested end to end in a test
 namespace; 3.2 adds use cases, both OpenShift Alertmanagers and OpenShell monitoring, and runs as a cluster's agent.
 3.3 runs every Podman part in a container; 3.4 adds a real eval (a pinned, backfilled Prometheus and the pack's
 egress redirected to fixtures) and incident-history tools served by the bridge. 3.5 moves the bridge's chat and paging settings into the pack, mounts the GitHub App's files and makes the
-bridge's liveness its main loop's heartbeat. 3.6 adds `install.target: kubernetes`, the k3s cluster in Podman Desktop. What was and was not exercised live
+bridge's liveness its main loop's heartbeat. 3.6 adds `install.target: kubernetes`, the k3s cluster in Podman Desktop; 3.6.2 delivers the alert rules and scrape targets to a cluster's Prometheus and gives observer plugins their state from ConfigMaps. What was and was not exercised live
 is listed under the installs above. [Deftfolk](https://github.com/Deftfolk) runs 3.3.1 on Podman; products adopt a
 release as described in [`docs/ADOPTING.md`](docs/ADOPTING.md).
 

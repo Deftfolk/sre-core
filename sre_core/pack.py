@@ -231,7 +231,8 @@ def validate(data: Any) -> list[str]:
         p.append(f"paging.mode: one of {', '.join(PAGING_MODES)}")
 
     ob = _keys(p, "observer", d.get("observer"), {"pods"},
-               frozenset({"redact", "deploy_history", "test_report", "textfile_dir", "namespaces", "platform", "plugins"})
+               frozenset({"redact", "deploy_history", "test_report", "textfile_dir", "namespaces", "platform", "plugins",
+                          "config_maps", "env"})
                if v2 else frozenset())
     if ob:
         _names(p, "observer.pods", ob.get("pods"))
@@ -632,6 +633,69 @@ def _remediation(p: list[str], v: Any, target: str) -> None:
                      "ClusterRole to one Role per namespace)")
 
 
+_LABELS = re.compile(r"^[A-Za-z0-9./_-]{1,253}$")
+_LABEL_VALUE = re.compile(r"^[A-Za-z0-9._-]{0,63}$")
+
+
+def _prometheus_rules(p: list[str], v: Any, target: str) -> None:
+    """integrations.prometheus.rules (cluster targets): how the core's and the pack's alert rules reach the product's
+    Prometheus, with the bridge and the observer as scrape targets (the agent's own rules read their metrics).
+    operator: PrometheusRules and ServiceMonitors in the install namespace (prometheus-operator, or OpenShift's
+    monitoring), with `labels` for the Prometheus's rule and monitor selectors. configmap: one ConfigMap in the
+    Prometheus's namespace holding the rule files and a scrape config file, which that Prometheus mounts."""
+    where = "integrations.prometheus.rules"
+    if target not in CLUSTER_TARGETS:
+        p.append(f"{where}: only on openshift or kubernetes (the bundled Prometheus loads the rules itself)")
+        return
+    via = v.get("via") if isinstance(v, dict) else None
+    if via == "operator":
+        r = _keys(p, where, v, {"via"}, frozenset({"labels"}))
+        if r and "labels" in r and not (isinstance(r["labels"], dict) and all(
+                isinstance(k, str) and _LABELS.match(k) and isinstance(x, str) and _LABEL_VALUE.match(x)
+                for k, x in r["labels"].items())):
+            p.append(f"{where}.labels: {{label: value}} the Prometheus selects its rules and monitors by")
+    elif via == "configmap":
+        r = _keys(p, where, v, {"via", "namespace", "name"})
+        for k in ("namespace", "name"):
+            if r and not (isinstance(r.get(k), str) and _K8S_NAME.match(r[k])):
+                p.append(f"{where}.{k}: a Kubernetes name (the ConfigMap the product's Prometheus mounts)")
+    else:
+        p.append(f"{where}: {{via: operator, labels}} or {{via: configmap, namespace, name}}")
+
+
+def _observer_cluster(p: list[str], ob: dict, target: str) -> None:
+    """observer.config_maps and observer.env (cluster targets): the product's own state for its observer plugin. A pod
+    in a cluster cannot read the host, so the product keeps that state in ConfigMaps of the install namespace, which
+    the observer mounts read-only (kubelet refreshes them), and names non-secret settings its plugin reads."""
+    for k in ("config_maps", "env"):
+        if k in ob and target not in CLUSTER_TARGETS:
+            p.append(f"observer.{k}: only on openshift or kubernetes (on Podman the playbook's sre_observer_mounts and "
+                     "sre_extra_env do this)")
+    cms = ob.get("config_maps")
+    if cms is not None:
+        if not isinstance(cms, list):
+            p.append("observer.config_maps: a list of {name, path}")
+            cms = []
+        paths = []
+        for i, cm in enumerate(cms):
+            c = _keys(p, f"observer.config_maps[{i}]", cm, {"name", "path"})
+            if c and not (isinstance(c.get("name"), str) and _K8S_NAME.match(c["name"])):
+                p.append(f"observer.config_maps[{i}].name: a ConfigMap name in the install namespace")
+            if c and not (isinstance(c.get("path"), str) and re.fullmatch(r"/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+", c["path"])
+                          and not c["path"].startswith(("/etc/sre", "/tmp", "/var/run", "/proc", "/sys", "/dev"))):
+                p.append(f"observer.config_maps[{i}].path: an absolute directory the observer does not use itself")
+            paths.append(c.get("path") if c else None)
+        if len([x for x in paths if x]) != len({x for x in paths if x}):
+            p.append("observer.config_maps: each path once")
+    env = ob.get("env")
+    if env is not None and not (isinstance(env, dict) and all(
+            isinstance(k, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", k) and not k.startswith(("SRE_", "PROMETHEUS_",
+                                                                                                 "ALERTMANAGER_", "HOME"))
+            and isinstance(x, str) and len(x) <= 512 for k, x in env.items())):
+        p.append("observer.env: {NAME: value} non-secret settings for the plugin (not SRE_*, PROMETHEUS_*, ALERTMANAGER_*, "
+                 "HOME)")
+
+
 def install_target(pack: Any) -> str:
     ins = pack.get("install") if isinstance(pack, Mapping) else None
     return str(ins.get("target", "podman")) if isinstance(ins, Mapping) else "podman"
@@ -785,11 +849,14 @@ def _validate_v2(p: list[str], d: dict, rt: dict, ob: dict) -> None:
         if ins:
             _names(p, "install.networks", ins.get("networks"))
 
+    _observer_cluster(p, d.get("observer") if isinstance(d.get("observer"), dict) else {}, target)
     it = _keys(p, "integrations", d.get("integrations"), {"prometheus", "alertmanager", "observer", "bridge", "chat"},
                frozenset({"github", "openshell", "remediation"}))
     for k in ("prometheus", "alertmanager"):
         sec = _keys(p, f"integrations.{k}", it.get(k), {"mode", "url"},
-                    frozenset({"intake", "auth", "token_env", "also"} if k == "alertmanager" else set())) if it else {}
+                    frozenset({"intake", "auth", "token_env", "also"} if k == "alertmanager" else {"rules"})) if it else {}
+        if k == "prometheus" and sec and "rules" in sec:
+            _prometheus_rules(p, sec["rules"], target)
         if k == "alertmanager" and sec and "also" in sec and not (isinstance(sec["also"], list) and all(
                 isinstance(u, str) and _URL.match(u) for u in sec["also"])):
             p.append("integrations.alertmanager.also: more Alertmanager URLs the bridge reads (OpenShift keeps platform "

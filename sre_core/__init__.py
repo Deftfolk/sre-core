@@ -1,3 +1,3 @@
 """sre-core: the product-agnostic SRE agent core (README.md). Standard library only."""
 
-__version__ = "3.6.1"
+__version__ = "3.6.2"
