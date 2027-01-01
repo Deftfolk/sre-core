@@ -660,7 +660,7 @@ What the eval exercises:
 
 ## Status
 
-**Last release: 3.6.0.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
+**Last release: 3.6.1.** HolmesGPT investigates and remediates with its own tools; sre-core answers its write
 pauses from Mattermost. 3.1 adds the OpenShift install (`docs/MIGRATION-3.1.md`), tested end to end in a test
 namespace; 3.2 adds use cases, both OpenShift Alertmanagers and OpenShell monitoring, and runs as a cluster's agent.
 3.3 runs every Podman part in a container; 3.4 adds a real eval (a pinned, backfilled Prometheus and the pack's
