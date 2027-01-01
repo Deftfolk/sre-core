@@ -255,7 +255,14 @@
   ansible.builtin.shell:
     cmd: |
       set -eu
-      [ '{{ have_hash }}' = '{{ want_hash }}' ] && exit 0
+      if [ '{{ have_hash }}' = '{{ want_hash }}' ]; then
+        # the same spec: keep the sandbox and its volume, but bring back one that `down` or a node restart stopped
+        case '{{ sandbox.phase | default('') }}' in
+          Stopped) "{{ sre_osh_os }}" sandbox start '{{ s.name }}' >/dev/null; echo STARTED ;;
+          Suspended) "{{ sre_osh_os }}" sandbox resume '{{ s.name }}' >/dev/null; echo STARTED ;;
+        esac
+        exit 0
+      fi
       {% if current %}"{{ sre_osh_os }}" sandbox delete '{{ s.name }}'{% endif %}
 
       "{{ sre_osh_os }}" sandbox create --name '{{ s.name }}' --detach --restart-policy always \
@@ -271,19 +278,41 @@
       echo RECREATED
   environment: "{{ sre_holmes_sandbox.secret_env | combine(sre_osh_ws) }}"
   register: sre_osh_sandbox_run
-  changed_when: "'RECREATED' in sre_osh_sandbox_run.stdout"
+  changed_when: "'RECREATED' in sre_osh_sandbox_run.stdout or 'STARTED' in sre_osh_sandbox_run.stdout"
   when: not ansible_check_mode          # no secret on the command line: HOLMES_API_KEY comes through the environment
 
-- name: The HolmesGPT sandbox is Ready
+- name: The HolmesGPT sandbox becomes Ready
   ansible.builtin.command:
     argv: ["{{ sre_osh_os }}", sandbox, get, "{{ sre_holmes_name }}"]
   environment: "{{ sre_osh_ws }}"
   register: sre_osh_sandbox_ready
   until: sre_osh_sandbox_ready.rc == 0 and sre_osh_sandbox_ready.stdout is search('Phase:\s+Ready')
+  retries: 36
+  delay: 5
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+# after a node restart a sandbox can stay Starting with no pod behind it; one stop and start recovers it
+- name: A sandbox stuck short of Ready is stopped and started once
+  ansible.builtin.shell:
+    cmd: |
+      "{{ sre_osh_os }}" sandbox stop '{{ sre_holmes_name }}' >/dev/null 2>&1 || true
+      "{{ sre_osh_os }}" sandbox start '{{ sre_holmes_name }}' >/dev/null
+  environment: "{{ sre_osh_ws }}"
+  register: sre_osh_sandbox_kick
+  when: not ansible_check_mode and sre_osh_sandbox_ready.stdout is not search('Phase:\s+Ready')
+
+- name: The HolmesGPT sandbox is Ready
+  ansible.builtin.command:
+    argv: ["{{ sre_osh_os }}", sandbox, get, "{{ sre_holmes_name }}"]
+  environment: "{{ sre_osh_ws }}"
+  register: sre_osh_sandbox_ready_again
+  until: sre_osh_sandbox_ready_again.rc == 0 and sre_osh_sandbox_ready_again.stdout is search('Phase:\s+Ready')
   retries: 60
   delay: 5
   changed_when: false
-  when: not ansible_check_mode
+  when: not ansible_check_mode and sre_osh_sandbox_kick is changed
 
 - name: Is the config in the sandbox (it persists on the sandbox's volume; a replaced sandbox has none)?
   ansible.builtin.command:
@@ -292,7 +321,7 @@
   register: sre_osh_marker
   changed_when: false
   failed_when: false
-  when: not ansible_check_mode and not sre_osh_sandbox_run.changed
+  when: not ansible_check_mode and 'RECREATED' not in sre_osh_sandbox_run.stdout
 
 - name: Upload the rendered config and skills, then the marker the start script waits for
   ansible.builtin.shell:
@@ -307,7 +336,7 @@
   environment: "{{ sre_osh_ws }}"
   register: sre_osh_upload
   changed_when: true
-  when: not ansible_check_mode and (sre_osh_sandbox_run.changed or (sre_osh_marker.rc | default(0)) != 0)
+  when: not ansible_check_mode and ('RECREATED' in sre_osh_sandbox_run.stdout or (sre_osh_marker.rc | default(0)) != 0)
 
 - name: HolmesGPT answers inside its sandbox (on a cluster; the bridge reaches it through the gateway Service)
   ansible.builtin.command:

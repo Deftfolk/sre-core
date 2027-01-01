@@ -408,3 +408,37 @@ def test_no_role_hardcodes_the_sandbox_name_or_the_workspace():
     for role in ("test", "down"):
         text = (COLL / "roles" / role / "tasks" / "podman.yml").read_text()
         assert "osh.workspace | default('sre')" in text and "(sre_p.holmes.sandbox | default({})).name" in text
+
+
+@pytest.mark.parametrize("phase, calls", [("Stopped", "sandbox start holmesgpt"), ("Suspended", "sandbox resume holmesgpt"),
+                                          ("Ready", "")])
+def test_install_brings_back_a_sandbox_that_down_or_a_node_restart_stopped(tmp_path, phase, calls):
+    # live (2026-12-31): a sandbox stopped by `down` or a node restart kept its spec hash, so install skipped it and
+    # waited for Ready until it failed; Deftfolk's HolmesGPT sat Stopped for a day
+    import os
+    import jinja2
+    tasks = yaml.safe_load((COLL / "roles" / "install" / "tasks" / "openshell_sandbox.yml").read_text())
+    task = next(t for t in tasks if t.get("name") == "Converge the HolmesGPT sandbox")
+    env_ = jinja2.Environment()
+    env_.filters["quote"] = lambda x: "'" + str(x) + "'"
+    env_.globals["lookup"] = lambda *a: "true"
+    env_.filters["bool"] = bool
+    log = tmp_path / "calls"
+    cli = tmp_path / "os"
+    cli.write_text(f'#!/bin/sh\necho "$*" >> {log}\n')
+    cli.chmod(0o755)
+    sandbox = {"name": "holmesgpt", "phase": phase, "annotations": {"sre-core/spec-sha256": "h"}}
+    cmd = env_.from_string(task["ansible.builtin.shell"]["cmd"]).render(
+        have_hash="h", want_hash="h", sandbox=sandbox, current=[sandbox], has_annotation=True, has_env_from=True,
+        spec_hash="h", sre_osh_os=str(cli), sre_p={"install": {"secret_prefix": "p"}},
+        s={"name": "holmesgpt", "cpu": "1", "memory": "1Gi", "image": "i", "policy": "p", "start": "s",
+           "providers": [], "secret_env": {}, "env": {}, "services": []})
+    out = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, env=os.environ)
+    assert out.returncode == 0, out.stderr
+    assert (log.read_text().strip() if log.exists() else "") == calls
+    assert ("STARTED" in out.stdout) == bool(calls) and "RECREATED" not in out.stdout
+    changed = task["changed_when"]
+    assert "'STARTED' in sre_osh_sandbox_run.stdout" in changed                   # a start is reported as a change
+    follow = {t["name"]: t for t in tasks if "name" in t}
+    assert follow["A sandbox stuck short of Ready is stopped and started once"]["when"].endswith(
+        r"is not search('Phase:\s+Ready')")
