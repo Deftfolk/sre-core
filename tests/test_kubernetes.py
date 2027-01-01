@@ -140,3 +140,103 @@ def test_the_gateway_ca_file_on_kubernetes_has_no_ingress_ca(tmp_path):
                          env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"})
     assert out.returncode == 0 and "BUILT" in out.stdout, out.stderr
     assert (tmp_path / "gw-ca.crt").read_text() == "GWCA\n\n"
+
+
+# ── 3.6.2: the alert rules reach the product's Prometheus; the plugin's state comes from ConfigMaps ──────────────
+
+def _by_kind(docs, kind):
+    return [d for d in docs if d["kind"] == kind]
+
+
+@pytest.mark.parametrize("change, problem", [
+    (lambda d: d["integrations"]["prometheus"].update(rules={"via": "thanos"}), "{via: operator, labels}"),
+    (lambda d: d["integrations"]["prometheus"].update(rules={"via": "configmap", "namespace": "shop"}),
+     "integrations.prometheus.rules: missing name"),
+    (lambda d: d["integrations"]["prometheus"].update(rules={"via": "operator", "labels": {"release": "a b"}}),
+     "integrations.prometheus.rules.labels"),
+    (lambda d: d["observer"].update(config_maps=[{"name": "state", "path": "relative"}]), "config_maps[0].path"),
+    (lambda d: d["observer"].update(config_maps=[{"name": "state", "path": "/etc/sre-agent"}]), "config_maps[0].path"),
+    (lambda d: d["observer"].update(config_maps=[{"name": "a", "path": "/state"}, {"name": "b", "path": "/state"}]),
+     "each path once"),
+    (lambda d: d["observer"].update(env={"SRE_PACK_FILE": "/x"}), "observer.env"),
+])
+def test_invalid_rules_or_plugin_state_are_refused(change, problem):
+    d = _d()
+    change(d)
+    assert any(problem in x for x in pack.validate(d)), pack.validate(d)
+
+
+def test_rules_and_plugin_state_are_cluster_only():
+    d = json.loads((ROOT / "tests" / "fixtures" / "deftfolk-v2" / "pack.json").read_text())
+    d["integrations"]["prometheus"]["rules"] = {"via": "operator"}
+    d["observer"]["config_maps"] = [{"name": "state", "path": "/state"}]
+    problems = pack.validate(d)
+    assert any("integrations.prometheus.rules: only on openshift or kubernetes" in x for x in problems)
+    assert any("observer.config_maps: only on openshift or kubernetes" in x for x in problems)
+
+
+def test_without_rules_nothing_is_rendered_for_prometheus(tmp_path):
+    docs, _ = _manifests(tmp_path)
+    assert not _by_kind(docs, "PrometheusRule") and not _by_kind(docs, "ServiceMonitor")
+
+
+def test_operator_rules_are_prometheus_rules_and_both_parts_are_monitored(tmp_path):
+    d = _d()
+    d["integrations"]["prometheus"]["rules"] = {"via": "operator", "labels": {"release": "kps"}}
+    docs, _ = _manifests(tmp_path, d)
+    rules = {r["metadata"]["name"]: r for r in _by_kind(docs, "PrometheusRule")}
+    assert set(rules) == {"shop-sre-core", "shop-sre-shop"}                       # the core's and the pack's
+    core = rules["shop-sre-core"]
+    assert core["metadata"]["namespace"] == "shop-sre" and core["metadata"]["labels"]["release"] == "kps"
+    alerts = {r["alert"] for g in core["spec"]["groups"] for r in g["rules"]}
+    assert {"SreBridgeStalled", "ObserverDown", "SandboxNotReady"} <= alerts
+    assert all("@@" not in r["expr"] for g in core["spec"]["groups"] for r in g["rules"])   # the prefix is filled
+    services = {s["metadata"]["name"]: s for s in _by_kind(docs, "Service")}
+    for sm in _by_kind(docs, "ServiceMonitor"):                  # each selects a Service that exists, by its labels
+        svc = services[sm["metadata"]["name"]]
+        assert sm["spec"]["selector"]["matchLabels"].items() <= svc["metadata"]["labels"].items()
+        assert sm["spec"]["endpoints"][0]["port"] in {p["name"] for p in svc["spec"]["ports"]}
+        assert sm["metadata"]["labels"]["release"] == "kps"
+    assert {sm["metadata"]["name"] for sm in _by_kind(docs, "ServiceMonitor")} == {"shop-sre-bridge", "shop-sre-observer"}
+
+
+def test_configmap_rules_land_in_the_prometheus_namespace_with_the_scrape_targets(tmp_path):
+    d = _d()
+    d["integrations"]["prometheus"]["rules"] = {"via": "configmap", "namespace": "shop", "name": "sre-core-rules"}
+    docs, _ = _manifests(tmp_path, d)
+    cm = next(c for c in _by_kind(docs, "ConfigMap") if c["metadata"]["name"] == "sre-core-rules")
+    assert cm["metadata"]["namespace"] == "shop" and {"core.json", "shop.json", "scrape-configs"} == set(cm["data"])
+    assert "@@" not in cm["data"]["core.json"]
+    scrape = yaml.safe_load(cm["data"]["scrape-configs"])["scrape_configs"]
+    assert {j["job_name"]: j["static_configs"][0]["targets"] for j in scrape} == {
+        "sre-bridge": ["shop-sre-bridge.shop-sre.svc.cluster.local:9110"],
+        "sre-observer": ["shop-sre-observer.shop-sre.svc.cluster.local:8080"]}
+    assert not _by_kind(docs, "PrometheusRule")
+
+
+def test_openshift_observer_monitor_now_matches_its_service(tmp_path):
+    # 3.2 to 3.6.1: the observer's ServiceMonitor (openshell.monitor) selected app=<observer>, a label its Service lacked
+    f = ROOT / "tests" / "fixtures" / "openshift-v3" / "pack.json"
+    d = json.loads(f.read_text())
+    d["integrations"]["openshell"].update(monitor=True, service={**d["integrations"]["openshell"]["service"],
+                                                                 "labels": {"app": "openshell"}})
+    d["integrations"]["prometheus"]["rules"] = {"via": "operator"}
+    out = render.cluster_manifests(pack._freeze(d), f.parent, IMAGE, "10.0.0.1")
+    docs = [x for v in out.values() for x in yaml.safe_load_all(v)]
+    obs = next(s for s in _by_kind(docs, "Service") if s["metadata"]["name"] == "shop-sre-observer")
+    monitors = [m for m in _by_kind(docs, "ServiceMonitor") if m["metadata"]["name"] == "shop-sre-observer"]
+    assert len(monitors) == 1                                      # monitor already covers the observer: no duplicate
+    assert monitors[0]["spec"]["selector"]["matchLabels"].items() <= obs["metadata"]["labels"].items()
+
+
+def test_the_observer_mounts_the_products_state_and_reads_its_settings(tmp_path):
+    d = _d()
+    d["observer"]["config_maps"] = [{"name": "shop-state", "path": "/var/lib/shop"}]
+    d["observer"]["env"] = {"SHOP_DIR": "/var/lib/shop"}
+    docs, _ = _manifests(tmp_path, d)
+    obs = next(x for x in docs if x["kind"] == "Deployment" and x["metadata"]["name"] == "shop-sre-observer")
+    spec = obs["spec"]["template"]["spec"]
+    c = spec["containers"][0]
+    assert {"name": "SHOP_DIR", "value": "/var/lib/shop"} in c["env"]
+    assert {"name": "product-state-0", "mountPath": "/var/lib/shop", "readOnly": True} in c["volumeMounts"]
+    assert {"name": "product-state-0", "configMap": {"name": "shop-state", "optional": True}} in spec["volumes"]

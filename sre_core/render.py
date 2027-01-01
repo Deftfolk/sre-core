@@ -528,6 +528,7 @@ def cluster_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
         {"configMap": {"name": n["kill_switch"], "optional": True, "items": [{"key": "disabled", "path": "disabled"}]}}]}}
     pod_security = {"runAsNonRoot": True, "seccompProfile": {"type": "RuntimeDefault"}}
     obs_port = int(it["observer"]["port"])
+    product_state = list(pack["observer"].get("config_maps") or ())
     observer = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta(n["observer"]),
                 "spec": {"replicas": 1, "selector": {"matchLabels": {"app": n["observer"]}},
                          "template": {"metadata": {"labels": {"app": n["observer"], **PART_OF}},
@@ -539,6 +540,7 @@ def cluster_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
         "env": [{"name": "PROMETHEUS_QUERY_URL", "value": it["prometheus"]["url"]},
                 {"name": "ALERTMANAGER_URL", "value": it["alertmanager"]["url"]},
                 *([{"name": "SRE_SERVICE_CA", "value": "/etc/sre-service-ca/service-ca.crt"}] if ocp else []),
+                *[{"name": k, "value": x} for k, x in sorted((pack["observer"].get("env") or {}).items())],
                 {"name": "HOME", "value": "/tmp"}],
         "ports": [{"name": "http", "containerPort": obs_port}],
         "securityContext": _security(), "resources": _resources(pack, "observer", "50m", "128Mi"),
@@ -547,11 +549,18 @@ def cluster_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
         "volumeMounts": [{"name": "config", "mountPath": "/etc/sre-agent", "readOnly": True},
                          {"name": "token", "mountPath": "/etc/sre-observer", "readOnly": True},
                          *([{"name": "service-ca", "mountPath": "/etc/sre-service-ca", "readOnly": True}] if ocp else []),
+                         *[{"name": f"product-state-{i}", "mountPath": cm["path"], "readOnly": True}
+                           for i, cm in enumerate(product_state)],
                          {"name": "tmp", "mountPath": "/tmp"}]}],
                                                "volumes": [config_volume,
                                                            {"name": "token", "secret": {"secretName": n["observer_token"]}},
                                                            *([{"name": "service-ca", "configMap": {"name": n["service_ca"]}}]
                                                              if ocp else []),
+                                                           # the product's state for its plugin: optional, so the
+                                                           # observer starts before the product writes it
+                                                           *[{"name": f"product-state-{i}",
+                                                              "configMap": {"name": cm["name"], "optional": True}}
+                                                             for i, cm in enumerate(product_state)],
                                                            {"name": "tmp", "emptyDir": {}}]}}}}
     slash = int(it["bridge"]["slash_port"])
     bridge_env = [
@@ -619,14 +628,68 @@ def cluster_manifests(pack: Any, pack_dir: Path, image: str, gateway_ip: str,
     docs["30-workloads.yaml"] = [
         {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta(n["data"]), "spec": pvc},
         observer, bridge,
-        {"apiVersion": "v1", "kind": "Service", "metadata": meta(n["observer"]),
+        # the app label on each Service: a ServiceMonitor selects Services by their own labels, not their pods'
+        {"apiVersion": "v1", "kind": "Service", "metadata": {**meta(n["observer"]), "labels": {**PART_OF, "app": n["observer"]}},
          "spec": {"selector": {"app": n["observer"]}, "ports": [{"name": "http", "port": obs_port, "targetPort": obs_port}]}},
-        {"apiVersion": "v1", "kind": "Service", "metadata": meta(n["bridge"]),
+        {"apiVersion": "v1", "kind": "Service", "metadata": {**meta(n["bridge"]), "labels": {**PART_OF, "app": n["bridge"]}},
          "spec": {"selector": {"app": n["bridge"]}, "ports": [{"name": "metrics", "port": 9110, "targetPort": 9110},
                                                              {"name": "slash", "port": slash, "targetPort": slash}]}},
     ]
     docs.update(openshell_monitoring(pack))
+    docs.update(prometheus_rules(pack, pack_dir))
     return {name: "\n---\n".join("\n".join(_yaml(d, 0)) for d in items) + "\n" for name, items in docs.items()}
+
+
+def _rule_groups(name: str, text: str) -> list[dict[str, Any]]:
+    """The groups of one Prometheus rule file (JSON, or YAML when PyYAML is there, as it is for the install)."""
+    from . import lint  # noqa: PLC0415 — lint imports this module
+    groups = lint.rule_groups(text)
+    if not groups:
+        raise RenderError(f"prometheus rules {name}: no rule groups (a YAML rule file needs PyYAML)")
+    return groups
+
+
+def prometheus_rules(pack: Any, pack_dir: Path) -> dict[str, Any]:
+    """integrations.prometheus.rules on a cluster: the core's rules and the pack's own (the files the bundled Podman
+    Prometheus loads), and the bridge and the observer as scrape targets, because the agent's own rules read their
+    metrics. operator: one PrometheusRule per rule file and a ServiceMonitor per part, in the install namespace, with
+    the pack's labels. configmap: one ConfigMap in the Prometheus's namespace with the rule files as they are and
+    `scrape-configs` (a scrape_config_files file), which that Prometheus mounts."""
+    how = (pack["integrations"]["prometheus"].get("rules") or {})
+    if not how:
+        return {}
+    n, it = cluster_names(pack), pack["integrations"]
+    files = {k.split("/", 2)[2]: v for k, v in render(pack, pack_dir).items() if k.startswith("prometheus/rules/")}
+    bridge_host = f"{n['bridge']}.{n['namespace']}.svc.cluster.local"
+    observer_host = f"{n['observer']}.{n['namespace']}.svc.cluster.local"
+    obs_port = int(it["observer"]["port"])
+    if how["via"] == "configmap":
+        scrape = ("# sre-core: the agent's bridge and observer (integrations.prometheus.rules); scrape_config_files\n"
+                  "scrape_configs:\n"
+                  f"  - job_name: sre-bridge\n    static_configs:\n      - targets: [\"{bridge_host}:9110\"]\n"
+                  f"  - job_name: sre-observer\n    static_configs:\n      - targets: [\"{observer_host}:{obs_port}\"]\n")
+        return {"50-prometheus.yaml": [{"apiVersion": "v1", "kind": "ConfigMap",
+                                        "metadata": {"name": how["name"], "namespace": how["namespace"],
+                                                     "labels": dict(PART_OF)},
+                                        "data": {**{_k8s_key(k): v for k, v in sorted(files.items())},
+                                                 "scrape-configs": scrape}}]}
+    labels = {**PART_OF, **(how.get("labels") or {})}
+    docs: list[dict[str, Any]] = []
+    for name, text in sorted(files.items()):
+        stem = re.sub(r"[^a-z0-9-]+", "-", name.rsplit(".", 1)[0].lower()).strip("-")
+        docs.append({"apiVersion": "monitoring.coreos.com/v1", "kind": "PrometheusRule",
+                     "metadata": {"name": f"{pack['install']['secret_prefix']}-{stem}", "namespace": n["namespace"],
+                                  "labels": dict(labels)},
+                     "spec": {"groups": _rule_groups(name, text)}})
+    monitors = [(n["bridge"], "metrics")]
+    if not pack["integrations"]["openshell"].get("monitor"):     # openshell.monitor already monitors the observer
+        monitors.append((n["observer"], "http"))
+    for app, port in monitors:
+        docs.append({"apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor",
+                     "metadata": {"name": app, "namespace": n["namespace"], "labels": dict(labels)},
+                     "spec": {"selector": {"matchLabels": {"app": app}},
+                              "endpoints": [{"port": port, "path": "/metrics", "interval": "60s"}]}})
+    return {"50-prometheus.yaml": docs}
 
 
 def openshell_monitoring(pack: Any) -> dict[str, Any]:
